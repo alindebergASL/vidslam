@@ -186,6 +186,7 @@ export function ClipsPanel({
 
   const hasScript = story.parsed.voiced_chars > 0 || story.parsed.sfx > 0;
   const missing = remaining?.missing ?? 0;
+  const stale = remaining?.stale ?? 0;
   const locked = generating || scripting || !!busy;
   const chapters = data?.chapters ?? [];
   const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
@@ -219,11 +220,15 @@ export function ClipsPanel({
           {!generating && !p.can_resume && (
             <button
               type="button"
-              className={missing ? "btn-primary" : "btn-ghost"}
-              disabled={locked || !hasScript || !missing}
+              className={missing || stale ? "btn-primary" : "btn-ghost"}
+              disabled={locked || !hasScript || !(missing || stale)}
               onClick={() => askGenerate(false)}
             >
-              {missing ? `Generate${remaining ? ` (${usd(remaining.total)})` : ""}` : "All clips made"}
+              {missing
+                ? `Generate${remaining ? ` (${usd(remaining.total)})` : ""}`
+                : stale
+                  ? "Update clips (free)"
+                  : "All clips made"}
             </button>
           )}
         </div>

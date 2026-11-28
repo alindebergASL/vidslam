@@ -1962,7 +1962,7 @@ export type StoryPreviewResult = {
   url: string;
 };
 
-export type ClipEstimate = CostEstimate & { clips?: number; missing?: number };
+export type ClipEstimate = CostEstimate & { clips?: number; missing?: number; stale?: number };
 
 export type SoundAsset = {
   id: number;

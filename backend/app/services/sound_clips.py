@@ -514,6 +514,7 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
     sfx_secs = 0.0
     sfx_n = 0
     skipped = 0
+    stale = 0
     seen: set[str] = set()
     for c in chosen:
         if c.kind == "sfx" and c.item.asset_id:
@@ -523,6 +524,12 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
         # A regenerated sound has its own key (regen_variation): always paid.
         if not regenerate and (is_done(c, rows) or (c.kind == "sfx" and c.asset_key in cached)):
             skipped += 1
+            # Free to fix, but the cue still plays another take (a voice
+            # switched back, a new cue copying another's audio): Generate
+            # puts the matching one in place at $0.
+            if not any(r.cue_key == c.key and r.selected and _has_audio(r) and r.fingerprint == c.fingerprint
+                       for r in rows):
+                stale += 1
             continue
         if c.kind == "voice":
             g = groups.setdefault((c.provider, c.model), {"chars": 0, "speakers": [], "clips": 0})
@@ -552,7 +559,7 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
                                           skipped, "clip", 0.0))
     total = round(sum(line["cost"] for line in lines), 4)
     return {"currency": "USD", "total": total, "lines": lines, "is_estimate": True, "clips": len(chosen),
-            "missing": len(chosen) - skipped,
+            "missing": len(chosen) - skipped, "stale": stale,
             "note": "Clips already made cost nothing again. A clip that fails its check is retried once "
                     "(paid again). Beds, music and the mix come with the render."}
 
@@ -631,7 +638,8 @@ def _duration(path: Path) -> float:
 
 def _clipped(stats: dict) -> bool:
     samples = max(1.0, float(stats.get("samples") or 0.0))
-    return float(stats.get("peak") or float("-inf")) >= -0.1 and \
+    peak = stats.get("peak")
+    return float(float("-inf") if peak is None else peak) >= -0.1 and \
         float(stats.get("peak_count") or 0.0) >= max(20.0, samples * 0.0005)
 
 
@@ -1275,6 +1283,8 @@ def scope_clips(doc: StoryDoc, clips: list[Clip], *, chapter: Optional[int] = No
             continue
         # A line merged into an earlier clip is counted with that clip.
         for c in by_first.get(it.key, []):
+            if out and t >= limit:
+                break
             out.append(c)
             t += c.seconds
     return out

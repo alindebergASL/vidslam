@@ -555,3 +555,47 @@ def test_a_sound_failing_its_check_is_retried_and_never_cached(auth_client, call
     _generate(auth_client, b["id"])
     cue = next(x for x in _clips(auth_client, b["id"])["clips"] if x["kind"] == "sfx")
     assert cue["state"] == "done" and len(calls["sfx"]) == 2
+
+
+# ---------- Codex review on #69 ----------
+
+
+def test_a_zero_db_peak_counts_as_clipped():
+    from app.services import sound_clips
+
+    assert sound_clips._clipped({"peak": 0.0, "peak_count": 1000, "samples": 48000}) is True
+    assert sound_clips._clipped({"peak": None, "peak_count": 1000, "samples": 48000}) is False
+
+
+def test_first_minutes_stops_inside_a_line_split_into_several_clips(auth_client):
+    from app import models
+    from app.services import sound_clips
+
+    long_line = " ".join(f"The tide came in slowly over the stones, number {i}." for i in range(160))
+    s = _new(auth_client, script_text=f"# One\nNARRATOR: {long_line}\n")
+    db = _db()
+    try:
+        doc, clips = sound_clips.plan(db.get(models.SoundStory, s["id"]))
+    finally:
+        db.close()
+    parts = [c for c in clips if c.kind == "voice"]
+    assert len(parts) >= 3 and len({c.item_keys[0] for c in parts}) == 1
+    chosen = sound_clips.scope_clips(doc, clips, first_minutes=1)
+    assert 1 <= len(chosen) < len(parts)
+    assert sum(c.seconds for c in chosen[:-1]) < 60
+
+
+def test_a_free_take_switch_is_offered_and_done_by_generate(auth_client, calls):
+    s = _new(auth_client, script_text=SMALL)
+    _generate(auth_client, s["id"])
+    assert auth_client.patch(f"/api/sound/stories/{s['id']}",
+                             json={"cast": {"Mara": {"voice_id": "voice-b"}}}).status_code == 200
+    _generate(auth_client, s["id"])
+    assert auth_client.patch(f"/api/sound/stories/{s['id']}", json={"cast": {}}).status_code == 200
+    est = auth_client.post("/api/sound/estimate", json={"story_id": s["id"]}).json()["generate"]
+    assert est["missing"] == 0 and est["total"] == 0 and est["stale"] == 3
+    n = len(calls["tts"])
+    _generate(auth_client, s["id"])
+    assert len(calls["tts"]) == n
+    est = auth_client.post("/api/sound/estimate", json={"story_id": s["id"]}).json()["generate"]
+    assert est["missing"] == 0 and est["stale"] == 0
