@@ -16,7 +16,7 @@ def _estimate_seconds(text: str) -> float:
 
 class MockTTSProvider(TTSProvider):
     def list_voices(self) -> list[dict]:
-        return [{"voice_id": "mock-voice", "name": "Mock Voice", "preview_url": ""}]
+        return [{"voice_id": "mock-voice", "name": "Mock Voice", "preview_url": "", "labels": {}}]
 
     def resolve_voice(self, voice_id: str) -> str:
         """The mock reads every request with the voice asked for."""

@@ -17,8 +17,10 @@ pcm16 is the same) and gets wrapped in a WAV header so ffmpeg can read it.
 from __future__ import annotations
 
 import base64
+import difflib
 import io
 import json
+import re
 import wave
 
 import httpx
@@ -28,6 +30,34 @@ from ..services import provider_keys
 from .base import TTSProvider
 
 PCM_RATE = 24000
+
+
+class SpokenMismatch(RuntimeError):
+    """A chat audio model's transcript isn't the story line it was asked to
+    read (a spoken refusal or a reply instead of the line): the audio is
+    paid for but not the line, so it is never kept as a take."""
+
+
+_TAG_RE = re.compile(r"\[[^\]]*\]")
+_WORD_RE = re.compile(r"[^\W_]+", re.U)
+# How alike the words read and the words sent must be (difflib ratio over
+# the words: numbers read out, a dropped "and" or a contraction pass; a
+# different sentence does not).
+TRANSCRIPT_MATCH = 0.6
+
+
+def _words(text: str) -> list[str]:
+    return _WORD_RE.findall(_TAG_RE.sub(" ", text or "").lower())
+
+
+def transcript_matches(text: str, transcript: str) -> bool:
+    """Whether a transcript reads as `text` (tags and punctuation aside)."""
+    want, got = _words(text), _words(transcript)
+    if not want:
+        return True
+    if not got:
+        return False
+    return difflib.SequenceMatcher(None, want, got, autojunk=False).ratio() >= TRANSCRIPT_MATCH
 
 
 def pcm16_to_wav(pcm: bytes, rate: int = PCM_RATE) -> bytes:
@@ -187,6 +217,8 @@ class OpenRouterTTSProvider(TTSProvider):
             ],
         }
         chunks: list[bytes] = []
+        said: list[str] = []
+        heard = False
         usage: dict = {}
         with httpx.Client(timeout=300.0) as client:
             with client.stream("POST", f"{self._base}/chat/completions",
@@ -210,6 +242,9 @@ class OpenRouterTTSProvider(TTSProvider):
                         audio = (ch.get("delta") or {}).get("audio") or {}
                         if audio.get("data"):
                             chunks.append(base64.b64decode(audio["data"]))
+                        if isinstance(audio.get("transcript"), str):
+                            heard = True
+                            said.append(audio["transcript"])
         if not chunks:
             raise RuntimeError("chat audio stream returned no audio")
         from ..services import spend
@@ -218,4 +253,9 @@ class OpenRouterTTSProvider(TTSProvider):
                                 generation_id=str(usage.get("id") or ""),
                                 estimate=len(text) / 1000 * _rate(self.model, extra),
                                 note=f"{len(text)} chars")
+        transcript = "".join(said)
+        if guard and heard and not transcript_matches(text, transcript):
+            # A story line read as something else: paid (recorded above),
+            # never a take (sound_clips flags the clip, without this audio).
+            raise SpokenMismatch("The voice didn't read the line as written.")
         return pcm16_to_wav(b"".join(chunks))

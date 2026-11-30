@@ -361,8 +361,11 @@ def enqueue_claimed(db: Session, story: models.SoundStory, job: Callable, *args,
         ).update({"status": previous, "claim_token": ""}, synchronize_session=False)
         db.commit()
         raise
+    # Recorded while the claim (or the job's generation) is still this one,
+    # even when a Cancel came first: sound_clips.in_flight asks the queue
+    # about it (a job run inline, or finished, is "gone").
     db.query(models.SoundStory).filter(
-        models.SoundStory.id == story.id, models.SoundStory.status == status,
+        models.SoundStory.id == story.id,
         models.SoundStory.claim_token.in_((token, running_token(token))),
     ).update({"queue_job_id": str(job_id or "")[:80]}, synchronize_session=False)
     db.commit()
@@ -444,8 +447,25 @@ def cancel(db: Session, story: models.SoundStory) -> dict:
     progress = dict(story.progress_json or {})
     task = progress.get(TASK_KEY)
     to = "cancelled" if task in RESUMABLE_TASKS else _back_to(progress)
+    error = CANCELLED if to == "cancelled" else ""
     if task == ENHANCE_KEY:
         progress[ENHANCE_KEY] = {**(progress.get(ENHANCE_KEY) or {}), "status": "cancelled"}
+    if task in (REGEN_KEY, PREVIEW_KEY):
+        # A regenerate or preview lock (sound_clips._Lock): the story goes
+        # back to what it was, with the task, previous status and error the
+        # lock found (a resumable clips run stays resumable). The request
+        # stops before its next paid call; its clip in flight still counts
+        # (sound_clips.in_flight) until the request lets go.
+        held = progress.pop(HELD_FROM_KEY, None)
+        if isinstance(held, dict):
+            for k in (TASK_KEY, "previous"):
+                if held.get(k) is None:
+                    progress.pop(k, None)
+                else:
+                    progress[k] = held[k]
+            error = str(held.get("error") or "")
+        else:
+            error = story.error or ""
     waiting = not (story.claim_token or "").startswith(RUNNING)
     S = models.SoundStory
     # A running job keeps its generation (its call in flight is still
@@ -454,7 +474,7 @@ def cancel(db: Session, story: models.SoundStory) -> dict:
     done = (db.query(S)
             .filter(S.id == story.id, S.status == story.status)
             .update({"status": to, "claim_token": keep, "progress_json": progress,
-                     "error": CANCELLED if to == "cancelled" else ""}, synchronize_session=False))
+                     "error": error}, synchronize_session=False))
     if done != 1:
         db.rollback()
         db.refresh(story)

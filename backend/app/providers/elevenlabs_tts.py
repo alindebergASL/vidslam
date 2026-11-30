@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import httpx
 
 from ..config import get_settings
@@ -44,8 +46,12 @@ class ElevenLabsTTSProvider(TTSProvider):
             data = r.json()
         return [
             # preview_url: ElevenLabs' own short sample (free to play).
+            # labels (age, gender, accent, description...): what Sound
+            # Studio judges a voice by (sound_clips.check_voices).
             {"voice_id": v.get("voice_id"), "name": v.get("name"),
-             "preview_url": v.get("preview_url") or ""}
+             "preview_url": v.get("preview_url") or "",
+             "labels": v.get("labels") if isinstance(v.get("labels"), dict) else {},
+             "description": v.get("description") or ""}
             for v in data.get("voices", [])
         ]
 
@@ -79,7 +85,8 @@ class ElevenLabsTTSProvider(TTSProvider):
             # tags is touched ("Bonjour ! Ça va ?" keeps its spaces).
             if has_tags(text):
                 text = split_tags(text)[1] or NONVERBAL_TEXT
-        url = f"{s.elevenlabs_base_url.rstrip('/')}/text-to-speech/{vid}"
+        # The id is one path segment, whatever it holds.
+        url = f"{s.elevenlabs_base_url.rstrip('/')}/text-to-speech/{quote(str(vid), safe='')}"
         body: dict = {
             "text": text,
             "model_id": model_id,

@@ -1,13 +1,17 @@
 """Request bodies of the Sound Studio API (api/sound.py)."""
 from __future__ import annotations
 
+import re
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Longest script text the API takes (a 90-minute story is about 90,000
 # characters; markup and notes come on top).
 SCRIPT_MAX = 400_000
+# A provider's voice id: letters, digits, "_" and "-" only (it goes into a
+# provider's URL path).
+VOICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class StorySettings(BaseModel):
@@ -53,10 +57,18 @@ class CastVoice(BaseModel):
 
     provider: str = Field(default="", max_length=40)
     model: str = Field(default="", max_length=200)
-    voice_id: str = Field(default="", max_length=120)
+    voice_id: str = Field(default="", max_length=64)
     seed: Optional[int] = Field(default=None, ge=0, le=4294967295)
     voice_settings: Optional[VoiceSettings] = None
     loudness: Optional[float] = Field(default=None, ge=-40, le=-10)
+
+    @field_validator("voice_id")
+    @classmethod
+    def _voice_id(cls, v: str) -> str:
+        v = (v or "").strip()
+        if v and not VOICE_ID_RE.match(v):
+            raise ValueError("a voice id is 1-64 letters, digits, '_' or '-'")
+        return v
 
 
 class StoryUpdate(BaseModel):
@@ -98,6 +110,12 @@ class WriteIn(BaseModel):
     # Replace a script the story already has (its text is kept until the
     # first new chapter is written over it).
     replace: bool = False
+
+
+class ResumeIn(BaseModel):
+    # Which stopped task to resume: the writer or the clips run. Left out,
+    # the one that can be resumed (a 422 when both can).
+    task: Optional[Literal["writer", "clips"]] = None
 
 
 class EnhanceIn(BaseModel):

@@ -19,8 +19,11 @@ is checked before anything is claimed or paid (sound_clips.prepare).
 from __future__ import annotations
 
 import math
+import shutil
+import subprocess
 from typing import Optional
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
@@ -34,6 +37,7 @@ from ..schemas.sound import (
     ParseIn,
     PreviewIn,
     RegenerateIn,
+    ResumeIn,
     StoryCreate,
     StoryUpdate,
     WriteIn,
@@ -120,6 +124,17 @@ def _cast_json(cast: dict) -> dict:  # noqa: ANN001 — {name: CastVoice}
                 d.pop("voice_settings")
         out[key] = {k: val for k, val in d.items() if val not in ("", None)}
     return out
+
+
+def _voices_ok(cast: dict, settings: dict) -> None:
+    """sound_clips.check_voices as a reply: 422, or 502 when the provider's
+    voice list can't be read."""
+    try:
+        sound_clips.check_voices(list(cast), cast, settings)
+    except (UnsafeScriptError, sound_clips.VoiceNotAllowed) as e:
+        raise HTTPException(422, str(e)) from None
+    except sound_clips.VoiceListUnavailable as e:
+        raise HTTPException(502, str(e)) from None
 
 
 def _checked(fn, *args, **kw):  # noqa: ANN001, ANN002, ANN003, ANN202
@@ -218,8 +233,12 @@ def update_story(story_id: int, body: StoryUpdate, db: Session = Depends(get_db)
     text = story.script_text if body.script_text is None else body.script_text
     if body.cast is not None:
         # The voices are checked with the story before anything is voiced
-        # (check_story binds its pass to them): saved as they are.
-        story.cast_json = _cast_json(body.cast)
+        # (check_story binds its pass to them, prepare checks them again);
+        # an id the provider doesn't list (adult features on) or a voice
+        # labelled as a child's is refused here already.
+        cast_json = _cast_json(body.cast)
+        _voices_ok(cast_json, settings)
+        story.cast_json = cast_json
     changed = (title != story.title or premise != story.premise or text != story.script_text
                or settings != (story.settings_json or {}))
     if changed:
@@ -244,12 +263,20 @@ def update_story(story_id: int, body: StoryUpdate, db: Session = Depends(get_db)
 
 @router.delete("/stories/{story_id}", status_code=204)
 def delete_story(story_id: int, db: Session = Depends(get_db)) -> Response:
+    """Delete a story, its clips and their audio. Refused while a clip of a
+    cancelled run, regenerate or preview is still being made (it would land
+    on a story that is gone)."""
+    from ..config import get_settings
+
     story = _get(db, story_id)
     _not_busy(story)
+    _not_in_flight(story)
     # Its clips go with it (SQLite may not cascade); the shared sound cache stays.
     db.query(models.SoundClip).filter(models.SoundClip.story_id == story_id).delete(synchronize_session=False)
     db.delete(story)
     db.commit()
+    # Its takes and preview (not sound_clips.story_dir, which makes the folder).
+    shutil.rmtree(get_settings().data_path / "sound" / "stories" / str(int(story_id)), ignore_errors=True)
     return Response(status_code=204)
 
 
@@ -341,15 +368,26 @@ def write(story_id: int, body: Optional[WriteIn] = None, db: Session = Depends(g
 
 
 @router.post("/stories/{story_id}/resume", status_code=202, dependencies=PAID)
-def resume(story_id: int, db: Session = Depends(get_db)) -> dict:
-    """Continue a writer run that was cancelled or stopped: the finished
-    chapters are kept, the next missing one is written next."""
+def resume(story_id: int, body: Optional[ResumeIn] = None, db: Session = Depends(get_db)) -> dict:
+    """Continue the stopped task `task` names: "writer" (the finished
+    chapters are kept, the next missing one is written next) or "clips"
+    (only the missing clips are made). Only that task is resumed: a 409
+    when it can't be. Left out: the one task that can be resumed (a 422
+    when both can, so a price shown for one never starts the other)."""
     story = _get(db, story_id)
     _not_busy(story)
-    if sound_clips.can_resume(story):
+    task = body.task if body is not None else None
+    clips, writer = sound_clips.can_resume(story), sound_studio.can_resume(story)
+    if task is None:
+        if clips and writer:
+            raise HTTPException(422, "Both the writer and the clips can be resumed; say which (task).")
+        task = sound_studio.CLIPS_KEY if clips else sound_studio.WRITER_KEY
+    if task == sound_studio.CLIPS_KEY:
+        if not clips:
+            raise HTTPException(409, "Nothing to resume: no clips run of this story stopped part-way.")
         # A clips run that stopped: only the missing clips are made.
         return _queue_clips(db, story)
-    if not sound_studio.can_resume(story):
+    if not writer:
         raise HTTPException(409, "Nothing to resume: this story isn't part-way written.")
     _checked(sound_studio.check_premise, story.title or "", story.premise or "")
     _require_writer()
@@ -439,13 +477,17 @@ def dismiss_enhance(story_id: int, db: Session = Depends(get_db)) -> dict:
 
 
 def _prepared(story: models.SoundStory):  # noqa: ANN202
-    """sound_clips.prepare as a reply: a refusal is a 422 (nothing paid)."""
+    """sound_clips.prepare as a reply: a refusal is a 422 (nothing paid).
+    Its checks are billed to the story (spend.scope)."""
     try:
-        return sound_clips.prepare(story)
+        with spend.scope(ref=sound_studio.ref(story.id)):
+            return sound_clips.prepare(story)
     except UnsafeScriptError as e:
         raise HTTPException(422, str(e)) from None
-    except sound_clips.NothingToVoice as e:
+    except (sound_clips.NothingToVoice, sound_clips.VoiceNotAllowed) as e:
         raise HTTPException(422, str(e)) from None
+    except sound_clips.VoiceListUnavailable as e:
+        raise HTTPException(502, str(e)) from None
 
 
 def _providers(clips) -> None:  # noqa: ANN001
@@ -455,19 +497,27 @@ def _providers(clips) -> None:  # noqa: ANN001
         raise HTTPException(422, str(e)) from None
 
 
-def _in_flight(story: models.SoundStory) -> bool:
-    """A cancelled clips run whose job is still running (its call in flight
-    is kept): a new run now would make that clip a second time."""
-    from ..workers.queue import queue_entry_state
+def _not_in_flight(story: models.SoundStory) -> None:
+    """A cancelled clips run, regenerate or preview whose clip is still
+    being made (sound_clips.in_flight; its call in flight is kept): a new
+    run, take or preview now would make that clip a second time."""
+    if sound_clips.in_flight(story):
+        raise HTTPException(409, "The last clip of the cancelled run is still being made; try again in a moment.")
 
-    return ((story.claim_token or "").startswith(sound_studio.RUNNING)
-            and queue_entry_state(story.queue_job_id or "") == "alive")
+
+# What a regenerate or preview made in the request can fail with besides a
+# refusal: the provider (an HTTP error, a timeout), ffmpeg, the audio files.
+_MAKE_ERRORS = (httpx.HTTPError, RuntimeError, subprocess.SubprocessError, OSError)
+
+
+def _make_error(e: BaseException) -> HTTPException:
+    msg = " ".join(str(e).split())[:300] or type(e).__name__
+    return HTTPException(424, f"The clip couldn't be made: {msg}. Nothing else changed; try again.")
 
 
 def _queue_clips(db: Session, story: models.SoundStory) -> dict:
     _not_busy(story)
-    if _in_flight(story):
-        raise HTTPException(409, "The last clip of the cancelled run is still being made; try again in a moment.")
+    _not_in_flight(story)
     _, clips, _check = _prepared(story)
     _providers(clips)
     price = sound_clips.estimate(db, story, clips=clips)
@@ -507,6 +557,7 @@ def regenerate_clip(story_id: int, body: RegenerateIn, db: Session = Depends(get
     selected; the earlier takes are kept."""
     story = _get(db, story_id)
     _not_busy(story)
+    _not_in_flight(story)
     prepared = _prepared(story)
     clips = prepared[1]
     try:
@@ -526,6 +577,10 @@ def regenerate_clip(story_id: int, body: RegenerateIn, db: Session = Depends(get
         raise HTTPException(409, "Cancelled.") from None
     except UnsafeScriptError as e:
         raise HTTPException(422, str(e)) from None
+    except ValueError as e:  # a Library sound that is gone, a voice not allowed
+        raise HTTPException(422, str(e)) from None
+    except _MAKE_ERRORS as e:
+        raise _make_error(e) from None
     return {"take": sound_clips.take_out(row, story_id), "price": price}
 
 
@@ -571,6 +626,7 @@ def preview(story_id: int, body: PreviewIn, db: Session = Depends(get_db)) -> di
     minutes (at most 3), and a quick voice + sound effects mix of them."""
     story = _get(db, story_id)
     _not_busy(story)
+    _not_in_flight(story)
     prepared = _prepared(story)
     doc, clips = prepared[0], prepared[1]
     chosen = _preview_scope(doc, clips, body)
@@ -592,6 +648,10 @@ def preview(story_id: int, body: PreviewIn, db: Session = Depends(get_db)) -> di
         raise HTTPException(409, "Cancelled.") from None
     except (UnsafeScriptError, sound_clips.NothingToVoice) as e:
         raise HTTPException(422, str(e)) from None
+    except ValueError as e:  # a Library sound that is gone, a voice not allowed
+        raise HTTPException(422, str(e)) from None
+    except _MAKE_ERRORS as e:
+        raise _make_error(e) from None
     return {**out, "price": price, "url": f"/api/sound/stories/{story_id}/preview/audio"}
 
 

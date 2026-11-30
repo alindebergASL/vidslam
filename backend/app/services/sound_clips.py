@@ -114,6 +114,25 @@ class NothingToVoice(ValueError):
     """The script has no line or sound to make."""
 
 
+class VoiceNotAllowed(ValueError):
+    """A character's voice id isn't a valid id or (adult features on) isn't
+    one of the voices the provider lists."""
+
+
+class VoiceListUnavailable(RuntimeError):
+    """The provider's voice list couldn't be read, so a voice can't be checked."""
+
+
+# A provider voice id (as schemas.sound.VOICE_ID_RE): it goes into a URL path.
+VOICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# A voice whose name, description or labels say this sounds like a child:
+# never used for any speaker where adult features are on.
+CHILD_VOICE_RE = re.compile(r"\b(child|children|childlike|childish|kid|kids|kiddo|kiddie|young|youngster|teen|teens|"
+                            r"teenage|teenager|teenagers|tween)\b", re.I)
+# What a clip is flagged with when a voice read something other than its line.
+MISREAD = "The voice didn't read the line as written (not kept)."
+
+
 # ---------- building the clips ----------
 
 
@@ -390,13 +409,79 @@ def voices_for(doc: StoryDoc, cast: Optional[dict], settings: Optional[dict]) ->
 # ---------- safety, gates and prices ----------
 
 
+def _voice_words(v: dict) -> str:
+    parts: list = [v.get("name"), v.get("description")]
+    labels = v.get("labels")
+    if isinstance(labels, dict):
+        parts += list(labels.values())
+    elif isinstance(labels, (list, tuple)):
+        parts += list(labels)
+    return " ".join(str(p) for p in parts if p).replace("_", " ").replace("-", " ")
+
+
+def child_voice(v: dict) -> bool:
+    """Whether a listed voice's name, description or labels say it sounds
+    like a child, a kid, a teen or young."""
+    return bool(CHILD_VOICE_RE.search(_voice_words(v)))
+
+
+def check_voices(names: Iterable[str], cast: Optional[dict], settings: Optional[dict]) -> None:
+    """The voice every character in `names` is read with: a valid id
+    (VoiceNotAllowed); and where adult features are on, one of the voices
+    the provider lists (list_voices: VoiceNotAllowed otherwise, the mock
+    reads any id) whose name and labels don't say child, kid, young or teen
+    (UnsafeScriptError, for any speaker). The default voice (no id) is the
+    deployment's own and isn't asked about. VoiceListUnavailable when the
+    list can't be read."""
+    from ..providers.mock_tts import MockTTSProvider
+    from ..providers.registry import get_tts_for, unwrap
+    from . import content_mode
+    from .provider_keys import ProviderUnavailable
+    from .safety import UnsafeScriptError
+
+    routes: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for name in names:
+        p = sound_estimate.voice_params(name, cast, settings)
+        vid = str(p.get("voice") or "").strip()
+        if not vid:
+            continue
+        if not VOICE_ID_RE.match(vid):
+            raise VoiceNotAllowed(f"{name}'s voice id isn't a valid voice id (1-64 letters, digits, '_' or '-').")
+        routes.setdefault((p["provider"], p["model"]), []).append((name, vid))
+    if not routes or not content_mode.features():
+        return
+    for (provider, model), members in sorted(routes.items()):
+        try:
+            tts = get_tts_for(provider, model)
+            listed = tts.list_voices() or []
+        except ProviderUnavailable:
+            raise
+        except ValueError as e:  # an unknown provider, an OpenRouter voice without a model
+            raise VoiceNotAllowed(str(e)) from None
+        except Exception as e:  # noqa: BLE001 — a provider error: nothing can be checked
+            raise VoiceListUnavailable(f"The {provider} voice list couldn't be read, so the voices can't be "
+                                       f"checked; try again. ({str(e)[:120]})") from None
+        by_id = {str(v.get("voice_id") or ""): v for v in listed if isinstance(v, dict)}
+        any_id = isinstance(unwrap(tts), MockTTSProvider)
+        for name, vid in members:
+            v = by_id.get(vid)
+            if v is None:
+                if any_id:
+                    continue
+                raise VoiceNotAllowed(f"{name}'s voice {vid} isn't one of the {provider} voices; pick one "
+                                      "from the list.")
+            if child_voice(v):
+                raise UnsafeScriptError(f"{name}'s voice is labelled as a child or young voice; pick an "
+                                        "adult voice.")
+
+
 def prepare(story: models.SoundStory) -> tuple[StoryDoc, list[Clip], "story_script.StoryCheck"]:
     """Every check before anything is voiced or generated (a refusal costs
     $0): the checks a save runs (sound_studio.check_script_text), then
     check_story over the clips as they will be sent, with each
     character's voice. Returns (doc, clips, the story check whose context
-    and pass go to every provider call). Raises UnsafeScriptError, or
-    NothingToVoice."""
+    and pass go to every provider call). Raises UnsafeScriptError,
+    NothingToVoice, VoiceNotAllowed or VoiceListUnavailable (check_voices)."""
     settings = dict(story.settings_json or {})
     style = str(settings.get("style") or "")
     if not (story.script_text or "").strip():
@@ -407,6 +492,7 @@ def prepare(story: models.SoundStory) -> tuple[StoryDoc, list[Clip], "story_scri
     clips = build(doc, story.cast_json, settings)
     if not clips:
         raise NothingToVoice("There is nothing to voice: the script has no lines or sound effects.")
+    check_voices(doc.cast, story.cast_json, settings)
     library = library_prompts(story, clips)
     check = story_script.check_story(clip_doc(doc, clips, library), title=story.title or "",
                                      premise=story.premise or "", voices=voices_for(doc, story.cast_json, settings))
@@ -516,6 +602,9 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
     skipped = 0
     stale = 0
     seen: set[str] = set()
+    # Two clips with the same fingerprint (the same line in the same voice)
+    # are made once: the second reuses the first for free.
+    made: set[str] = set()
     for c in chosen:
         if c.kind == "sfx" and c.item.asset_id:
             # A Library sound costs nothing, a new take of it too.
@@ -531,6 +620,11 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
                        for r in rows):
                 stale += 1
             continue
+        if c.kind == "voice" and not regenerate:
+            if c.fingerprint in made:
+                skipped += 1
+                continue
+            made.add(c.fingerprint)
         if c.kind == "voice":
             g = groups.setdefault((c.provider, c.model), {"chars": 0, "speakers": [], "clips": 0})
             g["chars"] += c.chars
@@ -857,6 +951,7 @@ def make_clip(db: Session, story: models.SoundStory, clip: Clip, check: str, *,
     in Made.stop. The row is added and flushed, not committed (a paid
     sound's asset is committed by generate_sound). `fresh`: a regenerate (a
     new seed; a sound made anew under its own key, regen_variation)."""
+    from ..providers.openrouter_tts import SpokenMismatch
     from ..providers.registry import get_tts_for
     from . import spend
 
@@ -900,8 +995,33 @@ def make_clip(db: Session, story: models.SoundStory, clip: Clip, check: str, *,
                 settings["voice_settings"] = dict(clip.voice_settings)
             if clip.item.instructions:
                 settings["instructions"] = clip.item.instructions
-            raw = tts.synthesize(text=clip.item.voice_text, voice_id=clip.voice_id, settings=settings,
-                                 context=check, speaker=clip.item.speaker)
+            try:
+                raw = tts.synthesize(text=clip.item.voice_text, voice_id=clip.voice_id, settings=settings,
+                                     context=check, speaker=clip.item.speaker)
+            except SpokenMismatch:
+                # Paid, but not the line: never kept (a short silence
+                # stands in, flagged, unless an earlier take is there).
+                paid += 1
+                attempts += 1
+                cost += clip.cost
+                log.warning("sound story %s: clip %s was read as something else", story.id, clip.key)
+                if attempt == 1:
+                    stats = _placeholder(out)
+                    reason = MISREAD
+                    params.update({"seed": seed, "whisper": clip.whisper, "target_lufs": clip.target})
+                    seed = _retry_seed(clip, seed)
+                    continue
+                reason = reason if reason == MISREAD else f"{reason} The retry was read as something else."
+                break
+            except Exception as e:  # noqa: BLE001
+                if attempt == 1:
+                    raise
+                # The retry failed (a provider error or timeout): the paid
+                # first take is kept, flagged with its own reason.
+                log.warning("sound story %s: clip %s retry failed (%s); first take kept", story.id, clip.key,
+                            str(e)[:200])
+                reason = f"{reason} The retry failed: {' '.join(str(e).split())[:200]}"
+                break
             paid += 1
             attempts += 1
             cost += clip.cost
@@ -937,6 +1057,14 @@ def make_clip(db: Session, story: models.SoundStory, clip: Clip, check: str, *,
                     raise
                 stop = e  # the first take is kept, flagged
                 break
+            except Exception as e:  # noqa: BLE001
+                if attempt == 1:
+                    raise
+                # The retry failed: the first take is kept, flagged.
+                log.warning("sound story %s: sound %s retry failed (%s); first take kept", story.id, clip.key,
+                            str(e)[:200])
+                reason = f"{reason} The retry failed: {' '.join(str(e).split())[:200]}"
+                break
             attempts += 1
             if not cached:
                 paid += 1
@@ -951,7 +1079,9 @@ def make_clip(db: Session, story: models.SoundStory, clip: Clip, check: str, *,
                      "retrying" if attempt == 1 else "flagged")
             asset.key_hash = None
             asset.tags = "qa-failed"
-            db.flush()
+            # Committed now: a rollback later (a failed retry, a stop) must
+            # not put the failed sound back in the shared cache.
+            db.commit()
     db.query(models.SoundClip).filter(models.SoundClip.story_id == story.id,
                                       models.SoundClip.cue_key == clip.key).update(
         {"selected": False}, synchronize_session=False)
@@ -1138,7 +1268,7 @@ def generate_story(db: Session, story_id: int, gen: str) -> None:
     except BudgetReached:
         db.rollback()
         finish("failed", BUDGET_REACHED)
-    except (UnsafeScriptError, NothingToVoice) as e:
+    except (UnsafeScriptError, NothingToVoice, VoiceNotAllowed) as e:
         db.rollback()
         finish("failed", str(e))
     except Exception as e:  # noqa: BLE001
@@ -1162,6 +1292,25 @@ def can_resume(story: models.SoundStory) -> bool:
     return story.status in ("cancelled", "failed") and progress.get(TASK_KEY) == CLIPS_KEY
 
 
+def in_flight(story: models.SoundStory, *, now: Optional[datetime] = None) -> bool:
+    """A cancelled run or request still making its clip: the story's claim
+    is still a job's or a request's generation (RUNNING) and that job's
+    queue entry is alive, or, with no queue entry (a regenerate or preview
+    lock, made in a request), its heartbeat is fresh. Generate, Resume,
+    Preview, Regenerate and Delete wait for it (else that clip is paid for
+    twice, or lands on a deleted story)."""
+    from ..workers.queue import queue_entry_state
+    from .sweepers import SOUND_HEARTBEAT
+
+    if not (story.claim_token or "").startswith(sound_studio.RUNNING):
+        return False
+    job = (story.queue_job_id or "").strip()
+    if job:
+        return queue_entry_state(job) == "alive"
+    beat = story.heartbeat_at or story.updated_at
+    return beat is not None and beat > (now or datetime.utcnow()) - SOUND_HEARTBEAT
+
+
 def progress_out(story: models.SoundStory) -> dict:
     c = (story.progress_json or {}).get(CLIPS_KEY) or {}
     return {"total": int(c.get("total") or 0), "done": int(c.get("done") or 0),
@@ -1183,11 +1332,16 @@ class _Lock:
         self.story = story
         progress = dict(story.progress_json or {})
         self.before = (progress.get(TASK_KEY), progress.get("previous"))
-        # The task it had is kept with the claim too, for sweep_sound to put
-        # back if this request dies (a resumable clips run stays resumable).
+        # What the story says went wrong (a claim clears it): put back with
+        # the status when the lock is released or cancelled.
+        self.error = story.error or ""
+        # The task it had is kept with the claim too, for sweep_sound (and
+        # Cancel) to put back if this request dies (a resumable clips run
+        # stays resumable).
         token, self.previous = sound_studio.claim(
             db, story, task, status="generating",
-            progress_extra={sound_studio.HELD_FROM_KEY: {TASK_KEY: self.before[0], "previous": self.before[1]}})
+            progress_extra={sound_studio.HELD_FROM_KEY: {TASK_KEY: self.before[0], "previous": self.before[1],
+                                                         "error": self.error}})
         if not sound_studio.consume_claim(db, story.id, token, status="generating"):
             db.rollback()
             raise LookupError("this story is busy; wait or cancel first")
@@ -1217,9 +1371,15 @@ class _Lock:
             else:
                 progress[k] = v
         back = self.previous if self.previous not in sound_studio.BUSY else "ready"
-        sound_studio._mine(db.query(models.SoundStory), self.story.id, self.gen).update(
-            {"status": back, "claim_token": "", "progress_json": progress,
+        done = sound_studio._mine(db.query(models.SoundStory), self.story.id, self.gen).update(
+            {"status": back, "claim_token": "", "progress_json": progress, "error": self.error,
              "actual_cost": _actual(db, self.story.id)}, synchronize_session=False)
+        if done != 1:
+            # Cancelled meanwhile (Cancel gave the status, task and error
+            # back): only this request's generation is let go, so the story
+            # no longer counts as in flight (in_flight).
+            sound_studio._held(db.query(models.SoundStory), self.story.id, self.gen).update(
+                {"claim_token": "", "actual_cost": _actual(db, self.story.id)}, synchronize_session=False)
         db.commit()
         db.refresh(self.story)
 

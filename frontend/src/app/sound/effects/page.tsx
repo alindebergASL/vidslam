@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { AuthGate } from "@/components/AuthGate";
+import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/Toaster";
 import { usd } from "@/components/sound/shared";
 import { api, errorText, type CostEstimate, type SoundAsset } from "@/lib/api";
@@ -25,6 +26,11 @@ function Inner() {
   const [made, setMade] = useState<SoundAsset[]>([]);
   const [library, setLibrary] = useState<SoundAsset[] | null>(null);
   const [filter, setFilter] = useState("");
+  // The paid Make waits for a confirm with a price fetched just now for
+  // exactly what will be made.
+  type Ask = { prompt: string; seconds: number; loop: boolean; variations: number; price: CostEstimate };
+  const [ask, setAsk] = useState<Ask | null>(null);
+  const [pricing, setPricing] = useState(false);
 
   const loadLibrary = useCallback(
     () =>
@@ -57,12 +63,25 @@ function Inner() {
     return () => clearTimeout(t);
   }, [prompt, seconds, loop, variations]);
 
-  const make = async () => {
+  const askMake = async () => {
     const p = prompt.trim();
     if (!p) return;
+    setPricing(true);
+    try {
+      const fresh = await api.effectsEstimate({ prompt: p, seconds, loop, variations });
+      setPrice(fresh);
+      setAsk({ prompt: p, seconds, loop, variations, price: fresh });
+    } catch (e) {
+      toast.error(errorText(e, "Couldn't price the sound"));
+    } finally {
+      setPricing(false);
+    }
+  };
+
+  const make = async (a: Ask) => {
     setBusy(true);
     try {
-      const r = await api.makeEffects({ prompt: p, seconds, loop, variations });
+      const r = await api.makeEffects({ prompt: a.prompt, seconds: a.seconds, loop: a.loop, variations: a.variations });
       setMade(r.assets);
       const cached = r.assets.filter((a) => a.cached).length;
       toast.success(
@@ -162,8 +181,8 @@ function Inner() {
               " "
             )}
           </span>
-          <button type="button" className="btn-primary" disabled={busy || !prompt.trim()} onClick={make}>
-            {busy ? "Making…" : `Make ${variations === 1 ? "it" : `${variations} takes`}${price ? ` (${usd(price.total)})` : ""}`}
+          <button type="button" className="btn-primary" disabled={busy || pricing || !prompt.trim()} onClick={askMake}>
+            {busy ? "Making…" : pricing ? "Working out the price…" : `Make ${variations === 1 ? "it" : `${variations} takes`}${price ? ` (${usd(price.total)})` : ""}`}
           </button>
         </div>
         {made.length > 0 && (
@@ -177,6 +196,35 @@ function Inner() {
           </ul>
         )}
       </section>
+
+      {ask && (
+        <Dialog onClose={() => setAsk(null)} title="Make this sound?">
+          <p className="text-sm text-ink-300">
+            {ask.variations === 1 ? "One take" : `${ask.variations} takes`} of “{ask.prompt}”, {ask.seconds} s
+            {ask.loop ? ", a seamless loop" : ""}, saved to your library.
+          </p>
+          <p className="text-sm mt-3">
+            About <strong className="text-ink-100">{usd(ask.price.total)}</strong>
+            {ask.price.total === 0 ? " (already in your library: nothing is paid)" : ""}.
+          </p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" className="btn-ghost" onClick={() => setAsk(null)}>
+              Not now
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => {
+                const a = ask;
+                setAsk(null);
+                make(a);
+              }}
+            >
+              Make ({usd(ask.price.total)})
+            </button>
+          </div>
+        </Dialog>
+      )}
 
       <section aria-labelledby="lib-h">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">

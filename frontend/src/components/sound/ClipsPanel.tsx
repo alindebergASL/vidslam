@@ -1,6 +1,6 @@
 "use client";
 import clsx from "clsx";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/Toaster";
 import { usd } from "@/components/sound/shared";
@@ -79,9 +79,14 @@ export function ClipsPanel({
   const runningClips = generating && story.task === "clips";
   const p = story.clips;
 
+  // Only the newest load lands: an older reply that comes back later
+  // never overwrites a newer one.
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       const [c, e] = await Promise.all([api.storyClips(story.id), api.storyEstimate({ story_id: story.id })]);
+      if (seq !== loadSeq.current) return;
       setData(c);
       setRemaining(e.generate);
     } catch {
@@ -126,7 +131,7 @@ export function ClipsPanel({
       price: remaining,
       go: () =>
         run(resume ? "resume" : "generate", () =>
-          resume ? api.resumeStory(story.id) : api.generateStoryClips(story.id)
+          resume ? api.resumeStory(story.id, "clips") : api.generateStoryClips(story.id)
         ),
     });
   };
@@ -221,14 +226,16 @@ export function ClipsPanel({
             <button
               type="button"
               className={missing || stale ? "btn-primary" : "btn-ghost"}
-              disabled={locked || !hasScript || !(missing || stale)}
+              disabled={locked || !hasScript || !remaining || !(missing || stale)}
               onClick={() => askGenerate(false)}
             >
-              {missing
-                ? `Generate${remaining ? ` (${usd(remaining.total)})` : ""}`
-                : stale
-                  ? "Update clips (free)"
-                  : "All clips made"}
+              {!remaining
+                ? "Working out the price…"
+                : missing
+                  ? `Generate (${usd(remaining.total)})`
+                  : stale
+                    ? "Update clips (free)"
+                    : "All clips made"}
             </button>
           )}
         </div>

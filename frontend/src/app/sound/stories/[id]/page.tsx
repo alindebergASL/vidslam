@@ -208,7 +208,7 @@ function Inner() {
       price: est?.write,
       go: () =>
         run("resume", async () => {
-          await api.resumeStory(story.id);
+          await api.resumeStory(story.id, "writer");
         }),
     });
   };

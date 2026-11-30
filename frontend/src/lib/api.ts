@@ -2914,9 +2914,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ replace }),
     }),
-  resumeStory: (id: number) =>
+  /** Resume one stopped task: the writer, or the clips run. */
+  resumeStory: (id: number, task: "writer" | "clips") =>
     req<{ story_id: number; job_id: string; status: string; price: CallPrice }>(`/api/sound/stories/${id}/resume`, {
       method: "POST",
+      body: JSON.stringify({ task }),
     }),
   cancelStory: (id: number) =>
     req<{ status: string; action: string }>(`/api/sound/stories/${id}/cancel`, { method: "POST" }),

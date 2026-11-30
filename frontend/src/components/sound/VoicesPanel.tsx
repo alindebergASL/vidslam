@@ -66,14 +66,31 @@ export function VoicesPanel({
   const [route, setRoute] = useState(routeOf(story.settings.voice_provider, story.settings.voice_model));
   const [cast, setCast] = useState<Record<string, CastVoice>>(story.cast_voices ?? {});
   const [saving, setSaving] = useState(false);
+  // Unsaved edits: a story update (a clip made, a status change) never
+  // throws them away; another story, or a save, starts from what is stored.
+  const [edited, setEdited] = useState(false);
   useEffect(() => {
+    setEdited(false);
     setRoute(routeOf(story.settings.voice_provider, story.settings.voice_model));
     setCast(story.cast_voices ?? {});
-  }, [story.id, story.updated_at]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [story.id]);
+  useEffect(() => {
+    if (edited) return;
+    setRoute(routeOf(story.settings.voice_provider, story.settings.voice_model));
+    setCast(story.cast_voices ?? {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [story.updated_at]);
 
   const names = story.parsed.cast.map((c) => c.name);
-  const setMember = (name: string, patch: Partial<CastVoice>) =>
+  const setMember = (name: string, patch: Partial<CastVoice>) => {
+    setEdited(true);
     setCast((c) => ({ ...c, [name]: { ...(c[name] ?? {}), ...patch } }));
+  };
+  const pickRoute = (v: string) => {
+    setEdited(true);
+    setRoute(v);
+  };
 
   const save = async () => {
     const [provider, model] = route ? route.split("|") : ["", ""];
@@ -83,6 +100,9 @@ export function VoicesPanel({
         settings: { ...story.settings, voice_provider: provider, voice_model: model },
         cast,
       });
+      setEdited(false);
+      setRoute(routeOf(s.settings.voice_provider, s.settings.voice_model));
+      setCast(s.cast_voices ?? {});
       onSaved(s);
       toast.success("Voices saved");
     } catch (e) {
@@ -102,7 +122,7 @@ export function VoicesPanel({
         <span className="text-ink-400">Story voice model</span>
         <RouteSelect
           value={route}
-          onChange={setRoute}
+          onChange={pickRoute}
           config={config}
           disabled={disabled}
           label="Story voice model"
