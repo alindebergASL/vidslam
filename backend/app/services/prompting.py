@@ -283,10 +283,12 @@ def _chat_for(model: str):
     return OpenRouterChatProvider(model=model)
 
 
-def enhance(text: str, kind: str, model: str = "", *, direction: str = "") -> dict:
+def enhance(text: str, kind: str, model: str = "", *, direction: str = "", writer: str = "") -> dict:
     """A better prompt from the text model (the planner; DeepSeek in adult
     mode): {"text", "model"} with the model that wrote it. `model` is the
-    target generation model (for a model-family hint).
+    target generation model (for a model-family hint). `writer`: the chat
+    model to ask instead (sound_studio.child_writer for a story with a
+    child in it); its decline is never retried with the adult fallback.
 
     Never returns a refusal as the prompt. In adult mode a model that
     declines is retried once with ADULT_TEXT_FALLBACK_MODEL; outside adult
@@ -311,11 +313,11 @@ def enhance(text: str, kind: str, model: str = "", *, direction: str = "") -> di
             out = chat.enhance_prompt(text, kind, model or "")
         return out, getattr(chat, "model", "") or m or model_registry.active_model("chat")
 
-    out, used = run("")
+    out, used = run(writer)
     if not out.strip():
         return {"text": out, "model": used}  # the API's "empty prompt; try again"
     why = refusal(out, text)
-    if why == "declined" and adult:
+    if why == "declined" and adult and not writer:
         fallback = get_settings().adult_text_fallback_model or ""
         if fallback and fallback != used:
             log.info("enhance: %s declined; retrying with %s", used, fallback)
