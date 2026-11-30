@@ -599,3 +599,39 @@ def test_a_free_take_switch_is_offered_and_done_by_generate(auth_client, calls):
     assert len(calls["tts"]) == n
     est = auth_client.post("/api/sound/estimate", json={"story_id": s["id"]}).json()["generate"]
     assert est["missing"] == 0 and est["stale"] == 0
+
+
+# ---------- hotfix item 4 for clips — a failure after Cancel leaves a trace ----------
+
+
+def test_a_clip_that_fails_after_cancel_leaves_a_note_and_an_event(auth_client, calls):
+    from app import models
+    from app.services import sound_studio
+
+    s = _new(auth_client, script_text=SMALL)
+
+    def hook(kind, n):  # noqa: ANN001
+        if kind == "tts" and n == 1:
+            db = _db()
+            try:
+                sound_studio.cancel(db, db.get(models.SoundStory, s["id"]))
+            finally:
+                db.close()
+            raise RuntimeError("voice provider broke")
+
+    calls["hook"] = hook
+    _generate(auth_client, s["id"])
+    got = _story(auth_client, s["id"])
+    assert got["status"] == "cancelled"
+    assert got["error"].startswith("Cancelled; the clip in progress wasn't kept:")
+    assert "voice provider broke" in got["error"]
+    db = _db()
+    try:
+        notes = [e.detail for e in db.query(models.Event).filter(
+            models.Event.entity_id == s["id"], models.Event.status == "cancelled")]
+    finally:
+        db.close()
+    calls["hook"] = None
+    assert auth_client.post(f"/api/sound/stories/{s['id']}/resume").status_code == 202
+    assert _story(auth_client, s["id"])["status"] == "ready"
+    assert any("the clip in progress wasn't kept" in (d or "") for d in notes)

@@ -1104,6 +1104,23 @@ def generate_story(db: Session, story_id: int, gen: str) -> None:
             sound_studio.story_event(db, story, "completed" if status == "ready" else status, detail="Voices",
                                      error=error)
             db.commit()
+            return
+        if held or status != "failed":
+            return
+        # Cancelled while a clip was being made, and that clip failed or was
+        # refused: the story stays cancelled but says why (else the failure
+        # leaves no trace). Resume re-makes only the missing clips.
+        reason = " ".join(str(error or "").split()).rstrip(".") or "it failed"
+        why = f"Cancelled; the clip in progress wasn't kept: {reason}."
+        done = (sound_studio._held(db.query(models.SoundStory), story_id, gen)
+                .filter(models.SoundStory.status == "cancelled")
+                .update({"error": why}, synchronize_session=False))
+        db.commit()
+        if done == 1:
+            log.warning("sound story %s: clips cancelled, and the clip in flight failed: %s", story_id, error[:300])
+            db.refresh(story)
+            sound_studio.story_event(db, story, "cancelled", detail=why, error=why)
+            db.commit()
 
     try:
         _, clips, check = prepare(story)
