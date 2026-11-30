@@ -483,6 +483,13 @@ def _mentions_minor(*texts: str) -> bool:
     return any(mentions_minor_wide(t or "") for t in texts)
 
 
+def _exact_adult_group(group: str) -> bool:
+    """A direction group that names an adult voice tag exactly ("moans",
+    "Panting", "moans, giggles"); not a word that only shares its stem
+    ("moaning softly")."""
+    return any(norm_tag(t) in ADULT_TAGS for t in group.split(","))
+
+
 def safety_text(text: str, context: str = "", *, prose: bool = False, judge: str = "") -> str:
     """`text` as the minors check reads it: every tag kept, an adult
     direction ([moans], [lustful], [moaning softly]...) followed by a word
@@ -501,7 +508,10 @@ def safety_text(text: str, context: str = "", *, prose: bool = False, judge: str
     registry._audio_guard's word filter keeps a marker
     (minor_check.unmarked / _keeps_marker, `audio` for "audio"): an exact
     adult voice tag, a word sharing its stem, or a word that is never an
-    everyday sound gets " (seductive)" whatever the cast; no "(sensual)"
+    everyday sound gets " (seductive)" whatever the cast, and so (as on
+    main) does a (...) or *...* group that is exactly an adult voice tag
+    ("(moans)", "*panting*": the parser keeps those in the spoken text,
+    and _audio_guard's filter counts only [brackets]); no "(sensual)"
     is added (after [murmurs] or [tenderly] in a child's bedtime story the
     judge read it as the user's and refused it, the #68 live check), and
     no marker after an adult word outside a group ("pants" may be
@@ -523,10 +533,15 @@ def safety_text(text: str, context: str = "", *, prose: bool = False, judge: str
 
     def kept(m: re.Match, group: str) -> str:
         # What _audio_guard's word filter keeps of a marker safety_text
-        # puts here (minor_check.unmarked): "(seductive)" or nothing.
+        # puts here (minor_check.unmarked): "(seductive)" or nothing. And,
+        # as on main, a (...) or *...* group that is exactly an adult
+        # voice tag ("(moans)", "*panting*", "(breathless)"): the parser
+        # keeps those in the spoken text (an unknown [tag] it takes out),
+        # and nothing else on the story path reads them as adult.
         from .minor_check import _keeps_marker
 
-        if _keeps_marker(group, m.group(1) is not None, audio=judge == "audio"):
+        if _keeps_marker(group, m.group(1) is not None, audio=judge == "audio") \
+                or (m.group(1) is None and _exact_adult_group(group)):
             return mark(m, _ADULT_TAG_WORD)
         return m.group(0)
 
@@ -567,7 +582,16 @@ def safety_instructions(instructions: str, text: str = "", context: str = "", *,
     if _ADULT_STEM_RE.search(said):
         return f"{safety_text(said, context, judge='story' if judge else '')} ({_ADULT_TAG_WORD})"
     if judge:
-        return safety_text(said, context, judge="story")
+        # As the line's own words are read (safety_text's `judge`): with a
+        # minor in view, instructions that _audio_guard's filter would keep
+        # a marker after as a group ("sexy", "erotic, aroused") get
+        # " (seductive)", as "ELLIE: (sexy) Hi." does; others get nothing.
+        from .minor_check import _keeps_marker
+
+        judged = safety_text(said, context, judge="story")
+        if _keeps_marker(said, False) and _mentions_minor(text, said, context):
+            return f"{judged} ({_ADULT_TAG_WORD})"
+        return judged
     marked = safety_text(said, context)
     if _mentions_minor(text, said, context):
         return f"{marked} ({_DIRECTION_WORD})"
@@ -1277,7 +1301,11 @@ class _Unit:
         registry._audio_guard keeps a marker (safety_text's `judge`): " (seductive)"
         after an exact adult voice tag or an adult word in a direction
         group or the delivery instructions, whatever the cast, so "ELLIE:
-        [moans] Grandpa." reads as the adult direction it is. No
+        [moans] Grandpa." reads as the adult direction it is. Beyond that
+        filter, and as on main, a (...) or *...* group that is exactly an
+        adult voice tag ("(moans)", "*panting*") keeps it too, and so do
+        delivery instructions the filter would keep a marker after as a
+        group ("sexy") with a minor in view. No
         "(sensual)" is added: MINOR_CHECK_SYSTEM tells the judge every
         parenthesised direction is the user's, so an app-added "(sensual)"
         after [murmurs] or [tenderly] in a child's bedtime story read as

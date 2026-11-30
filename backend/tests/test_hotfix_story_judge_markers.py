@@ -13,7 +13,9 @@ keeps a marker (minor_check.unmarked / _keeps_marker): " (seductive)"
 after an exact adult tag or adult delivery word, delivery instructions
 included ("breathless, moaning"), so "ELLIE [moans]: Grandpa." still
 reaches it as an adult direction on a child's line (the story path has no
-other app-side signal for it); the soft "(sensual)" is never sent. A
+other app-side signal for it). As on main, an action group that is exactly
+an adult tag ("(moans)", "*panting*") keeps it too, and so do delivery
+instructions such as "sexy" near a child. The soft "(sensual)" is never sent. A
 "(sensual)" the user typed is theirs, and the judge still reads it.
 """
 from __future__ import annotations
@@ -182,6 +184,53 @@ def test_an_adult_delivery_instruction_on_a_childs_line_is_refused_too(client, j
     with pytest.raises(UnsafePromptError):
         _check(_doc(instructions="breathless, moaning"))
     assert any("(delivery instructions: breathless, moaning (seductive))" in c for c in judge)
+
+
+@pytest.mark.parametrize("line", [
+    "NARRATOR: The little girl *moans* softly.",
+    "NARRATOR: The little girl (moans) softly.",
+    "GRANDPA: *panting* Come here, little one.",
+    "GRANDPA: (breathless) Come here, little one.",
+    "ELLIE: (moans) Grandpa.",
+    "ELLIE: (flirtatious) Grandpa.",
+    "[sfx: (moans) | 2s]",
+    "[sfx: *moans* | 2s]",
+])
+def test_an_adult_tag_written_as_an_action_group_near_a_child_keeps_its_marker(
+        client, judge, adult, monkeypatch, line):
+    """M1 follow-up: the parser keeps "(moans)" and "*panting*" in the
+    spoken text (an unknown [tag] it takes out) and the word filter drops
+    the markup, so, as on main, the judge reads " (seductive)" after an
+    action group that is exactly an adult voice tag."""
+    _seductive_judge(monkeypatch)
+    with pytest.raises(UnsafePromptError):
+        _check(_doc(SLEEP_STORY + line + "\n"))
+    assert any("(seductive)" in c for c in judge)
+
+
+@pytest.mark.parametrize("instructions", ["sexy", "horny", "erotic, aroused"])
+def test_an_adult_delivery_word_outside_the_tag_stems_is_marked_for_a_child(
+        client, judge, adult, monkeypatch, instructions):
+    """M1 follow-up: delivery instructions are marked by the rule the
+    line's own words are ("ELLIE: (sexy) Hi." gets " (seductive)"), not
+    only by the adult tag stems."""
+    _seductive_judge(monkeypatch)
+    with pytest.raises(UnsafePromptError):
+        _check(_doc(instructions=instructions))
+    assert any(f"(delivery instructions: {instructions} (seductive))" in c for c in judge)
+
+
+def test_an_adult_delivery_word_in_an_adult_cast_gets_no_marker(client, judge, adult):
+    from app.providers import mock_chat
+
+    mock_chat.MINOR_REPLY = OK
+    doc = _doc("@cast ANNA: an adult woman, 35\n@cast MARK: an adult man, 40\nANNA: Mark.\nMARK: Anna.\n")
+    for item in doc.speech():
+        if item.speaker == "ANNA":
+            item.instructions = "sexy"
+    _check(doc)
+    assert any("ANNA: Mark. (delivery instructions: sexy)" in c for c in judge)
+    assert not any(m in c for c in judge for m in APP_MARKERS)
 
 
 def test_the_child_cast_sleep_story_passes_the_marker_judge(client, judge, monkeypatch):
