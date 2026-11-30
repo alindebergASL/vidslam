@@ -2,12 +2,12 @@
 lows (a filtered or cut-off refusal from the writer, the Cancel note, a
 judge reply cut off after a true verdict).
 
-M2: the writer calls (_story_call, enhance_prompt, hook_ideas) send
-"reasoning": {"enabled": false}; a model registered as mandatory-reasoning
+M2: the writer calls (_story_call, enhance_prompt, hook_ideas) sent
+"reasoning": {"enabled": false} (low effort since the live re-check); a model registered as mandatory-reasoning
 rejects that with HTTP 400, so every Enhance was a 502, hook_ideas read the
 400 as a response_format rejection, and _story_call's HTTPStatusError went
 past sound_studio._ask's re-ask logic. The catalog now stores the model's
-reasoning_mandatory flag (the field is left out for it), a 400 while the
+reasoning_mandatory flag, a 400 while the
 field was sent is asked once more without it, and _ask turns a provider HTTP
 error into a refusal with a message (the adult fallback first, in adult
 mode).
@@ -88,7 +88,7 @@ def test_a_refresh_stores_the_flag(auth_client, monkeypatch):
 
 
 @respx.mock
-def test_a_mandatory_reasoning_model_is_sent_no_reasoning_field(client, monkeypatch):
+def test_a_mandatory_reasoning_model_is_asked_for_low_effort(client, monkeypatch):
     _real_planner(monkeypatch, THINKING)
     _thinking_catalog(monkeypatch)
     route = respx.post(f"{OR}/chat/completions").mock(side_effect=lambda req: _reply(
@@ -100,7 +100,8 @@ def test_a_mandatory_reasoning_model_is_sent_no_reasoning_field(client, monkeypa
     p.enhance_prompt("A rainy harbour.", "image")
     p.hook_ideas(script="One. Two.", hook="One.", n=1, styles=["question"])
     assert route.call_count == 3
-    assert all("reasoning" not in b for b in _bodies(route))
+    # Low effort is a setting such a model accepts (never "enabled": false).
+    assert [b.get("reasoning") for b in _bodies(route)] == [{"effort": "low", "exclude": True}] * 3
 
 
 # ---------- M2: the 400 backstop ----------
@@ -131,7 +132,7 @@ def test_a_reasoning_400_is_asked_once_more_without_the_field(client, monkeypatc
     out = _calls(p, which)()
     assert out
     first, second = _bodies(route)
-    assert first["reasoning"] == {"enabled": False} and "reasoning" not in second
+    assert first["reasoning"] == {"effort": "low", "exclude": True} and "reasoning" not in second
     if which == "hooks":
         # The reasoning 400 is not a response_format rejection.
         assert first["response_format"] == second["response_format"] == {"type": "json_object"}
@@ -162,7 +163,7 @@ def test_hook_ideas_still_drops_response_format_on_its_own_400(client, monkeypat
     p.hook_ideas(script="One. Two.", hook="One.", n=1, styles=["question"])
     first, second = _bodies(route)
     assert "response_format" in first and "response_format" not in second
-    assert second["reasoning"] == {"enabled": False}
+    assert second["reasoning"] == {"effort": "low", "exclude": True}
 
 
 @respx.mock

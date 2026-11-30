@@ -108,7 +108,8 @@ def reasoning_mandatory(m: dict) -> bool:
     """Whether a /models entry says the model always reasons (it rejects
     "reasoning": {"enabled": false} with a 400): its reasoning block's
     `mandatory` (or `is_mandatory`) flag, or a top-level
-    `reasoning_mandatory`. The writer calls leave the field out for it
+    `reasoning_mandatory`. Kept for the Models list; the writer calls ask
+    every model for low effort, which these accept
     (openrouter_chat.reasoning_off)."""
     block = m.get("reasoning")
     if isinstance(block, dict) and (block.get("mandatory") is True or block.get("is_mandatory") is True):

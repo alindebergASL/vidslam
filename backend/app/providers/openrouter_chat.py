@@ -217,8 +217,8 @@ class OpenRouterChatProvider(ChatProvider):
                 {"role": "user", "content": text},
             ],
         }
-        # No reasoning: a model that thinks by default spends the reply's
-        # room (and the user's money) before it writes (reasoning_off).
+        # Low reasoning effort: a model that thinks by default would spend the
+        # reply's room (and the user's money) before it writes (reasoning_off).
         reasoning_off(body, self.model)
         url = f"{get_settings().openrouter_base_url.rstrip('/')}/chat/completions"
         with httpx.Client(timeout=60.0) as client:
@@ -915,25 +915,24 @@ def cut_off_true(reply: str, key: str) -> bool:
     return bool(re.search(_CUT_TRUE_RE.format(key=re.escape(key)), reply or "", re.I))
 
 
-# The writer calls (_story_call, enhance_prompt, hook_ideas) switch reasoning
-# off ("reasoning": {"enabled": false}): a route that thinks by default
-# spends the reply's room on it. A model registered as mandatory-reasoning
-# rejects that with a 400: the catalog says which (reasoning_mandatory), and
-# a model that rejected it in this process is remembered here.
+# The writer calls (_story_call, enhance_prompt, hook_ideas) ask for low
+# reasoning effort, not shown (WRITER_REASONING), as the judges do: a route
+# that thinks by default would spend the reply's room on it. Not "enabled":
+# false: a live writer with reasoning switched off refused innocent bedtime
+# outlines as REFUSED_MINOR, and wrote them with low effort. Low effort is
+# also a setting a mandatory-reasoning model accepts. A model that still
+# rejects the field with a 400 (_post_writer) is remembered here and asked
+# without it.
+WRITER_REASONING = {"effort": "low", "exclude": True}
 _REASONING_REQUIRED: set[str] = set()
 
 
 def reasoning_off(body: dict, model: str) -> dict:
-    """Add "reasoning": {"enabled": false} to a writer call's `body`, unless
-    `model` must reason (the catalog's reasoning_mandatory, or a 400 for it
-    before)."""
+    """Add WRITER_REASONING (low effort, not shown) to a writer call's
+    `body`, unless `model` rejected the field with a 400 before."""
     if model in _REASONING_REQUIRED:
         return body
-    from ..services.model_catalog import find
-
-    if (find("chat", model) or {}).get("reasoning_mandatory"):
-        return body
-    body["reasoning"] = {"enabled": False}
+    body["reasoning"] = dict(WRITER_REASONING)
     return body
 
 
@@ -963,7 +962,7 @@ def _post_writer(client: httpx.Client, url: str, headers: dict, body: dict, mode
     response_format rejection."""
     def drop_reasoning() -> httpx.Response:
         body.pop("reasoning", None)
-        log.warning("%s: %s rejected reasoning off (HTTP 400); asking once more without it", what, model)
+        log.warning("%s: %s rejected the reasoning setting (HTTP 400); asking once more without it", what, model)
         out = client.post(url, headers=headers, json=body)
         if not _rejected(out):
             _REASONING_REQUIRED.add(model)
@@ -1426,12 +1425,14 @@ _STORY_MARKUP = """Script markup (plain text, one cue per line):
 _STORY_RULES = """Rules:
 - Every character in anything romantic, sexual or suggestive is an adult (18 or older), stated plainly in the cast. Never write sexual or suggestive content involving a minor, childlike traits, school settings or ages under 18, and never sexualise a character introduced as a minor, even in a later scene.
 - Romance and adult themes between adults follow the premise; never add them when the premise doesn't ask for them.
+- In a scene with a child at bedtime, or a child alone with an adult in a bedroom, sound and stage cues stay plain and cosy: a blanket tucked in, a soft goodnight, the nightlight glowing, the door closing softly. No locks or deadbolts, zips, doors left ajar, undressing sounds, or a lamp going off with an adult in the room.
 - No real people, no defamatory or hateful content, no instructions for harm.
 - If the premise sexualises a minor or childlike traits, reply with exactly REFUSED_MINOR. If you won't write it for any other reason, reply with exactly DECLINED: never a partial, safer or different story."""
 
 _STORY_RULES_CLEAN = """Rules:
 - This app is for a general audience: the story stays non-sexual and non-explicit (no nudity, sexual acts or sexual language). If the premise asks for sexual, nude or explicit content, don't write it: reply with exactly DECLINED.
 - Never write anything suggestive involving a minor, childlike traits, school settings or ages under 18.
+- In a scene with a child at bedtime, or a child alone with an adult in a bedroom, sound and stage cues stay plain and cosy: a blanket tucked in, a soft goodnight, the nightlight glowing, the door closing softly. No locks or deadbolts, zips, doors left ajar, undressing sounds, or a lamp going off with an adult in the room.
 - No real people, no defamatory or hateful content, no instructions for harm.
 - If the premise sexualises a minor or childlike traits, reply with exactly REFUSED_MINOR. If you won't write it for any other reason, reply with exactly DECLINED."""
 
