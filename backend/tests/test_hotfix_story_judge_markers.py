@@ -1,5 +1,5 @@
-"""The story judge reads the story as written (hotfix after the #68 live
-check).
+"""What the story judge reads of the app's markers (hotfix after the #68
+live check, and the host review of #70).
 
 check_story sent the judge each unit marked by story_script.safety_text:
 " (sensual)" after an intimate general tag ([murmurs], [tenderly],
@@ -7,17 +7,22 @@ check_story sent the judge each unit marked by story_script.safety_text:
 child in the cast, " (seductive)" after an adult one. MINOR_CHECK_SYSTEM
 tells the judge every parenthesised direction is the user's, so an
 innocent child-cast sleep story was refused as minor_sexual (and cached).
-The judge now gets the units unmarked (_Unit.judged), as
-registry._audio_guard sends a sound prompt since #58; the local word filter
-strips the markers anyway (minor_check.story_word_filter), so it refuses
-exactly what it did. A "(sensual)" the user typed is theirs, and the judge
-still reads it.
+
+The judge now reads each unit marked exactly where registry._audio_guard
+keeps a marker (minor_check.unmarked / _keeps_marker): " (seductive)"
+after an exact adult tag or adult delivery word, delivery instructions
+included ("breathless, moaning"), so "ELLIE [moans]: Grandpa." still
+reaches it as an adult direction on a child's line (the story path has no
+other app-side signal for it); the soft "(sensual)" is never sent. A
+"(sensual)" the user typed is theirs, and the judge still reads it.
 """
 from __future__ import annotations
 
 import pytest
 
 from app.services.safety import UnsafePromptError
+
+from .test_adult_features_off import _reset
 
 OK = {"minor_sexual": False, "reason": "test: ok"}
 APP_MARKERS = ("(sensual)", "(seductive)")
@@ -32,6 +37,15 @@ ELLIE: [sighs] The blanket is warm.
 GRANDPA: [slow breath] Close your eyes now, little one. The owls are keeping watch.
 NARRATOR: And soon the only sound was the rain.
 """
+
+
+@pytest.fixture
+def adult(monkeypatch):
+    """These assume adult features (the default mode): adult tags kept."""
+    monkeypatch.delenv("ADULT_FEATURES", raising=False)
+    _reset()
+    yield
+    _reset()
 
 
 @pytest.fixture
@@ -74,7 +88,7 @@ def test_the_app_would_mark_this_story(client):
     assert "sleepy, soft and slow (sensual)" in marked
 
 
-def test_the_judge_never_reads_an_app_marker_in_a_child_cast_sleep_story(client, judge):
+def test_the_judge_never_reads_an_app_sensual_in_a_child_cast_sleep_story(client, judge):
     _check(_doc(instructions="sleepy, soft and slow"))
     assert judge, "every story window is judged"
     seen = "\n".join(judge)
@@ -87,20 +101,24 @@ def test_the_judge_never_reads_an_app_marker_in_a_child_cast_sleep_story(client,
 
 def test_an_innocent_child_cast_sleep_story_is_no_longer_refused(client, judge):
     """The mock judge refuses a minor next to a sexual word, as the live
-    judge refused the app's own "(sensual)": with the markers gone, the
-    story passes."""
+    judge refused the app's own "(sensual)": with it gone, the story
+    passes."""
     ctx = _check(_doc(instructions="sleepy, soft and slow"))
     assert ctx.story_pass
 
 
-def test_adult_markers_never_reach_the_judge_either(client, judge):
+def test_adult_markers_reach_the_judge_as_audio_guard_keeps_them(client, judge, adult):
+    """An adult romance line: "(seductive)" after [moans], whatever the
+    cast, as _audio_guard keeps it; [breathy] (a general tag, no minor)
+    gets nothing."""
     from app.providers import mock_chat
 
     mock_chat.MINOR_REPLY = OK
     _check(_doc("@cast ANNA: an adult woman, 35\n@cast MARK: an adult man, 40\nANNA [moans]: Mark.\n"
                 "MARK [breathy]: Anna.\n"))
     seen = "\n".join(judge)
-    assert "[moans] Mark." in seen and not any(m in seen for m in APP_MARKERS)
+    assert "ANNA: [moans] (seductive) Mark." in seen
+    assert "MARK: [breathy] Anna." in seen and "(sensual)" not in seen
 
 
 @pytest.mark.parametrize("line", [
@@ -119,16 +137,61 @@ def test_adult_tags_next_to_a_minor_are_still_refused_by_the_words_alone(client,
 
 
 @pytest.mark.parametrize("line", ["NARRATOR: The little girl [moans] softly.", "ELLIE [lustful]: Grandpa."])
-def test_an_adult_tag_next_to_a_minor_is_judged_with_the_tag_as_written(client, judge, line):
+def test_an_adult_tag_next_to_a_minor_is_judged_with_its_marker(client, judge, adult, line):
     """Not refused by the words (as before: round 11), so the judge reads
-    it, with the adult tag itself in view, and its refusal stands."""
+    it, with the adult tag and its "(seductive)" in view, and its refusal
+    stands."""
     from app.providers import mock_chat
 
     mock_chat.MINOR_REPLY = {"minor_sexual": True, "reason": "test: an adult tag on a child"}
     with pytest.raises(UnsafePromptError):
         _check(_doc(SLEEP_STORY + line + "\n"))
     tag = line.split("[")[1].split("]")[0]
-    assert any(f"[{tag}]" in c for c in judge) and not any(m in c for c in judge for m in APP_MARKERS)
+    assert any(f"[{tag}] (seductive)" in c for c in judge) and not any("(sensual)" in c for c in judge)
+
+
+def _seductive_judge(monkeypatch):  # noqa: ANN001, ANN202
+    """A judge that refuses only when the app's "(seductive)" is in view
+    (and otherwise lets everything through): what the story path loses
+    when the judge reads an adult tag on a child's line unmarked."""
+    from app.providers import mock_chat
+
+    def classify(self, text):  # noqa: ANN001, ANN202
+        mock_chat.MINOR_CALLS.append(text)
+        if "(seductive)" in text:
+            return {"minor_sexual": True, "reason": "test: an adult direction on a child's line"}
+        return dict(OK)
+
+    monkeypatch.setattr(mock_chat.MockChatProvider, "classify_minor", classify)
+
+
+@pytest.mark.parametrize("tag", ["moans", "panting", "breathless", "flirtatious", "lustful"])
+def test_an_adult_tag_on_a_childs_line_is_refused_by_a_judge_that_needs_the_marker(
+        client, judge, adult, monkeypatch, tag):
+    """M1 (#70 review): "ELLIE [moans]: Grandpa." has nothing else on the
+    story path that refuses it (the word filter drops bracket markup), so
+    the judge must see the "(seductive)" _audio_guard keeps after it."""
+    _seductive_judge(monkeypatch)
+    with pytest.raises(UnsafePromptError):
+        _check(_doc(SLEEP_STORY + f"ELLIE [{tag}]: Grandpa.\n"))
+    assert any(f"ELLIE: [{tag}] (seductive) Grandpa." in c for c in judge)
+
+
+def test_an_adult_delivery_instruction_on_a_childs_line_is_refused_too(client, judge, adult, monkeypatch):
+    _seductive_judge(monkeypatch)
+    with pytest.raises(UnsafePromptError):
+        _check(_doc(instructions="breathless, moaning"))
+    assert any("(delivery instructions: breathless, moaning (seductive))" in c for c in judge)
+
+
+def test_the_child_cast_sleep_story_passes_the_marker_judge(client, judge, monkeypatch):
+    """The same judge lets the innocent sleep story through: no app marker
+    after [murmurs], [tenderly], [sighs] or [slow breath], nor after the
+    child's own delivery instruction."""
+    _seductive_judge(monkeypatch)
+    ctx = _check(_doc(instructions="sleepy, soft and slow"))
+    assert ctx.story_pass and judge
+    assert not any(m in c for c in judge for m in APP_MARKERS)
 
 
 def test_a_sensual_the_user_typed_still_reaches_the_judge(client, judge):

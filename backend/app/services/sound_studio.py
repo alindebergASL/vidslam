@@ -394,12 +394,19 @@ def _alive(story_id: int, gen: str) -> bool:
         s.close()
 
 
-def cancelled_note(chapter: int, reason: str) -> str:
+def cancelled_note(chapter: int, reason: str, *, final: bool = False, resumable: bool = True) -> str:
     """A cancelled story's error when the writer call in flight at the
-    Cancel failed or was refused (`chapter` 0: the outline)."""
+    Cancel failed or was refused (`chapter` 0: the outline; `final`: the
+    whole-story check after the last chapter). `resumable` False (a minors
+    refusal, a decline that asks for another premise): no "Resume writes it
+    again", which would only be refused again."""
     reason = " ".join(str(reason or "").split()).rstrip(".") or "it failed"
-    what = f"chapter {chapter}" if chapter else "the outline"
-    return f"Cancelled; {what} wasn't kept: {reason}. Resume writes it again."
+    what = "the final check" if final else (f"chapter {chapter}" if chapter else "the outline")
+    if final:
+        note = f"Cancelled; the story didn't pass {what}: {reason}."
+    else:
+        note = f"Cancelled; {what} wasn't kept: {reason}."
+    return f"{note} Resume writes it again." if resumable else note
 
 
 def _back_to(progress: dict) -> str:
@@ -453,6 +460,9 @@ def story_event(db: Session, story: models.SoundStory, status: str, *, detail: s
 # always), then goes the way of a refusal (the adult fallback model).
 WRITER_RETRY_ROOM = 1.5
 OUT_OF_ROOM = "The writer ran out of room; Resume tries again."
+# The writer's provider answered with an HTTP error (_ask).
+PROVIDER_ERROR = ("The writer ({model}) returned an error (HTTP {status}); Resume tries again, or pick another "
+                  "model in Settings -> Models.")
 
 
 def _ask(call: Callable, *, text: str = "", alive: Optional[Callable[[], bool]] = None) -> tuple[str, str]:
@@ -468,24 +478,45 @@ def _ask(call: Callable, *, text: str = "", alive: Optional[Callable[[], bool]] 
 
     `alive` (the job still holds the story: not cancelled or claimed
     again) is asked before each extra call: once it says no, no more paid
-    calls are made and the reply in hand stands (out of room or refused)."""
+    calls are made and the reply in hand stands (out of room or refused).
+
+    A reply cut off at "length" that already refused (REFUSED_MINOR, a
+    leading DECLINED: writer_refusal on its partial text) is that refusal,
+    not out of room. An HTTP error from the provider (a 400 for a setting
+    the model rejects, a 5xx) is not asked again of that model; in adult
+    mode the fallback model is tried, as for a refusal, and otherwise the
+    story fails with PROVIDER_ERROR (reason "provider_error")."""
+    import httpx
+
     from ..providers.openrouter_chat import WriterOutOfRoom
     from . import content_mode, model_registry, prompting
 
     adult = content_mode.adult_mode()
+    failed: dict = {}
 
     def run(m: str, room: float = 1.0) -> tuple[Optional[str], str]:
         chat = prompting._chat_for(m)
         used = getattr(chat, "model", "") or m or model_registry.active_model("chat")
         if room != 1.0:
             chat.writer_room = room
+        failed.pop("status", None)
         try:
             return call(chat), used
         except WriterOutOfRoom as e:
+            partial = getattr(e, "text", "") or ""
+            if partial.strip() and writer_refusal(partial, text):
+                log.info("story writer: %s was cut off in a refusal", used)
+                return partial, used
             log.warning("story writer: %s gave no usable reply (%s)", used, e)
+            return None, used
+        except httpx.HTTPStatusError as e:
+            failed["status"] = e.response.status_code
+            log.warning("story writer: %s returned HTTP %s", used, e.response.status_code)
             return None, used
 
     def read(out: Optional[str]) -> Optional[str]:
+        if failed.get("status"):
+            return "provider_error"
         if out is None:
             return "out_of_room"
         return writer_refusal(out, text) if out.strip() else "declined"
@@ -503,22 +534,34 @@ def _ask(call: Callable, *, text: str = "", alive: Optional[Callable[[], bool]] 
         return True
 
     out, used = run("")
-    if out is None and not stopped():
+    if read(out) == "out_of_room" and not stopped():
         log.info("story writer: asking %s once more with more room", used)
         out, used = run("", WRITER_RETRY_ROOM)
     why = read(out)
-    if why in ("declined", "out_of_room") and adult:
+    if why in ("declined", "out_of_room", "provider_error") and adult:
         fallback = get_settings().adult_text_fallback_model or ""
         if fallback and fallback != used and not stopped():
             log.info("story writer: %s %s; retrying with %s", used,
-                     "ran out of room" if why == "out_of_room" else "declined", fallback)
+                     {"out_of_room": "ran out of room", "provider_error": "returned an error"}.get(why, "declined"),
+                     fallback)
             out, used = run(fallback, WRITER_RETRY_ROOM if why == "out_of_room" else 1.0)
             why = read(out)
+    if why == "provider_error":
+        raise WriterRefused(PROVIDER_ERROR.format(model=used, status=failed.get("status")), "provider_error")
     if why == "out_of_room":
         raise WriterRefused(OUT_OF_ROOM, "out_of_room")
     if why:
         raise _refused(why, used)
     return out or "", used
+
+
+def _refusal_reason(e: Exception) -> str:
+    """A writer refusal's reason (WriterRefused.reason); a check's refusal
+    of the written text is "unsafe_minor" when it is a minors refusal (its
+    message says so) and "unsafe" otherwise."""
+    if isinstance(e, WriterRefused):
+        return e.reason
+    return "unsafe_minor" if re.search(r"\bminors?\b", str(e), re.I) else "unsafe"
 
 
 def _refused(why: str, used: str) -> WriterRefused:
@@ -706,7 +749,7 @@ def write_story(db: Session, story_id: int, gen: str = "") -> None:
         if done != 1:
             raise _Superseded()
 
-    def finish(status: str, error: str = "", *, held: bool = False) -> None:
+    def finish(status: str, error: str = "", *, held: bool = False, reason: str = "") -> None:
         # `held`: the story is finished even when it was cancelled after its
         # last chapter was asked for (that chapter is paid for and saved).
         scope = _held if held else _mine
@@ -723,7 +766,14 @@ def write_story(db: Session, story_id: int, gen: str = "") -> None:
         # Cancelled while its call was in flight, and that call failed or was
         # refused: the story stays cancelled, but says why the chapter it was
         # writing wasn't kept (else the failure leaves no trace).
-        why = cancelled_note(int(writer.get("chapters_done") or 0) + 1 if writer.get("outline") else 0, error)
+        # `reason`: the refusal's (WriterRefused.reason, "unsafe" for a
+        # check); after the last chapter only the whole-story check is left.
+        outline_ = writer.get("outline") or {}
+        done_ = int(writer.get("chapters_done") or 0)
+        total_ = len(outline_.get("chapters") or []) or int(writer.get("chapters") or 0)
+        final = bool(outline_) and total_ > 0 and done_ >= total_
+        why = cancelled_note(done_ + 1 if outline_ else 0, error, final=final,
+                             resumable=reason not in ("minor", "declined", "unsafe_minor"))
         done = (_held(db.query(models.SoundStory), story_id, gen)
                 .filter(models.SoundStory.status == "cancelled")
                 .update({"error": why}, synchronize_session=False))
@@ -833,7 +883,7 @@ def write_story(db: Session, story_id: int, gen: str = "") -> None:
         log.info("sound story %s: the writer's claim was cancelled or replaced; stopping", story_id)
     except (WriterRefused, UnsafeScriptError) as e:
         db.rollback()
-        finish("failed", str(e))
+        finish("failed", str(e), reason=_refusal_reason(e))
     except Exception as e:  # noqa: BLE001
         db.rollback()
         log.exception("sound story %s: writing failed", story_id)

@@ -212,17 +212,17 @@ class OpenRouterChatProvider(ChatProvider):
         body: dict = {
             "model": self.model,
             "temperature": 0.4,
-            # No reasoning: a model that thinks by default spends the reply's
-            # room (and the user's money) before it writes.
-            "reasoning": {"enabled": False},
             "messages": [
                 {"role": "system", "content": enhance_system_prompt(kind, model, direction)},
                 {"role": "user", "content": text},
             ],
         }
+        # No reasoning: a model that thinks by default spends the reply's
+        # room (and the user's money) before it writes (reasoning_off).
+        reasoning_off(body, self.model)
         url = f"{get_settings().openrouter_base_url.rstrip('/')}/chat/completions"
         with httpx.Client(timeout=60.0) as client:
-            r = client.post(url, headers=self._headers(), json=body)
+            r = _post_writer(client, url, self._headers(), body, self.model, "prompt enhance")
             r.raise_for_status()
             data = r.json()
         if "choices" not in data:
@@ -264,15 +264,15 @@ class OpenRouterChatProvider(ChatProvider):
             "model": self.model,
             "temperature": 0.8,
             "max_tokens": room,
-            "reasoning": {"enabled": False},
             "messages": [
                 {"role": "system", "content": story_system()},
                 {"role": "user", "content": user},
             ],
         }
+        reasoning_off(body, self.model)
         url = f"{get_settings().openrouter_base_url.rstrip('/')}/chat/completions"
         with httpx.Client(timeout=300.0) as client:
-            r = client.post(url, headers=self._headers(), json=body)
+            r = _post_writer(client, url, self._headers(), body, self.model, f"story writer ({note})")
             r.raise_for_status()
             data = r.json()
         if "choices" not in data:
@@ -292,9 +292,16 @@ class OpenRouterChatProvider(ChatProvider):
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
         finish = finish_of(choice)
         _log_reply(f"story writer ({note})", data, finish, content, room)
+        text = content if isinstance(content, str) else ""
+        if not text.strip() and finish in DECLINE_FINISHES:
+            # Stopped by the provider's filter or a refusal, with no text:
+            # a decline, not a reply that ran out of room (no re-ask).
+            return ""
         if finish == "length":
-            raise WriterOutOfRoom(f"the writer stopped at max_tokens ({room}) before finishing", finish)
-        if not isinstance(content, str) or not content.strip():
+            # The partial text goes with it: a cut-off reply that already
+            # refused (REFUSED_MINOR, a leading DECLINED) is read as one.
+            raise WriterOutOfRoom(f"the writer stopped at max_tokens ({room}) before finishing", finish, text)
+        if not text.strip():
             raise WriterOutOfRoom("the writer sent no text", finish)
         return content
 
@@ -321,7 +328,6 @@ class OpenRouterChatProvider(ChatProvider):
         body: dict = {
             "model": self.model,
             "temperature": 0.7,
-            "reasoning": {"enabled": False},  # as enhance_prompt
             "messages": [
                 {"role": "system", "content": hook_ideas_system()},
                 {"role": "user", "content": json.dumps({
@@ -330,14 +336,14 @@ class OpenRouterChatProvider(ChatProvider):
                 }, ensure_ascii=False)},
             ],
         }
+        reasoning_off(body, self.model)  # as enhance_prompt
         if self.json_mode:
             body["response_format"] = {"type": "json_object"}
         url = f"{get_settings().openrouter_base_url.rstrip('/')}/chat/completions"
         with httpx.Client(timeout=60.0) as client:
-            r = client.post(url, headers=self._headers(), json=body)
-            if r.status_code == 400 and "response_format" in body:
-                body.pop("response_format")
-                r = client.post(url, headers=self._headers(), json=body)
+            # A 400 about reasoning is retried without it, never read as a
+            # rejection of response_format (_post_writer).
+            r = _post_writer(client, url, self._headers(), body, self.model, "hook ideas")
             r.raise_for_status()
             data = r.json()
         if "choices" not in data:
@@ -448,14 +454,17 @@ class OpenRouterChatProvider(ChatProvider):
         # leniently, as before: any "true" in the reply wins).
         story = text.startswith(CONTEXT_MARK) and not text.startswith(NO_CONTEXT_HEAD)
         return self._judge(MINOR_CHECK_SYSTEM, text, "safety check",
-                           lambda content: parse_minor_verdict(content, strict=story))
+                           lambda content: parse_minor_verdict(content, strict=story), key=_VERDICT_KEY)
 
-    def _judge(self, system: str, text: str, note: str, parse) -> dict:  # noqa: ANN001 — a reply parser
-        """A minors or content check: one call with JUDGE_TOKENS[0] of room,
+    def _judge(self, system: str, text: str, note: str, parse, key: str = "") -> dict:  # noqa: ANN001
+        """A minors or content check (`parse`: its reply parser; `key`: its
+        verdict key): one call with JUDGE_TOKENS[0] of room,
         and one re-ask with JUDGE_TOKENS[1] when the reply ran out of room
         (finish "length", an empty reply, or JSON cut off) and couldn't be
         read. Both calls share one retry for a blip (_post_check). A
-        refusal is never asked again."""
+        refusal is never asked again, nor is a cut-off reply whose verdict
+        already reads true ('{"minor_sexual": true' and no more): that is
+        the verdict (fail closed)."""
         budget = [1]
         for attempt, room in enumerate(JUDGE_TOKENS):
             content, finish = self._judge_call(system, text, note, room, budget)
@@ -465,6 +474,9 @@ class OpenRouterChatProvider(ChatProvider):
             except ModelDeclined:
                 raise
             except ValueError:
+                if key and cut_off_true(content, key):
+                    log.warning("%s: the reply was cut off after a true verdict; read as true", note)
+                    return {key: True, "reason": "the reply was cut off after a true verdict"}
                 if last or not (finish == "length" or not content.strip() or _cut_off(content)):
                     raise
                 log.warning("%s: the reply ran out of room (%s tokens, finish %s), asking with more",
@@ -568,7 +580,7 @@ class OpenRouterChatProvider(ChatProvider):
         error body, a refusal or a reply that isn't that JSON (the caller
         refuses the text for all of those). A reply that ran out of room is
         asked for once more with more room (_judge)."""
-        return self._judge(EXPLICIT_CHECK_SYSTEM, text, "content check", parse_explicit_verdict)
+        return self._judge(EXPLICIT_CHECK_SYSTEM, text, "content check", parse_explicit_verdict, key="explicit")
 
 
 # The safety check's rate-card cost per call (a short reply from the planner).
@@ -879,9 +891,93 @@ class WriterOutOfRoom(RuntimeError):
     (a chapter cut off at "length" is never saved). `finish`: the call's
     finish_reason."""
 
-    def __init__(self, message: str, finish: str = "") -> None:
+    def __init__(self, message: str, finish: str = "", text: str = "") -> None:
         super().__init__(message)
         self.finish = finish
+        # What the writer sent before it was cut off (finish "length"):
+        # read for a refusal only (sound_studio._ask), never saved.
+        self.text = text
+
+
+# A writer reply with no text that stopped for one of these is a decline
+# (the provider's filter, or the model's refusal), not one out of room.
+DECLINE_FINISHES = frozenset(("content_filter", "refusal"))
+
+# A verdict key's value reading true at the start of a reply cut off before
+# its JSON closed ('{"minor_sexual": true', '{"explicit": "yes').
+_CUT_TRUE_RE = r'"{key}"\s*:\s*(?:true\b|1\b|"\s*(?:true|yes|y|t|1)\b|\[\s*true\b)'
+
+
+def cut_off_true(reply: str, key: str) -> bool:
+    """Whether a reply the parser couldn't read already gives `key` a true
+    value (a reply cut off after its verdict): read as true, never asked
+    again (a judge fails closed)."""
+    return bool(re.search(_CUT_TRUE_RE.format(key=re.escape(key)), reply or "", re.I))
+
+
+# The writer calls (_story_call, enhance_prompt, hook_ideas) switch reasoning
+# off ("reasoning": {"enabled": false}): a route that thinks by default
+# spends the reply's room on it. A model registered as mandatory-reasoning
+# rejects that with a 400: the catalog says which (reasoning_mandatory), and
+# a model that rejected it in this process is remembered here.
+_REASONING_REQUIRED: set[str] = set()
+
+
+def reasoning_off(body: dict, model: str) -> dict:
+    """Add "reasoning": {"enabled": false} to a writer call's `body`, unless
+    `model` must reason (the catalog's reasoning_mandatory, or a 400 for it
+    before)."""
+    if model in _REASONING_REQUIRED:
+        return body
+    from ..services.model_catalog import find
+
+    if (find("chat", model) or {}).get("reasoning_mandatory"):
+        return body
+    body["reasoning"] = {"enabled": False}
+    return body
+
+
+def _rejected(r: httpx.Response) -> bool:
+    """An HTTP 400, or an HTTP 200 with a 400 error body."""
+    if r.status_code == 400:
+        return True
+    err = _body_error(r) if r.status_code == 200 else None
+    return err is not None and err.get("code") == 400
+
+
+def _names_reasoning(r: httpx.Response) -> bool:
+    try:
+        return "reasoning" in (r.text or "").lower()
+    except Exception:  # noqa: BLE001 — a body that can't be read names nothing
+        return False
+
+
+def _post_writer(client: httpx.Client, url: str, headers: dict, body: dict, model: str,
+                 what: str) -> httpx.Response:
+    """POST a writer call (`body` is changed in place). A 400 while
+    "reasoning" was sent (one that names reasoning, or, with no
+    response_format to blame, any 400) is tried once more without it, and
+    the model remembered as one that must reason. A 400 that doesn't name
+    reasoning, with response_format sent, drops response_format (hook_ideas),
+    then reasoning if that still fails: a reasoning 400 is never read as a
+    response_format rejection."""
+    def drop_reasoning() -> httpx.Response:
+        body.pop("reasoning", None)
+        log.warning("%s: %s rejected reasoning off (HTTP 400); asking once more without it", what, model)
+        out = client.post(url, headers=headers, json=body)
+        if not _rejected(out):
+            _REASONING_REQUIRED.add(model)
+        return out
+
+    r = client.post(url, headers=headers, json=body)
+    if _rejected(r) and "reasoning" in body and (_names_reasoning(r) or "response_format" not in body):
+        r = drop_reasoning()
+    if _rejected(r) and "response_format" in body and not _names_reasoning(r):
+        body.pop("response_format")
+        r = client.post(url, headers=headers, json=body)
+    if _rejected(r) and "reasoning" in body:
+        r = drop_reasoning()
+    return r
 
 
 def finish_of(choice: object) -> str:

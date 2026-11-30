@@ -25,6 +25,7 @@ import httpx
 import pytest
 import respx
 
+from .test_adult_features_off import _reset
 from .test_minor_check import OR, _real_planner
 from .test_sound_scripts import _db, _new, _story
 
@@ -372,6 +373,9 @@ def test_a_cancel_during_an_out_of_room_chapter_makes_exactly_one_call(auth_clie
     from app import config
     from app.services import content_mode
 
+    if adult:  # assumes adult features (the default mode), as tests/test_sound_scripts.py pins them
+        monkeypatch.delenv("ADULT_FEATURES", raising=False)
+        _reset()
     monkeypatch.setattr(content_mode, "adult_mode", lambda: adult)
     monkeypatch.setenv("ADULT_TEXT_FALLBACK_MODEL", "acme/fallback")
     config.get_settings.cache_clear()
