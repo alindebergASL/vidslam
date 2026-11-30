@@ -58,7 +58,7 @@ def no_wait(monkeypatch):
 
 
 @respx.mock
-def test_writer_calls_switch_reasoning_off(client, monkeypatch):
+def test_writer_calls_ask_for_low_reasoning_effort(client, monkeypatch):
     _real_planner(monkeypatch)
     route = respx.post(f"{OR}/chat/completions").mock(side_effect=lambda req: _reply(
         '{"hooks": []}' if b"opening_line" in req.content else "A calm night."))
@@ -67,7 +67,7 @@ def test_writer_calls_switch_reasoning_off(client, monkeypatch):
     p.enhance_prompt("A rainy harbour.", "image")
     p.hook_ideas(script="One. Two.", hook="One.", n=1, styles=["question"])
     bodies = [json.loads(c.request.content) for c in route.calls]
-    assert [b.get("reasoning") for b in bodies] == [{"enabled": False}] * 3
+    assert [b.get("reasoning") for b in bodies] == [{"effort": "low", "exclude": True}] * 3
     assert bodies[0]["max_tokens"] == 8000
 
 
