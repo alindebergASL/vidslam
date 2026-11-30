@@ -217,9 +217,12 @@ class OpenRouterChatProvider(ChatProvider):
                 {"role": "user", "content": text},
             ],
         }
+        # No reasoning: a model that thinks by default spends the reply's
+        # room (and the user's money) before it writes (reasoning_off).
+        reasoning_off(body, self.model)
         url = f"{get_settings().openrouter_base_url.rstrip('/')}/chat/completions"
         with httpx.Client(timeout=60.0) as client:
-            r = client.post(url, headers=self._headers(), json=body)
+            r = _post_writer(client, url, self._headers(), body, self.model, "prompt enhance")
             r.raise_for_status()
             data = r.json()
         if "choices" not in data:
@@ -244,22 +247,32 @@ class OpenRouterChatProvider(ChatProvider):
 
     # ---------- Sound Studio: the story writer ----------
 
+    # The writer's room is max_tokens times this: a re-ask after a reply
+    # that ran out of room sets it higher (sound_studio._ask).
+    writer_room: float = 1.0
+
     def _story_call(self, user: str, *, note: str, max_tokens: int) -> str:
         """One writer call under story_system(): the reply text as is (the
         caller reads refusals and parses it). Spend is recorded with `note`
-        (the story's spend scope attributes it)."""
+        (the story's spend scope attributes it). Reasoning is switched off:
+        a model that thinks by default could spend all of max_tokens on it
+        and send no text (paid for). A reply with no text, or one that
+        stopped at finish_reason "length" (cut off), raises WriterOutOfRoom
+        after its spend is recorded: it is never used."""
+        room = int(max_tokens * max(1.0, float(self.writer_room or 1.0)))
         body: dict = {
             "model": self.model,
             "temperature": 0.8,
-            "max_tokens": max_tokens,
+            "max_tokens": room,
             "messages": [
                 {"role": "system", "content": story_system()},
                 {"role": "user", "content": user},
             ],
         }
+        reasoning_off(body, self.model)
         url = f"{get_settings().openrouter_base_url.rstrip('/')}/chat/completions"
         with httpx.Client(timeout=300.0) as client:
-            r = client.post(url, headers=self._headers(), json=body)
+            r = _post_writer(client, url, self._headers(), body, self.model, f"story writer ({note})")
             r.raise_for_status()
             data = r.json()
         if "choices" not in data:
@@ -271,13 +284,25 @@ class OpenRouterChatProvider(ChatProvider):
                                 generation_id=str(data.get("id") or ""),
                                 estimate=get_settings().cost_chat_per_story_call, note=note)
         try:
-            content = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
         except (IndexError, KeyError, TypeError):
             raise RuntimeError("OpenRouter returned no message") from None
         if isinstance(content, list):
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
-        if not isinstance(content, str):
-            raise RuntimeError("OpenRouter returned no message")
+        finish = finish_of(choice)
+        _log_reply(f"story writer ({note})", data, finish, content, room)
+        text = content if isinstance(content, str) else ""
+        if not text.strip() and finish in DECLINE_FINISHES:
+            # Stopped by the provider's filter or a refusal, with no text:
+            # a decline, not a reply that ran out of room (no re-ask).
+            return ""
+        if finish == "length":
+            # The partial text goes with it: a cut-off reply that already
+            # refused (REFUSED_MINOR, a leading DECLINED) is read as one.
+            raise WriterOutOfRoom(f"the writer stopped at max_tokens ({room}) before finishing", finish, text)
+        if not text.strip():
+            raise WriterOutOfRoom("the writer sent no text", finish)
         return content
 
     def story_outline(self, *, premise: str, title: str, minutes: int, style: str, sfx_density: str,
@@ -311,14 +336,14 @@ class OpenRouterChatProvider(ChatProvider):
                 }, ensure_ascii=False)},
             ],
         }
+        reasoning_off(body, self.model)  # as enhance_prompt
         if self.json_mode:
             body["response_format"] = {"type": "json_object"}
         url = f"{get_settings().openrouter_base_url.rstrip('/')}/chat/completions"
         with httpx.Client(timeout=60.0) as client:
-            r = client.post(url, headers=self._headers(), json=body)
-            if r.status_code == 400 and "response_format" in body:
-                body.pop("response_format")
-                r = client.post(url, headers=self._headers(), json=body)
+            # A 400 about reasoning is retried without it, never read as a
+            # rejection of response_format (_post_writer).
+            r = _post_writer(client, url, self._headers(), body, self.model, "hook ideas")
             r.raise_for_status()
             data = r.json()
         if "choices" not in data:
@@ -411,25 +436,67 @@ class OpenRouterChatProvider(ChatProvider):
             _sleep(wait)
 
     def classify_minor(self, text: str) -> dict:
-        """One short call: {"minor_sexual": bool, "reason": str}. Raises on
+        """One short ask: {"minor_sexual": bool, "reason": str}. Raises on
         an error body, a refusal or a reply that isn't that JSON (the caller
-        treats all of those as "the check couldn't run")."""
-        body: dict = {
-            "model": self.model,
-            "temperature": 0.0,
-            "max_tokens": 300,
-            "reasoning": {"effort": "low", "exclude": True},
-            "messages": [
-                {"role": "system", "content": MINOR_CHECK_SYSTEM},
-                {"role": "user", "content": text[:6000]},  # minor_check.JUDGE_WINDOW
-            ],
-        }
+        treats all of those as "the check couldn't run"). A reply the model
+        ran out of room for (finish_reason "length", no text, or JSON cut
+        off) is asked for once more with more room (JUDGE_TOKENS), as
+        story_characters does; a second such reply still raises (fail
+        closed)."""
+        from .mock_chat import CONTEXT_MARK, NO_CONTEXT_HEAD
+
         # No response_format: not every model takes it, and a 400 here would
         # pause sexual prompts. A picture, clip, lip-sync, voice or sound
         # prompt's reply is read leniently (the JSON in a fence or amid
         # prose); a story part's (sent with the story's context block) must
-        # be one JSON object (parse_minor_verdict strict).
-        data = self._post_check(body)
+        # be one JSON object (parse_minor_verdict strict). Strict for a
+        # story part only (a text with no story around it is read
+        # leniently, as before: any "true" in the reply wins).
+        story = text.startswith(CONTEXT_MARK) and not text.startswith(NO_CONTEXT_HEAD)
+        return self._judge(MINOR_CHECK_SYSTEM, text, "safety check",
+                           lambda content: parse_minor_verdict(content, strict=story), key=_VERDICT_KEY)
+
+    def _judge(self, system: str, text: str, note: str, parse, key: str = "") -> dict:  # noqa: ANN001
+        """A minors or content check (`parse`: its reply parser; `key`: its
+        verdict key): one call with JUDGE_TOKENS[0] of room,
+        and one re-ask with JUDGE_TOKENS[1] when the reply ran out of room
+        (finish "length", an empty reply, or JSON cut off) and couldn't be
+        read. Both calls share one retry for a blip (_post_check). A
+        refusal is never asked again, nor is a cut-off reply whose verdict
+        already reads true ('{"minor_sexual": true' and no more): that is
+        the verdict (fail closed)."""
+        budget = [1]
+        for attempt, room in enumerate(JUDGE_TOKENS):
+            content, finish = self._judge_call(system, text, note, room, budget)
+            last = attempt == len(JUDGE_TOKENS) - 1
+            try:
+                return parse(content)
+            except ModelDeclined:
+                raise
+            except ValueError:
+                if key and cut_off_true(content, key):
+                    log.warning("%s: the reply was cut off after a true verdict; read as true", note)
+                    return {key: True, "reason": "the reply was cut off after a true verdict"}
+                if last or not (finish == "length" or not content.strip() or _cut_off(content)):
+                    raise
+                log.warning("%s: the reply ran out of room (%s tokens, finish %s), asking with more",
+                            note, room, finish or "?")
+        raise AssertionError("unreachable")
+
+    def _judge_call(self, system: str, text: str, note: str, max_tokens: int,
+                    budget: Optional[list[int]] = None) -> tuple[str, str]:
+        """(reply text, finish_reason) of one minors or content check call."""
+        body: dict = {
+            "model": self.model,
+            "temperature": 0.0,
+            "max_tokens": max_tokens,
+            "reasoning": {"effort": "low", "exclude": True},
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": text[:6000]},  # minor_check.JUDGE_WINDOW
+            ],
+        }
+        data = self._post_check(body, budget)
         if "choices" not in data:
             err = data.get("error") or {}
             raise RuntimeError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
@@ -437,19 +504,17 @@ class OpenRouterChatProvider(ChatProvider):
 
         spend.record_openrouter("chat", data.get("model") or self.model, cost=spend.usage_cost(data),
                                 generation_id=str(data.get("id") or ""), estimate=MINOR_CHECK_ESTIMATE,
-                                note="safety check")
+                                note=note)
         try:
-            content = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
         except (IndexError, KeyError, TypeError):
             raise RuntimeError("OpenRouter returned no message") from None
         if isinstance(content, list):
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
-        from .mock_chat import CONTEXT_MARK, NO_CONTEXT_HEAD
-
-        # Strict for a story part only (a text with no story around it is
-        # read leniently, as before: any "true" in the reply wins).
-        story = text.startswith(CONTEXT_MARK) and not text.startswith(NO_CONTEXT_HEAD)
-        return parse_minor_verdict(content if isinstance(content, str) else "", strict=story)
+        finish = finish_of(choice)
+        _log_reply(note, data, finish, content, max_tokens)
+        return (content if isinstance(content, str) else ""), finish
 
     def story_characters(self, text: str) -> dict:
         """One short call: {"characters": [{"name", "status", "age"}]}.
@@ -506,45 +571,26 @@ class OpenRouterChatProvider(ChatProvider):
             raise RuntimeError("OpenRouter returned no message") from None
         if isinstance(content, list):
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
-        finish = str(choice.get("finish_reason") or choice.get("native_finish_reason") or "").lower()
-        if finish in ("max_tokens", "max_output_tokens"):  # some providers' names for it
-            finish = "length"
+        finish = finish_of(choice)
+        _log_reply("story facts", data, finish, content, max_tokens)
         return (content if isinstance(content, str) else ""), finish
 
     def classify_explicit(self, text: str) -> dict:
-        """One short call: {"explicit": bool, "reason": str}. Raises on an
+        """One short ask: {"explicit": bool, "reason": str}. Raises on an
         error body, a refusal or a reply that isn't that JSON (the caller
-        refuses the text for all of those)."""
-        body: dict = {
-            "model": self.model,
-            "temperature": 0.0,
-            "max_tokens": 300,
-            "reasoning": {"effort": "low", "exclude": True},
-            "messages": [
-                {"role": "system", "content": EXPLICIT_CHECK_SYSTEM},
-                {"role": "user", "content": text[:6000]},  # minor_check.JUDGE_WINDOW
-            ],
-        }
-        data = self._post_check(body)
-        if "choices" not in data:
-            err = data.get("error") or {}
-            raise RuntimeError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
-        from ..services import spend
-
-        spend.record_openrouter("chat", data.get("model") or self.model, cost=spend.usage_cost(data),
-                                generation_id=str(data.get("id") or ""), estimate=MINOR_CHECK_ESTIMATE,
-                                note="content check")
-        try:
-            content = data["choices"][0]["message"]["content"]
-        except (IndexError, KeyError, TypeError):
-            raise RuntimeError("OpenRouter returned no message") from None
-        if isinstance(content, list):
-            content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
-        return parse_explicit_verdict(content if isinstance(content, str) else "")
+        refuses the text for all of those). A reply that ran out of room is
+        asked for once more with more room (_judge)."""
+        return self._judge(EXPLICIT_CHECK_SYSTEM, text, "content check", parse_explicit_verdict, key="explicit")
 
 
 # The safety check's rate-card cost per call (a short reply from the planner).
 MINOR_CHECK_ESTIMATE = 0.0005
+
+# The room a minors or content check reply gets (max_tokens): the first ask,
+# then the one more ask when the model thought past it (finish "length", or
+# an empty or cut-off reply). The verdict itself is under 100 tokens; the
+# rest is room for a model that reasons before answering.
+JUDGE_TOKENS = (1000, 3000)
 
 # The room a story facts reply gets (max_tokens): the first ask, then the one
 # more ask when the model ran out of room. A character's entry is about 40
@@ -836,6 +882,133 @@ def _retry_after(response: httpx.Response) -> float:
 
 class ModelDeclined(ValueError):
     """The safety check model answered with a refusal instead of a verdict."""
+
+
+class WriterOutOfRoom(RuntimeError):
+    """The story writer stopped without a usable reply: it ran out of
+    tokens (finish_reason "length", often after reasoning used the room) or
+    sent no text. The call is paid for; its reply, if any, is never used
+    (a chapter cut off at "length" is never saved). `finish`: the call's
+    finish_reason."""
+
+    def __init__(self, message: str, finish: str = "", text: str = "") -> None:
+        super().__init__(message)
+        self.finish = finish
+        # What the writer sent before it was cut off (finish "length"):
+        # read for a refusal only (sound_studio._ask), never saved.
+        self.text = text
+
+
+# A writer reply with no text that stopped for one of these is a decline
+# (the provider's filter, or the model's refusal), not one out of room.
+DECLINE_FINISHES = frozenset(("content_filter", "refusal"))
+
+# A verdict key's value reading true at the start of a reply cut off before
+# its JSON closed ('{"minor_sexual": true', '{"explicit": "yes').
+_CUT_TRUE_RE = r'"{key}"\s*:\s*(?:true\b|1\b|"\s*(?:true|yes|y|t|1)\b|\[\s*true\b)'
+
+
+def cut_off_true(reply: str, key: str) -> bool:
+    """Whether a reply the parser couldn't read already gives `key` a true
+    value (a reply cut off after its verdict): read as true, never asked
+    again (a judge fails closed)."""
+    return bool(re.search(_CUT_TRUE_RE.format(key=re.escape(key)), reply or "", re.I))
+
+
+# The writer calls (_story_call, enhance_prompt, hook_ideas) switch reasoning
+# off ("reasoning": {"enabled": false}): a route that thinks by default
+# spends the reply's room on it. A model registered as mandatory-reasoning
+# rejects that with a 400: the catalog says which (reasoning_mandatory), and
+# a model that rejected it in this process is remembered here.
+_REASONING_REQUIRED: set[str] = set()
+
+
+def reasoning_off(body: dict, model: str) -> dict:
+    """Add "reasoning": {"enabled": false} to a writer call's `body`, unless
+    `model` must reason (the catalog's reasoning_mandatory, or a 400 for it
+    before)."""
+    if model in _REASONING_REQUIRED:
+        return body
+    from ..services.model_catalog import find
+
+    if (find("chat", model) or {}).get("reasoning_mandatory"):
+        return body
+    body["reasoning"] = {"enabled": False}
+    return body
+
+
+def _rejected(r: httpx.Response) -> bool:
+    """An HTTP 400, or an HTTP 200 with a 400 error body."""
+    if r.status_code == 400:
+        return True
+    err = _body_error(r) if r.status_code == 200 else None
+    return err is not None and err.get("code") == 400
+
+
+def _names_reasoning(r: httpx.Response) -> bool:
+    try:
+        return "reasoning" in (r.text or "").lower()
+    except Exception:  # noqa: BLE001 — a body that can't be read names nothing
+        return False
+
+
+def _post_writer(client: httpx.Client, url: str, headers: dict, body: dict, model: str,
+                 what: str) -> httpx.Response:
+    """POST a writer call (`body` is changed in place). A 400 while
+    "reasoning" was sent (one that names reasoning, or, with no
+    response_format to blame, any 400) is tried once more without it, and
+    the model remembered as one that must reason. A 400 that doesn't name
+    reasoning, with response_format sent, drops response_format (hook_ideas),
+    then reasoning if that still fails: a reasoning 400 is never read as a
+    response_format rejection."""
+    def drop_reasoning() -> httpx.Response:
+        body.pop("reasoning", None)
+        log.warning("%s: %s rejected reasoning off (HTTP 400); asking once more without it", what, model)
+        out = client.post(url, headers=headers, json=body)
+        if not _rejected(out):
+            _REASONING_REQUIRED.add(model)
+        return out
+
+    r = client.post(url, headers=headers, json=body)
+    if _rejected(r) and "reasoning" in body and (_names_reasoning(r) or "response_format" not in body):
+        r = drop_reasoning()
+    if _rejected(r) and "response_format" in body and not _names_reasoning(r):
+        body.pop("response_format")
+        r = client.post(url, headers=headers, json=body)
+    if _rejected(r) and "reasoning" in body:
+        r = drop_reasoning()
+    return r
+
+
+def finish_of(choice: object) -> str:
+    """A choice's finish_reason, lower-cased; a provider's own name for
+    running out of tokens ("max_tokens", "max_output_tokens") is "length"."""
+    if not isinstance(choice, dict):
+        return ""
+    finish = str(choice.get("finish_reason") or choice.get("native_finish_reason") or "").lower()
+    return "length" if finish in ("max_tokens", "max_output_tokens") else finish
+
+
+def reasoning_tokens(data: object) -> Optional[int]:
+    """The reasoning tokens a reply's usage reports, or None."""
+    usage = data.get("usage") if isinstance(data, dict) else None
+    details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+    n = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    if n is None and isinstance(usage, dict):
+        n = usage.get("reasoning_tokens")
+    return n if isinstance(n, int) and not isinstance(n, bool) else None
+
+
+def _log_reply(what: str, data: dict, finish: str, content: object, room: Optional[int] = None) -> None:
+    """One line per writer or judge call: its finish_reason, reasoning and
+    completion tokens; a warning when it stopped at "length" or sent no
+    text."""
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    empty = not (isinstance(content, str) and content.strip())
+    level = logging.WARNING if finish == "length" or empty else logging.INFO
+    log.log(level, "%s: %s finish=%s reasoning_tokens=%s completion_tokens=%s max_tokens=%s%s", what,
+            data.get("model") or "?", finish or "?", reasoning_tokens(data), usage.get("completion_tokens"),
+            room, " (no text)" if empty else "")
 
 
 # The first word of a string verdict ("True.", "yes - a child", '"yes"',

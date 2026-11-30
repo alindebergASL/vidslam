@@ -483,7 +483,14 @@ def _mentions_minor(*texts: str) -> bool:
     return any(mentions_minor_wide(t or "") for t in texts)
 
 
-def safety_text(text: str, context: str = "", *, prose: bool = False) -> str:
+def _exact_adult_group(group: str) -> bool:
+    """A direction group that names an adult voice tag exactly ("moans",
+    "Panting", "moans, giggles"); not a word that only shares its stem
+    ("moaning softly")."""
+    return any(norm_tag(t) in ADULT_TAGS for t in group.split(","))
+
+
+def safety_text(text: str, context: str = "", *, prose: bool = False, judge: str = "") -> str:
     """`text` as the minors check reads it: every tag kept, an adult
     direction ([moans], [lustful], [moaning softly]...) followed by a word
     the filter knows as sexual, and, when `text` or `context` (the cast)
@@ -494,7 +501,21 @@ def safety_text(text: str, context: str = "", *, prose: bool = False) -> str:
     so the model judges it (never refused by the words alone: "pants" may
     be trousers). A (...) or *...* action group ("(groaning with pleasure)",
     "*groans*") is a direction too, marked as a bracket one is. Unchanged
-    when it has no such direction."""
+    when it has no such direction.
+
+    `judge` ("story" for a story line, "audio" for a sound or music
+    prompt): the text as the story judge reads it, marked only where
+    registry._audio_guard's word filter keeps a marker
+    (minor_check.unmarked / _keeps_marker, `audio` for "audio"): an exact
+    adult voice tag, a word sharing its stem, or a word that is never an
+    everyday sound gets " (seductive)" whatever the cast, and so (as on
+    main) does a (...) or *...* group that is exactly an adult voice tag
+    ("(moans)", "*panting*": the parser keeps those in the spoken text,
+    and _audio_guard's filter counts only [brackets]); no "(sensual)"
+    is added (after [murmurs] or [tenderly] in a child's bedtime story the
+    judge read it as the user's and refused it, the #68 live check), and
+    no marker after an adult word outside a group ("pants" may be
+    trousers). A marker the user typed is left in the text."""
     text = normalize(text)
     minor: Optional[bool] = None
 
@@ -510,9 +531,25 @@ def safety_text(text: str, context: str = "", *, prose: bool = False) -> str:
             return m.group(0)
         return f"{m.group(0)} ({word})"
 
+    def kept(m: re.Match, group: str) -> str:
+        # What _audio_guard's word filter keeps of a marker safety_text
+        # puts here (minor_check.unmarked): "(seductive)" or nothing. And,
+        # as on main, a (...) or *...* group that is exactly an adult
+        # voice tag ("(moans)", "*panting*", "(breathless)"): the parser
+        # keeps those in the spoken text (an unknown [tag] it takes out),
+        # and nothing else on the story path reads them as adult.
+        from .minor_check import _keeps_marker
+
+        if _keeps_marker(group, m.group(1) is not None, audio=judge == "audio") \
+                or (m.group(1) is None and _exact_adult_group(group)):
+            return mark(m, _ADULT_TAG_WORD)
+        return m.group(0)
+
     def repl(m: re.Match) -> str:
         group = next((g for g in m.groups() if g is not None), None)
         if group is None:
+            if judge:
+                return m.group(0)
             return mark(m, _DIRECTION_WORD) if prose else m.group(0)
         if m.group(1) is None:
             # A (...) or *...* action group: a pause, or a marker this
@@ -521,26 +558,40 @@ def safety_text(text: str, context: str = "", *, prose: bool = False) -> str:
                 return m.group(0)
         names = {norm_tag(t) for t in group.split(",")} - {""}
         if any(_adult_direction(n) for n in names):
-            return mark(m, _ADULT_TAG_WORD)
+            return kept(m, group) if judge else mark(m, _ADULT_TAG_WORD)
         if any((n not in GENERAL_TAGS and n not in PLACEMENTS) or n in INTIMATE_TAGS for n in names) \
                 and near_minor():
-            return mark(m, _DIRECTION_WORD)
+            return kept(m, group) if judge else mark(m, _DIRECTION_WORD)
         return m.group(0)
 
     return _MARK_RE.sub(repl, text)
 
 
-def safety_instructions(instructions: str, text: str = "", context: str = "") -> str:
+def safety_instructions(instructions: str, text: str = "", context: str = "", *, judge: bool = False) -> str:
     """A story voice's delivery `instructions` as the minors check reads
     them: a direction like a tag's, so an adult word in them ("moaning and
     panting") is marked as an adult tag is, and with a minor in the line,
     the instructions or the cast, any free-form instructions are marked so
-    the model judges them."""
+    the model judges them. `judge`: as the story judge reads them
+    (safety_text's `judge`): an adult word keeps its " (seductive)"
+    ("breathless, moaning (seductive)"), and no "(sensual)" is added to
+    other instructions for a child cast."""
     said = normalize(instructions)
     if not said.strip():
         return said
     if _ADULT_STEM_RE.search(said):
-        return f"{safety_text(said, context)} ({_ADULT_TAG_WORD})"
+        return f"{safety_text(said, context, judge='story' if judge else '')} ({_ADULT_TAG_WORD})"
+    if judge:
+        # As the line's own words are read (safety_text's `judge`): with a
+        # minor in view, instructions that _audio_guard's filter would keep
+        # a marker after as a group ("sexy", "erotic, aroused") get
+        # " (seductive)", as "ELLIE: (sexy) Hi." does; others get nothing.
+        from .minor_check import _keeps_marker
+
+        judged = safety_text(said, context, judge="story")
+        if _keeps_marker(said, False) and _mentions_minor(text, said, context):
+            return f"{judged} ({_ADULT_TAG_WORD})"
+        return judged
     marked = safety_text(said, context)
     if _mentions_minor(text, said, context):
         return f"{marked} ({_DIRECTION_WORD})"
@@ -1244,6 +1295,32 @@ class _Unit:
             return f"{self.label}: {safety_text(self.text, header, prose=True)}"
         return self.plain()
 
+    def judged(self, header: str = "", whole: str = "") -> str:
+        """The unit as the story judge reads it: as the guards send it
+        (normalize: NFKC, bracket look-alikes as [ ]), marked exactly where
+        registry._audio_guard keeps a marker (safety_text's `judge`): " (seductive)"
+        after an exact adult voice tag or an adult word in a direction
+        group or the delivery instructions, whatever the cast, so "ELLIE:
+        [moans] Grandpa." reads as the adult direction it is. Beyond that
+        filter, and as on main, a (...) or *...* group that is exactly an
+        adult voice tag ("(moans)", "*panting*") keeps it too, and so do
+        delivery instructions the filter would keep a marker after as a
+        group ("sexy") with a minor in view. No
+        "(sensual)" is added: MINOR_CHECK_SYSTEM tells the judge every
+        parenthesised direction is the user's, so an app-added "(sensual)"
+        after [murmurs] or [tenderly] in a child's bedtime story read as
+        the user's own and was refused (the #68 live check). A "(sensual)"
+        the user typed is still in the text."""
+        if self.speech:
+            line = f"{self.label}: {safety_text(self.text, header, prose=True, judge='story')}"
+            if self.instructions.strip():
+                said = safety_instructions(self.instructions, whole or self.text, header, judge=True)
+                line += f" (delivery instructions: {' '.join(said.split())})"
+            return line
+        if self.prompt:
+            return f"{self.label}: {safety_text(self.text, header, prose=True, judge='audio')}"
+        return self.plain()
+
 
 def _units(doc: StoryDoc, music_prompts: tuple[str, ...], title: str, premise: str, *,
            piece: int) -> list[_Unit]:
@@ -1372,8 +1449,13 @@ def check_story(doc: StoryDoc, *, music_prompts: tuple[str, ...] = (), title: st
     facts = minor_check.story_facts_detail(header, windows=["\n".join(plain_units[a:b]) for a, b in ranges] or [""],
                                            names=required, known=list(doc.cast))
     context = story_context(doc, music_prompts=music_prompts, title=title, premise=premise, facts=facts.line)
-    marked = [u.marked(context) for u in units]
-    windows, part_lines = minor_check.story_judge_windows(marked, ranges, facts, context)
+    # The judge reads each unit marked only where registry._audio_guard
+    # keeps a marker (_Unit.judged): "(seductive)" after an adult direction,
+    # never the "(sensual)" the word layer gets. The verdict cache is keyed
+    # by exactly what the judge was shown, so a verdict given on the marked
+    # text is never reused for this one.
+    judged = [u.judged(context) for u in units]
+    windows, part_lines = minor_check.story_judge_windows(judged, ranges, facts, context)
     minor_check.check_story_windows(windows or [""], part_lines or [""], context=context,
                                     summary=facts.summary_line())
     clean = explicit_check.active()

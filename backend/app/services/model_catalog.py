@@ -104,6 +104,18 @@ def _paged(client: httpx.Client, url: str, params: dict) -> list[dict]:
     return rows
 
 
+def reasoning_mandatory(m: dict) -> bool:
+    """Whether a /models entry says the model always reasons (it rejects
+    "reasoning": {"enabled": false} with a 400): its reasoning block's
+    `mandatory` (or `is_mandatory`) flag, or a top-level
+    `reasoning_mandatory`. The writer calls leave the field out for it
+    (openrouter_chat.reasoning_off)."""
+    block = m.get("reasoning")
+    if isinstance(block, dict) and (block.get("mandatory") is True or block.get("is_mandatory") is True):
+        return True
+    return m.get("reasoning_mandatory") is True
+
+
 def _fetch_openrouter_models(client: httpx.Client) -> list[dict]:
     base = get_settings().openrouter_base_url.rstrip("/")
     usable = provider_keys.has("openrouter")
@@ -128,6 +140,7 @@ def _fetch_openrouter_models(client: httpx.Client) -> list[dict]:
                 "output_modalities": arch.get("output_modalities") or [],
                 "pricing": _price(m.get("pricing")),
                 "supported_parameters": m.get("supported_parameters") or [],
+                "reasoning_mandatory": reasoning_mandatory(m),
                 "supported_voices": m.get("supported_voices") or [],
                 "usable": usable,
             })
