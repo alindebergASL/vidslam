@@ -400,7 +400,8 @@ def enhance(story_id: int, body: EnhanceIn, db: Session = Depends(get_db)) -> Re
             with spend.scope(ref=sound_studio.ref(story_id)):
                 after = sound_studio.enhance_text(text, body.action, header=sound_studio.header_of(story.script_text),
                                                   style=style, title=story.title or "",
-                                                  premise=story.premise or "", minutes=minutes)
+                                                  premise=story.premise or "", minutes=minutes,
+                                                  story_text=story.script_text or "")
         except prompting.EnhanceRefused as e:
             raise HTTPException(422, sound_studio.refused_message(e)) from None
         except UnsafeScriptError as e:

@@ -486,9 +486,41 @@ PROVIDER_ERROR = ("The writer ({model}) returned an error (HTTP {status}); Resum
                   "model in Settings -> Models.")
 
 
-def _ask(call: Callable, *, text: str = "", alive: Optional[Callable[[], bool]] = None) -> tuple[str, str]:
+def has_child(doc: StoryDoc, *, title: str = "", premise: str = "") -> bool:
+    """Whether a child is in the story, for choosing its writer: the cast,
+    title or premise by the wide hints (minor_check.minor_hint, as the
+    story checks read them), or a spoken line that names a child or a
+    minor's age (safety.mentions_minor: a "lullaby" in an adult's line is
+    not a child)."""
+    from .minor_check import minor_hint
+    from .safety import mentions_minor
+
+    head = [story_script.cast_header(doc), title, premise]
+    if any(minor_hint(p) for p in head if (p or "").strip()):
+        return True
+    return any(mentions_minor(f"{i.speaker}: {i.voice_text}") for i in doc.speech())
+
+
+def child_writer(doc: StoryDoc, *, title: str = "", premise: str = "") -> str:
+    """The writer model for a story with a child in it (has_child): the
+    planner (Settings -> Models), never the adult text model or its
+    fallback. "" for any other story (the active chat model, as before).
+    Live, an adult text model wrote intimate-sounding cues into a child's
+    bedtime scene and the story judge refused it, rightly; the judge is not
+    loosened, the writer is chosen."""
+    from . import model_registry
+
+    if not has_child(doc, title=title, premise=premise):
+        return ""
+    return model_registry.active_model("chat")
+
+
+def _ask(call: Callable, *, text: str = "", alive: Optional[Callable[[], bool]] = None,
+         writer: str = "") -> tuple[str, str]:
     """One writer call through the active chat model (prompting._chat_for:
-    the planner, or the adult text model in adult mode): (reply, model). A
+    the planner, or the adult text model in adult mode), or `writer` when
+    given (child_writer: a story with a child in it, never retried with the
+    adult fallback): (reply, model). A
     reply that ran out of room (WriterOutOfRoom: finish "length" or no
     text, paid for and never used) is asked for once more with more room
     (WRITER_RETRY_ROOM). A refusal (prompting.refusal), or a reply still
@@ -554,12 +586,12 @@ def _ask(call: Callable, *, text: str = "", alive: Optional[Callable[[], bool]] 
         log.info("story writer: the story was cancelled during the call to %s; not asking again", used)
         return True
 
-    out, used = run("")
+    out, used = run(writer)
     if read(out) == "out_of_room" and not stopped():
         log.info("story writer: asking %s once more with more room", used)
-        out, used = run("", WRITER_RETRY_ROOM)
+        out, used = run(writer, WRITER_RETRY_ROOM)
     why = read(out)
-    if why in ("declined", "out_of_room", "provider_error") and adult:
+    if why in ("declined", "out_of_room", "provider_error") and adult and not writer:
         fallback = get_settings().adult_text_fallback_model or ""
         if fallback and fallback != used and not stopped():
             log.info("story writer: %s %s; retrying with %s", used,
@@ -818,7 +850,8 @@ def write_story(db: Session, story_id: int, gen: str = "") -> None:
             seen_version = story.script_version or 0
             reply, used = _ask(lambda chat: chat.story_outline(
                 premise=story.premise or "", title=story.title or "", minutes=minutes, style=style,
-                sfx_density=density, chapters=n), text=story.premise or "", alive=still_mine)
+                sfx_density=density, chapters=n), text=story.premise or "", alive=still_mine,
+                writer=child_writer(parse_story(story), title=story.title or "", premise=story.premise or ""))
             outline = read_outline(reply, n, text=story.premise or "", model=used)
             header = cast_lines(outline)
             # The cast (who each character is, and their age) is checked with
@@ -856,9 +889,15 @@ def write_story(db: Session, story_id: int, gen: str = "") -> None:
             per = chapter_minutes(0.0 if replacing else parse_story(story, seen_text).est_seconds,
                                   minutes=minutes, cap=cap, left=total - i,
                                   squeeze=float(writer.get("squeeze") or 1.0), index=i)
+            # The cast the outline gave (and anything written so far) says
+            # whether a child is in the story: the writer is chosen for it.
+            writer_model = child_writer(parse_story(story, f"{header}\n\n{seen_text}"),
+                                        title=outline.get("title") or story.title or "",
+                                        premise=story.premise or "")
             reply, _ = _ask(lambda chat, i=i, previous=previous, per=per: chat.story_chapter(
                 premise=story.premise or "", outline=outline, index=i, minutes=per, style=style,
-                sfx_density=density, previous=previous), text=story.premise or "", alive=still_mine)
+                sfx_density=density, previous=previous), text=story.premise or "", alive=still_mine,
+                writer=writer_model)
             body = clean_chapter(reply)
             if not body:
                 raise WriterRefused("The writer returned an empty chapter; Resume tries again.", "unreadable")
@@ -1058,7 +1097,7 @@ def _bare(reply: str) -> str:
 
 
 def enhance_text(text: str, action: str, *, header: str = "", style: str = "", title: str = "",
-                 premise: str = "", minutes: Optional[int] = None) -> str:
+                 premise: str = "", minutes: Optional[int] = None, story_text: str = "") -> str:
     """One Enhance call on at most prompting.AUDIO_SCRIPT_MAX characters,
     checked as a written part is (check_part). A chapter keeps its own
     heading. Raises EnhanceRefused, UnsafeScriptError or EmptyRewrite (an
@@ -1069,7 +1108,15 @@ def enhance_text(text: str, action: str, *, header: str = "", style: str = "", t
     # saved before these checks may hold some).
     sent = f"{header}\n\n{text}" if header else text
     check_unvoiced(sent, story_script.parse(sent, style=style, max_minutes=0))
-    out = _bare(prompting.enhance(text, "audio_script", direction=direction(action, minutes))["text"])
+    # The writer is chosen from the whole saved story (`story_text`) as well
+    # as what is sent: a child named only in an earlier chapter still means
+    # the planner, for every piece of one Enhance.
+    writer = child_writer(story_script.parse(sent, style=style, max_minutes=0), title=title, premise=premise)
+    if not writer and story_text.strip():
+        writer = child_writer(story_script.parse(story_text, style=style, max_minutes=0), title=title,
+                              premise=premise)
+    out = _bare(prompting.enhance(text, "audio_script", direction=direction(action, minutes),
+                                  writer=writer)["text"])
     out = _reply_cast(text, out, header)
     first = text.lstrip().splitlines()[0] if text.strip() else ""
     if first.startswith("#") and not out.startswith(first):
@@ -1192,7 +1239,7 @@ def enhance_range(db: Session, story_id: int, gen: str = "") -> None:
                 share = max(1, round(float(asked) * len(piece) / voiced)) if asked else None
                 rewritten.append(enhance_text(piece, str(job.get("action")), header=header, style=style,
                                               title=story.title or "", premise=story.premise or "",
-                                              minutes=share))
+                                              minutes=share, story_text=story.script_text or ""))
             new = "\n".join(rewritten)
             # Every rewritten chapter is checked whole, with the cast.
             check_part(header, new, style=style, title=story.title or "", premise=story.premise or "")
