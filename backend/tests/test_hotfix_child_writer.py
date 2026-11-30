@@ -161,3 +161,19 @@ def test_a_lullaby_in_an_adults_line_is_not_a_child(client, monkeypatch):
     named = story_script.parse("@cast MARA: left, a lighthouse keeper in her forties\n"
                                "MARA: My 8-year-old daughter is asleep upstairs.")
     assert sound_studio.child_writer(named) == PLANNER
+
+
+def test_enhance_reads_the_whole_story_for_a_child_named_only_in_an_earlier_chapter(client, adult_features,
+                                                                                     monkeypatch):
+    from app.services import sound_studio
+
+    asked = _record(monkeypatch, adult=True)
+    header = "@cast NARRATOR: center, a warm narrator\n@cast ELLIE: left, a girl\n@cast GRANDPA: right, an old man"
+    story = (f"{header}\n\n# Chapter 1\nGRANDPA: You turned seven today, Ellie.\n\n"
+             "# Chapter 2\nGRANDPA: Time to sleep, little star.\nELLIE: Goodnight.")
+    piece = "# Chapter 2\nGRANDPA: Time to sleep, little star.\nELLIE: Goodnight."
+    sound_studio.enhance_text(piece, "tighten", header=header, style="sleep")
+    assert asked == [""]  # the piece alone names no child
+    asked.clear()
+    sound_studio.enhance_text(piece, "tighten", header=header, style="sleep", story_text=story)
+    assert asked == [PLANNER]

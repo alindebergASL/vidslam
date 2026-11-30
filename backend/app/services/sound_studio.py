@@ -1072,7 +1072,7 @@ def _bare(reply: str) -> str:
 
 
 def enhance_text(text: str, action: str, *, header: str = "", style: str = "", title: str = "",
-                 premise: str = "", minutes: Optional[int] = None) -> str:
+                 premise: str = "", minutes: Optional[int] = None, story_text: str = "") -> str:
     """One Enhance call on at most prompting.AUDIO_SCRIPT_MAX characters,
     checked as a written part is (check_part). A chapter keeps its own
     heading. Raises EnhanceRefused, UnsafeScriptError or EmptyRewrite (an
@@ -1083,7 +1083,13 @@ def enhance_text(text: str, action: str, *, header: str = "", style: str = "", t
     # saved before these checks may hold some).
     sent = f"{header}\n\n{text}" if header else text
     check_unvoiced(sent, story_script.parse(sent, style=style, max_minutes=0))
+    # The writer is chosen from the whole saved story (`story_text`) as well
+    # as what is sent: a child named only in an earlier chapter still means
+    # the planner, for every piece of one Enhance.
     writer = child_writer(story_script.parse(sent, style=style, max_minutes=0), title=title, premise=premise)
+    if not writer and story_text.strip():
+        writer = child_writer(story_script.parse(story_text, style=style, max_minutes=0), title=title,
+                              premise=premise)
     out = _bare(prompting.enhance(text, "audio_script", direction=direction(action, minutes),
                                   writer=writer)["text"])
     out = _reply_cast(text, out, header)
@@ -1208,7 +1214,7 @@ def enhance_range(db: Session, story_id: int, gen: str = "") -> None:
                 share = max(1, round(float(asked) * len(piece) / voiced)) if asked else None
                 rewritten.append(enhance_text(piece, str(job.get("action")), header=header, style=style,
                                               title=story.title or "", premise=story.premise or "",
-                                              minutes=share))
+                                              minutes=share, story_text=story.script_text or ""))
             new = "\n".join(rewritten)
             # Every rewritten chapter is checked whole, with the cast.
             check_part(header, new, style=style, title=story.title or "", premise=story.premise or "")
