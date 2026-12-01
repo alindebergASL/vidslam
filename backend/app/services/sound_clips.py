@@ -447,7 +447,8 @@ def build(doc: StoryDoc, cast: Optional[dict] = None, settings: Optional[dict] =
         if it.kind == "speech":
             # ASMR: a paragraph (a blank line in the script) ends a clip, so
             # the mix can leave its longer silence there (_asmr_gap).
-            if run and _mergeable(run[-1][1], it) and not (style.lower() == "asmr" and it.line > run[-1][1].line + 1):
+            if run and _mergeable(run[-1][1], it) and not (style.lower() == "asmr"
+                                                           and _blank_between(doc, run[-1][1].line, it.line)):
                 run.append((n, it))
                 continue
             flush()
@@ -1723,6 +1724,16 @@ def preview_path(story: models.SoundStory) -> Optional[Path]:
     return path if path is not None and path.exists() else None
 
 
+def _blank_between(doc: StoryDoc, a: int, b: int) -> bool:
+    """Whether the script has a blank line between lines `a` and `b`: a line
+    number with no item on it (a sound or bed cue, a pause or a comment
+    between two lines is not a paragraph break)."""
+    if b <= a + 1:
+        return False
+    used = {it.line for it in doc.items}
+    return any(n not in used for n in range(a + 1, b))
+
+
 def _asmr_gap(doc: StoryDoc, idx: int, clip: Clip, nxt: Optional[Clip]) -> float:
     """The silence after a voice clip in an ASMR story (ASMR_GAPS): short
     between the parts of one line, longer between lines, longer still at a
@@ -1740,7 +1751,7 @@ def _asmr_gap(doc: StoryDoc, idx: int, clip: Clip, nxt: Optional[Clip]) -> float
             kind = "line"
         elif following.chapter != cur.chapter:
             kind = "chapter"
-        elif following.line > max(clip.lines or [cur.line]) + 1:
+        elif _blank_between(doc, max(clip.lines or [cur.line]), following.line):
             kind = "paragraph"
         else:
             kind = "line"
@@ -1763,6 +1774,20 @@ def mix(doc: StoryDoc, clips: list[Clip], rows: dict[str, models.SoundClip], out
     keys = {c.key for c in clips}
     first_idx = next((n for n, it in enumerate(doc.items) if it.key in by_first), 0)
     last_idx = max((n for n, it in enumerate(doc.items) if it.key in by_first), default=0)
+
+    def silent(n: int) -> bool:
+        # A pause, or a line with nothing to say: its silence belongs to the
+        # mix even at the edge of the selection (build makes no clip for it).
+        it = doc.items[n]
+        return it.kind == "pause" or (it.kind == "speech" and story_script.silence_seconds(it) is not None)
+
+    if by_first:
+        chapter_first, chapter_last = doc.items[first_idx].chapter, doc.items[last_idx].chapter
+        while first_idx > 0 and silent(first_idx - 1) and doc.items[first_idx - 1].chapter == chapter_first:
+            first_idx -= 1
+        while (last_idx + 1 < len(doc.items) and silent(last_idx + 1)
+               and doc.items[last_idx + 1].chapter == chapter_last):
+            last_idx += 1
     placed: list[tuple[float, str, str]] = []
     t = 0.0
     last_start = 0.0
@@ -1810,8 +1835,10 @@ def mix(doc: StoryDoc, clips: list[Clip], rows: dict[str, models.SoundClip], out
                      if soft and kind == "sfx" else "")
             graph.append(f"[{i}:a]aresample={SAMPLE_RATE},aformat=channel_layouts=stereo,{level}"
                          f"adelay={ms}|{ms}[a{i}]")
+        # apad to `t`: a silence at the end of the selection is kept.
         graph.append("".join(f"[a{i}]" for i in range(len(placed)))
-                     + f"amix=inputs={len(placed)}:normalize=0:dropout_transition=0,alimiter=limit=0.95[out]")
+                     + f"amix=inputs={len(placed)}:normalize=0:dropout_transition=0,alimiter=limit=0.95,"
+                     f"apad=whole_dur={max(t, 0.0):.3f}[out]")
         script = Path(td) / "graph.txt"
         script.write_text(";\n".join(graph))
         args: list[str] = []

@@ -293,7 +293,9 @@ def test_a_line_is_cut_at_its_pauses_with_its_leading_tags_on_each_piece(tmp_pat
             for c in pieces}
     sound_clips.mix(doc, pieces, rows, tmp_path / "out.mp3", style="cozy")
     graph = graphs["graphs"][-1]
-    assert all(f"adelay={ms}|{ms}" in graph for ms in (0, 1500, 3000)), graph
+    # The pause-only line just before it is the mix's first 0.5 s (Codex P2:
+    # a silence at the edge of the selection is kept).
+    assert all(f"adelay={ms}|{ms}" in graph for ms in (500, 2000, 3500)), graph
 
 
 def test_the_story_pass_covers_each_piece_as_sent(auth_client, calls):  # noqa: F811
@@ -497,3 +499,44 @@ def test_flagged_clip_rows_are_consistent(auth_client, calls, monkeypatch):  # n
     bad = [r for r in rows if r.status == "flagged"]
     assert len(bad) == 1 and bad[0].selected and Path(bad[0].path).exists() and bad[0].cost_usd == 0
     assert bad[0].params_json.get("rejected") is True
+
+
+# ---------- Codex P2s on #74: paragraph breaks and edge silences ----------
+
+
+def test_a_cue_between_two_asmr_lines_is_a_line_gap_not_a_paragraph(tmp_path, graphs):
+    from app.services import sound_clips
+
+    text = ("@cast NARRATOR [center]: calm adult narrator\n\n# Chapter 1: Wind\n"
+            "NARRATOR: The wind came in off the water.\n[sfx: soft wind | 3s | under]\n"
+            "NARRATOR: It moved the reeds.\n\nNARRATOR: Later the sky cleared.\n")
+    doc = _doc(text)
+    clips = [c for c in sound_clips.build(doc, {}, {"style": "asmr"}) if c.kind == "voice"]
+    assert len(clips) == 3  # the cue doesn't merge them, the blank line ends the second
+    first, second = (doc.items.index(next(i for i in doc.items if i.key == c.item_keys[0])) for c in clips[:2])
+    gap1 = sound_clips._asmr_gap(doc, first, clips[0], None)
+    gap2 = sound_clips._asmr_gap(doc, second, clips[1], None)
+    assert gap1 < sound_clips.ASMR_GAPS["paragraph"] <= gap2
+
+
+def test_edge_silences_are_kept_in_the_preview_mix(tmp_path, graphs):
+    from app.services import sound_clips
+
+    text = ("@cast NARRATOR [center]: calm adult narrator\n\n# Chapter 1: Night\n"
+            "NARRATOR: [long pause]\nNARRATOR: The house was still.\nNARRATOR: [long pause]\n")
+    doc = _doc(text, style="cozy")
+    clips = sound_clips.build(doc, {}, {"style": "cozy"})
+    assert len(clips) == 1
+    rows = {c.key: SimpleNamespace(path=_wav(tmp_path / f"{c.key}.wav", 1.0), duration_seconds=1.0) for c in clips}
+    sound_clips.mix(doc, clips, rows, tmp_path / "out.mp3", style="cozy")
+    graph = graphs["graphs"][-1]
+    lead = int(round(story_script_seconds("[long pause]") * 1000))
+    assert f"adelay={lead}|{lead}" in graph, graph  # starts after the leading silence
+    assert "apad=whole_dur=" in graph and float(graph.split("apad=whole_dur=")[1].split("[")[0]) > lead / 1000 + 1.0
+
+
+def story_script_seconds(tag: str) -> float:
+    from app.services import story_script
+
+    doc = story_script.parse(f"NARRATOR: {tag}\n", max_minutes=90)
+    return float(story_script.silence_seconds(doc.speech()[0]) or 0.0)
