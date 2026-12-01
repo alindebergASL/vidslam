@@ -321,7 +321,10 @@ def test_elevenlabs_voices_keep_preview_url(monkeypatch):
             return_value=httpx.Response(200, json={"voices": [
                 {"voice_id": "v1", "name": "Ann", "preview_url": "https://cdn.example/ann.mp3"}]}))
         out = ElevenLabsTTSProvider(api_key="k").list_voices()
-    assert out == [{"voice_id": "v1", "name": "Ann", "preview_url": "https://cdn.example/ann.mp3"}]
+    # Sound Studio's voice check (sound_clips.check_voices) also reads each
+    # voice's labels and description, so the list keeps them.
+    assert out == [{"voice_id": "v1", "name": "Ann", "preview_url": "https://cdn.example/ann.mp3",
+                    "labels": {}, "description": ""}]
 
 
 # ---------- add / duplicate / delete shots ----------
