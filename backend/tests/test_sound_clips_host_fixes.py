@@ -285,12 +285,14 @@ VOICES = [
     {"voice_id": "kid-voice", "name": "Timmy", "labels": {"age": "child", "gender": "male"}},
     {"voice_id": "teen_voice", "name": "Skater", "labels": {"age": "teenager"}},
     {"voice_id": "young-voice", "name": "Lena", "labels": {"age": "young", "accent": "british"}},
+    {"voice_id": "girl-voice", "name": "Pip", "description": "a bright young girl", "labels": {"age": "young"}},
+    {"voice_id": "little-one", "name": "Little Bea", "labels": {}},
     {"voice_id": "Kiddo1", "name": "Kiddo voice", "labels": {}},
     {"voice_id": "adult-voice", "name": "Ava", "labels": {"age": "middle_aged", "gender": "female"}},
 ]
 
 
-@pytest.mark.parametrize("vid", ["kid-voice", "teen_voice", "young-voice"])
+@pytest.mark.parametrize("vid", ["kid-voice", "teen_voice", "girl-voice", "little-one"])
 def test_a_child_labelled_voice_is_refused_on_an_adult_cast(auth_client, calls, monkeypatch, vid):
     from app.providers.mock_tts import MockTTSProvider
 
@@ -298,7 +300,7 @@ def test_a_child_labelled_voice_is_refused_on_an_adult_cast(auth_client, calls, 
     monkeypatch.setattr(MockTTSProvider, "list_voices", lambda self: [dict(v) for v in VOICES])
     s = _new(auth_client, script_text=SMALL)  # MARA: an adult woman in her thirties
     r = auth_client.patch(f"/api/sound/stories/{s['id']}", json={"cast": {"Mara": {"voice_id": vid}}})
-    assert r.status_code == 422 and "child or young voice" in r.json()["detail"]
+    assert r.status_code == 422 and "child's voice" in r.json()["detail"]
     ok = auth_client.patch(f"/api/sound/stories/{s['id']}", json={"cast": {"Mara": {"voice_id": "adult-voice"}}})
     assert ok.status_code == 200, ok.text
     # Saved before (or by another path): refused again before anything is paid.
@@ -307,6 +309,18 @@ def test_a_child_labelled_voice_is_refused_on_an_adult_cast(auth_client, calls, 
     assert auth_client.post(f"/api/sound/stories/{s['id']}/preview", json={"chapter": 1}).status_code == 422
     assert calls["tts"] == [] and _spend_rows() == []
     assert _story(auth_client, s["id"])["status"] == "ready"
+
+
+def test_a_young_adult_voice_is_allowed_on_an_adult_cast(auth_client, calls, monkeypatch):
+    """ElevenLabs' age label "young" means a young adult: not refused on its
+    own (the owner's call), while "a young girl" is (girl-voice above)."""
+    from app.providers.mock_tts import MockTTSProvider
+
+    _adult(monkeypatch)
+    monkeypatch.setattr(MockTTSProvider, "list_voices", lambda self: [dict(v) for v in VOICES])
+    s = _new(auth_client, script_text=SMALL)
+    r = auth_client.patch(f"/api/sound/stories/{s['id']}", json={"cast": {"Mara": {"voice_id": "young-voice"}}})
+    assert r.status_code == 200, r.text
 
 
 def test_the_story_job_refuses_a_child_voice_too(auth_client, calls, monkeypatch):
@@ -327,7 +341,7 @@ def test_the_story_job_refuses_a_child_voice_too(auth_client, calls, monkeypatch
         db.close()
     story_clips_job(s["id"], claim_token=token)
     got = _story(auth_client, s["id"])
-    assert got["status"] == "failed" and "child or young voice" in got["error"] and calls["tts"] == []
+    assert got["status"] == "failed" and "child's voice" in got["error"] and calls["tts"] == []
 
 
 class _Listed:
@@ -376,7 +390,8 @@ def test_on_a_clean_deployment_voice_ids_are_only_validated(auth_client, calls, 
 def test_child_voice_words():
     from app.services import sound_clips
 
-    assert [sound_clips.child_voice(v) for v in VOICES] == [True, True, True, True, False]
+    # A bare "young" age label (Lena) is a young adult, not a child.
+    assert [sound_clips.child_voice(v) for v in VOICES] == [True, True, False, True, True, True, False]
     assert not sound_clips.child_voice({"name": "Kidman", "labels": {"description": "warm, mature"}})
 
 

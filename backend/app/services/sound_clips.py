@@ -126,9 +126,12 @@ class VoiceListUnavailable(RuntimeError):
 # A provider voice id (as schemas.sound.VOICE_ID_RE): it goes into a URL path.
 VOICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # A voice whose name, description or labels say this sounds like a child:
-# never used for any speaker where adult features are on.
-CHILD_VOICE_RE = re.compile(r"\b(child|children|childlike|childish|kid|kids|kiddo|kiddie|young|youngster|teen|teens|"
-                            r"teenage|teenager|teenagers|tween)\b", re.I)
+# never used for any speaker where adult features are on. A bare "young" is
+# not a child: ElevenLabs gives many adult voices the age label "young"
+# (young adult); "a young girl" is still caught by "girl".
+CHILD_VOICE_RE = re.compile(r"\b(child|children|childlike|childish|kid|kids|kiddo|kiddie|youngster|youngsters|"
+                            r"teen|teens|teenage|teenager|teenagers|tween|tweens|boy|boys|girl|girls|little|"
+                            r"toddler|toddlers|baby|babies|infant)\b", re.I)
 # What a clip is flagged with when a voice read something other than its line.
 MISREAD = "The voice didn't read the line as written (not kept)."
 
@@ -421,7 +424,8 @@ def _voice_words(v: dict) -> str:
 
 def child_voice(v: dict) -> bool:
     """Whether a listed voice's name, description or labels say it sounds
-    like a child, a kid, a teen or young."""
+    like a child (CHILD_VOICE_RE: a child, kid, teen, boy, girl, toddler or
+    baby; not a bare "young", which labels many adult voices)."""
     return bool(CHILD_VOICE_RE.search(_voice_words(v)))
 
 
@@ -429,7 +433,8 @@ def check_voices(names: Iterable[str], cast: Optional[dict], settings: Optional[
     """The voice every character in `names` is read with: a valid id
     (VoiceNotAllowed); and where adult features are on, one of the voices
     the provider lists (list_voices: VoiceNotAllowed otherwise, the mock
-    reads any id) whose name and labels don't say child, kid, young or teen
+    reads any id) whose name and labels don't say it is a child's voice
+    (child_voice)
     (UnsafeScriptError, for any speaker). The default voice (no id) is the
     deployment's own and isn't asked about. VoiceListUnavailable when the
     list can't be read."""
@@ -471,7 +476,7 @@ def check_voices(names: Iterable[str], cast: Optional[dict], settings: Optional[
                 raise VoiceNotAllowed(f"{name}'s voice {vid} isn't one of the {provider} voices; pick one "
                                       "from the list.")
             if child_voice(v):
-                raise UnsafeScriptError(f"{name}'s voice is labelled as a child or young voice; pick an "
+                raise UnsafeScriptError(f"{name}'s voice is labelled as a child's voice; pick an "
                                         "adult voice.")
 
 
