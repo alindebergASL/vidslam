@@ -6,6 +6,18 @@ from typing import Literal, Optional, Protocol
 from ..schemas.storyboard import StoryboardPlan
 
 
+class ProviderHTTPError(RuntimeError):
+    """A provider answered with an HTTP error: the status, its body and the
+    provider's name (for a message that says who refused what). The message
+    is the one the adapter always raised."""
+
+    def __init__(self, message: str, *, status_code: int, body: str = "", provider: str = "") -> None:
+        super().__init__(message)
+        self.status_code = int(status_code)
+        self.body = body or ""
+        self.provider = provider
+
+
 @dataclass
 class ImageRef:
     url: str  # tokenized public URL the provider can fetch

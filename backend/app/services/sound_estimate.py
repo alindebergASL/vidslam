@@ -60,6 +60,45 @@ def voice_params(name: str, cast: Optional[dict], settings: Optional[dict]) -> d
             "style": str(member.get("style") or "")}
 
 
+# The pace a character is read at when it sets none (ElevenLabs
+# VoiceSettings speed), by style: whispered styles read slower.
+STYLE_SPEED = {"asmr": 0.85, "sleep": 0.9}
+# A character's own speed (cast_json[NAME]["speed"]): the VoicesPanel range.
+SPEED_MIN, SPEED_MAX, SPEED_STEP = 0.7, 1.2, 0.05
+# ElevenLabs voice settings an ASMR story's voices get when neither the
+# character nor the story sets its own: steadier, little style, no speaker
+# boost (which brightens and pushes a whisper forward).
+ASMR_VOICE_SETTINGS = {"stability": 0.7, "similarity_boost": 0.7, "style": 0.1, "use_speaker_boost": False}
+
+
+def voice_speed(name: str, cast: Optional[dict], settings: Optional[dict]) -> Optional[float]:
+    """The speed `name`'s lines are read at, to send (None: send none):
+    the character's own (cast_json[NAME]["speed"], sent even at 1.0), else,
+    when no voice settings already carry a speed, the style's default
+    (STYLE_SPEED: asmr 0.85, sleep 0.9; other styles none, i.e. 1.0)."""
+    member, story = _member(name, cast), settings or {}
+    own = member.get("speed")
+    if isinstance(own, (int, float)) and not isinstance(own, bool):
+        return round(max(SPEED_MIN, min(SPEED_MAX, float(own))), 2)
+    vs = member.get("voice_settings") or story.get("voice_settings") or {}
+    if isinstance(vs, dict) and vs.get("speed") is not None:
+        return None
+    speed = STYLE_SPEED.get(str(story.get("style") or "").lower())
+    return speed if speed is not None and speed != 1.0 else None
+
+
+def default_voice_settings(name: str, cast: Optional[dict], settings: Optional[dict]) -> Optional[dict]:
+    """The voice settings `name` is read with: its own or the story's
+    (voice_params), else for an ASMR story ASMR_VOICE_SETTINGS; None for
+    the provider's defaults."""
+    p = voice_params(name, cast, settings)
+    if p.get("voice_settings"):
+        return p["voice_settings"]
+    if str((settings or {}).get("style") or "").lower() == "asmr":
+        return dict(ASMR_VOICE_SETTINGS)
+    return None
+
+
 def _digest(*parts: object) -> str:
     return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False, default=str)
                           .encode("utf-8")).hexdigest()
@@ -166,15 +205,20 @@ def estimate(story: Union[StoryDoc, object], settings: Optional[dict] = None, *,
     # Voice, by provider and model.
     groups: dict[tuple[str, str], dict] = {}
     skipped = 0
-    for it in doc.speech():
-        if is_done(it):
-            skipped += 1
+    for line in doc.speech():
+        # A line with nothing to say is a silence (never sent); one with
+        # pauses inside is sent in pieces (story_script.pause_pieces).
+        if story_script.silence_seconds(line) is not None:
             continue
-        provider, model = voice_route(it.speaker, cast, settings)
-        g = groups.setdefault((provider, model), {"chars": 0, "speakers": []})
-        g["chars"] += billed_chars(it, provider, model)
-        if it.speaker not in g["speakers"]:
-            g["speakers"].append(it.speaker)
+        for it in [p for p, _ in story_script.pause_pieces(line)] or [line]:
+            if is_done(it):
+                skipped += 1
+                continue
+            provider, model = voice_route(it.speaker, cast, settings)
+            g = groups.setdefault((provider, model), {"chars": 0, "speakers": []})
+            g["chars"] += billed_chars(it, provider, model)
+            if it.speaker not in g["speakers"]:
+                g["speakers"].append(it.speaker)
     for (provider, model), g in sorted(groups.items()):
         rate = voice_rate(provider, model) / 1000.0
         who = ", ".join(n.title() for n in g["speakers"][:4]) + (" …" if len(g["speakers"]) > 4 else "")

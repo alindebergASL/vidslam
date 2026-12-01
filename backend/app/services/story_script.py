@@ -97,6 +97,19 @@ def is_story(settings: Optional[dict]) -> bool:
 TAG_SECONDS = {"short pause": 0.5, "long pause": 1.5, "hesitates": 0.4, "deep breath": 0.8,
                "slow breath": 1.2, "sighs": 0.6, "yawns": 1.0}
 
+# The timing tags that are a pause in the voice (split_tags reads them as
+# "…"): a line is cut at them (pause_pieces) and a line of nothing else is a
+# silence (silence_seconds).
+PAUSE_TAGS = frozenset({"short pause", "long pause"})
+# Tags that are a sound of the voice on their own ("[sighs]", "MARA
+# [laughs]:"): a line of only these is voiced. A line of only other tags
+# (timing, manner, whisper) has nothing to say and is a silence.
+SOUNDING_TAGS = frozenset({
+    "sighs", "sighing", "exhales", "inhales deeply", "deep breath", "slow breath", "yawns", "hums",
+    "clears throat", "sniffles", "gasps", "gulps", "laughs", "laughs softly", "chuckles", "giggles",
+    "murmurs", "crying", "moans", "panting",
+})
+
 # Words per minute by style (how fast a story of that style is read).
 WPM_BY_STYLE = {"asmr": 100, "whisper": 100, "sleep": 110, "meditation": 100, "cozy": 140,
                 "spooky": 130, "romance": 130, "drama": 150, "adventure": 155, "podcast": 160}
@@ -944,6 +957,74 @@ def item_seconds(item: Item, wpm: float = DEFAULT_WPM) -> float:
     return 0.0
 
 
+_WORD_RE = re.compile(r"\w")
+_PAUSE_TAG_RE = re.compile(r"\[\s*(short pause|long pause)\s*\]", re.I)
+
+
+def _tag_names(text: str) -> list[str]:
+    return [norm_tag(t) for g in _TAG_RE.findall(text or "") for t in g.split(",") if norm_tag(t)]
+
+
+def _voiced(text: str, tags: "list[str] | tuple[str, ...]" = ()) -> bool:
+    """Whether a voice has something to say in `text`: a word, or a tag
+    that is a sound of the voice (SOUNDING_TAGS) here or in `tags`."""
+    if _WORD_RE.search(strip_tags(text)):
+        return True
+    return any(t in SOUNDING_TAGS for t in [*tags, *_tag_names(text)])
+
+
+def silence_seconds(item: Item) -> Optional[float]:
+    """A speech line with nothing for a voice to say (no word and no sound
+    of the voice: only pause, timing or manner tags, e.g. "NARRATOR: [short
+    pause]"): the seconds of silence it stands for (its tags' TAG_SECONDS).
+    None for a line a voice reads. Such a line is never sent to a voice (a
+    provider refuses it): the clips and the mix make it that silence."""
+    if item.kind != "speech" or _voiced(item.text, item.tags):
+        return None
+    return round(sum(TAG_SECONDS.get(t, 0.0) for t in [*item.tags, *_tag_names(item.text)]), 3)
+
+
+def pause_pieces(item: Item) -> list[tuple[Item, float]]:
+    """A speech line cut at the pause tags inside it ("They moved with the
+    seasons. [short pause] Fishing in the bay."): [(piece, seconds of
+    silence after it)], each piece with the line's leading tags (a leading
+    pause tag on the first piece only), its speaker, placement and delivery
+    instructions. Consecutive pauses add up; a part with nothing to say
+    adds its pause to the piece before it. [] when the line has no pause tag
+    after its first words (it is read whole). check_story judges the whole
+    line and its pass covers each piece as sent."""
+    if item.kind != "speech" or not _PAUSE_TAG_RE.search(item.text or ""):
+        return []
+    parts = _PAUSE_TAG_RE.split(item.text)
+    pieces: list[list] = []
+    text = parts[0]
+    for k in range(1, len(parts), 2):
+        secs = TAG_SECONDS.get(norm_tag(parts[k]), 0.0)
+        if _voiced(text):
+            pieces.append([_tidy(text), secs])
+        elif pieces:
+            pieces[-1][1] += secs
+        text = parts[k + 1]
+    if _voiced(text):
+        pieces.append([_tidy(text), 0.0])
+    if not pieces:
+        return []
+    later = [t for t in item.tags if t not in PAUSE_TAGS]
+    return [(Item(kind="speech", line=item.line, chapter=item.chapter, speaker=item.speaker,
+                  tags=list(item.tags if n == 0 else later), pan=item.pan, text=text,
+                  instructions=item.instructions), round(float(gap), 3))
+            for n, (text, gap) in enumerate(pieces)]
+
+
+_LOUD_MARKS_RE = re.compile(r"\?+!+[?!]*|!+\?+[?!]*|!+")
+
+
+def calm_marks(text: str) -> str:
+    """`text` with no exclamation mark ("!" → ".", "?!" → "?"): an ASMR
+    script has nothing sudden in it."""
+    return _LOUD_MARKS_RE.sub(lambda m: "?" if "?" in m.group(0) else ".", text or "")
+
+
 def _key_body(item: Item) -> str:
     if item.kind == "speech":
         # A line that is only a tag ("[sighs]") is told apart by its tags.
@@ -1472,6 +1553,11 @@ def check_story(doc: StoryDoc, *, music_prompts: tuple[str, ...] = (), title: st
                           for i in doc.speech())
         explicit_check.check(sent(header), lines, sent(_prompt_lines(doc, music_prompts, marked=False)))
     items = [story_pass.line_item(i.speaker, i.voice_text, i.instructions) for i in doc.speech()]
+    # A line with pause tags inside it is voiced in pieces (pause_pieces),
+    # each sent with the line's leading tags: the line was judged whole
+    # above, and the pass covers each of its pieces as sent.
+    items += [story_pass.line_item(i.speaker, p.voice_text, p.instructions)
+              for i in doc.speech() for p, _ in pause_pieces(i)]
     items += [story_pass.prompt_item(p) for p in (*prompts_text(doc), *music_prompts)]
     digest = story_hash(doc, music_prompts, title, premise)
     bound = _bindings(doc, voices)

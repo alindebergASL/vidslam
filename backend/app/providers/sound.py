@@ -48,7 +48,10 @@ class ElevenLabsSoundProvider:
                             headers={"xi-api-key": self.api_key, "Content-Type": "application/json",
                                      "Accept": "audio/mpeg"}, json=body)
             if r.status_code >= 400:
-                raise RuntimeError(f"sound generation {r.status_code}: {r.text[:300]}")
+                from .base import ProviderHTTPError
+
+                raise ProviderHTTPError(f"sound generation {r.status_code}: {r.text[:300]}",
+                                        status_code=r.status_code, body=r.text[:2000], provider="ElevenLabs")
         from ..services import spend
 
         if loop:

@@ -27,7 +27,7 @@ import httpx
 
 from ..config import get_settings
 from ..services import provider_keys
-from .base import TTSProvider
+from .base import ProviderHTTPError, TTSProvider
 
 PCM_RATE = 24000
 
@@ -187,7 +187,8 @@ class OpenRouterTTSProvider(TTSProvider):
                 body["response_format"] = "pcm"
                 r = client.post(f"{self._base}/audio/speech", headers=self._headers(), json=body)
             if r.status_code >= 400:
-                raise RuntimeError(f"tts {r.status_code}: {r.text[:300]}")
+                raise ProviderHTTPError(f"tts {r.status_code}: {r.text[:300]}", status_code=r.status_code,
+                                        body=r.text[:2000], provider="OpenRouter")
             ctype = r.headers.get("content-type", "")
             data = r.content
         from ..services import spend
@@ -224,7 +225,9 @@ class OpenRouterTTSProvider(TTSProvider):
             with client.stream("POST", f"{self._base}/chat/completions",
                                headers=self._headers(), json=body) as r:
                 if r.status_code >= 400:
-                    raise RuntimeError(f"chat audio {r.status_code}: {r.read()[:300]!r}")
+                    raw = r.read()
+                    raise ProviderHTTPError(f"chat audio {r.status_code}: {raw[:300]!r}", status_code=r.status_code,
+                                            body=raw[:2000].decode("utf-8", "replace"), provider="OpenRouter")
                 for line in r.iter_lines():
                     if not line.startswith("data:"):
                         continue

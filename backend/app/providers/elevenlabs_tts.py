@@ -70,7 +70,8 @@ class ElevenLabsTTSProvider(TTSProvider):
         """Speech for `text`. Per-request `settings` (all optional; none of
         them changes what an existing caller gets): model_id, output_format
         (e.g. "mp3_44100_128", "pcm_48000"; sent as a query parameter), seed
-        (an integer, for repeatable takes) and voice_settings."""
+        (an integer, for repeatable takes), voice_settings and speed (merged
+        into voice_settings)."""
         s = get_settings()
         opts = settings or {}
         vid = voice_id or s.elevenlabs_default_voice_id
@@ -87,12 +88,14 @@ class ElevenLabsTTSProvider(TTSProvider):
                 text = split_tags(text)[1] or NONVERBAL_TEXT
         # The id is one path segment, whatever it holds.
         url = f"{s.elevenlabs_base_url.rstrip('/')}/text-to-speech/{quote(str(vid), safe='')}"
+        voice_settings = opts.get("voice_settings", {"stability": 0.5, "similarity_boost": 0.7})
+        if opts.get("speed") is not None:
+            # VoiceSettings speed (Sound Studio's pace per style or character).
+            voice_settings = {**(voice_settings or {}), "speed": float(opts["speed"])}
         body: dict = {
             "text": text,
             "model_id": model_id,
-            "voice_settings": opts.get(
-                "voice_settings", {"stability": 0.5, "similarity_boost": 0.7}
-            ),
+            "voice_settings": voice_settings,
         }
         if opts.get("seed") is not None:
             body["seed"] = int(opts["seed"]) % 4294967296

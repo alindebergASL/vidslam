@@ -442,6 +442,12 @@ def mock_enhance_story(text: str, direction: str = "") -> str:
         if action == "tighten":
             out.append(re.sub(r"[ \t]{2,}", " ", ln).strip())
             continue
+        if action == "reduce_sfx" and plain.lower().startswith("[sfx") and out and out[-1].strip().lower() \
+                .startswith("[sfx"):
+            continue  # back-to-back cues: one kept
+        if action == "slower" and narration and ". " in plain:
+            out.append(plain.replace(". ", ". [short pause] "))
+            continue
         if action == "asmr" and narration and not story_script.has_tags(plain):
             out.append(f"[whispers] {plain}")
             continue
