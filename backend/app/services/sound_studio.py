@@ -707,6 +707,46 @@ def outline_refusal(data: object, text: str = "") -> Optional[str]:
 _NAME_OK = re.compile(r"^[A-Z][A-Z0-9 .'\-]{0,39}$")
 
 
+# Voice texture and delivery words: kept out of the cast descriptions of a
+# story with a child in it (openrouter_chat.CHILD_CAST_RULE); delivery goes
+# in each line's tags.
+_VOICE_WORD_RE = re.compile(
+    r"\b(?:soft(?:ly)?|sleepy|drowsy|breathy|breathless|husky|low|deep|unhurried|slow(?:ly)?|whisper(?:y|ing|ed)?|"
+    r"intimate|sultry|sensual|seductive|escalating|hushed|murmur(?:ing|ed)?|silky|velvety|smoky|throaty|purring|"
+    r"gentle|gently|warm|tender|lilting|dreamy|languid)\b", re.I)
+_VOICE_CLAUSE_RE = re.compile(r"\b(?:voice|voiced|tone|delivery|speaks|speaking|spoken|sounds?)\b", re.I)
+
+
+def _cast_has_child(cast: list[dict], premise: str = "") -> bool:
+    from .minor_check import minor_hint
+
+    parts = [premise] + [f"{c.get('name')}: {c.get('description') or ''}" for c in cast]
+    return any(minor_hint(p) for p in parts if (p or "").strip())
+
+
+def plain_cast(desc: str) -> str:
+    """A cast description with what a voice sounds like taken out: a clause
+    about the voice ("with a soft, sleepy voice", "speaks slowly") is
+    dropped, and any delivery word left is removed. Who the character is
+    (age, role, relationship, traits) stays; a description only about the
+    voice becomes empty."""
+    text = " ".join(str(desc or "").split())
+    if not text:
+        return text
+    # "with a soft, sleepy voice" spans a comma: taken out whole first.
+    text = re.sub(r"\s*\b(?:with|has|in)\s+(?:an?|her|his|their)\s+[^;.]*?\b(?:voice|tone)\b", "", text,
+                  flags=re.I).strip(" ,;")
+    clauses = re.split(r"\s*[,;]\s*", text)
+    kept = [c for c in clauses if c and not _VOICE_CLAUSE_RE.search(c)]
+    out = []
+    for c in kept:
+        c = " ".join(_VOICE_WORD_RE.sub(" ", c).split())
+        c = re.sub(r"^(?:and|but|with)\b\s*", "", c, flags=re.I).strip(" ,;.-")
+        if c and not re.fullmatch(r"(?:an?|the|and|with)", c, re.I):
+            out.append(c)
+    return ", ".join(out).rstrip(".")
+
+
 def read_outline(reply: str, chapters: int, *, text: str = "", model: str = "") -> dict:
     """The writer's outline, checked and trimmed: a title, a cast of at most
     12 (NARRATOR first), exactly `chapters` chapters. A refusal wrapped in
@@ -739,6 +779,9 @@ def read_outline(reply: str, chapters: int, *, text: str = "", model: str = "") 
     if story_script.NARRATOR not in seen:
         cast.insert(0, {"name": story_script.NARRATOR, "pan": "center", "description": "calm adult narrator"})
     cast = cast[:12]
+    if _cast_has_child(cast, text):
+        for c in cast:
+            c["description"] = plain_cast(c["description"])
     raw = [c for c in data.get("chapters") or [] if isinstance(c, dict)]
     out_ch = []
     for i in range(chapters):
