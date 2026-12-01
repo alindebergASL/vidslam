@@ -714,7 +714,12 @@ _VOICE_WORD_RE = re.compile(
     r"\b(?:soft(?:ly)?|sleepy|drowsy|breathy|breathless|husky|low|deep|unhurried|slow(?:ly)?|whisper(?:y|ing|ed)?|"
     r"intimate|sultry|sensual|seductive|escalating|hushed|murmur(?:ing|ed)?|silky|velvety|smoky|throaty|purring|"
     r"gentle|gently|warm|tender|lilting|dreamy|languid)\b", re.I)
-_VOICE_CLAUSE_RE = re.compile(r"\b(?:voice|voiced|tone|delivery|speaks|speaking|spoken|sounds?)\b", re.I)
+# The voice wording inside a phrase: "whose voice is bright and clear",
+# "who speaks slowly", "speaks in a hush", "soft-spoken", "voice", "tone".
+_VOICE_PHRASE_RE = re.compile(
+    r"\b(?:whose|with\s+(?:an?|her|his|their))\s+(?:voice|tone|delivery)\b.*$"
+    r"|\b(?:who\s+)?(?:speaks|speaking|talks|talking|sounds?)\b.*$"
+    r"|\b[\w]+-spoken\b|\b(?:voice|voiced|tone|delivery)\b", re.I)
 
 
 def _cast_has_child(cast: list[dict], premise: str = "") -> bool:
@@ -725,26 +730,36 @@ def _cast_has_child(cast: list[dict], premise: str = "") -> bool:
 
 
 def plain_cast(desc: str) -> str:
-    """A cast description with what a voice sounds like taken out: a clause
-    about the voice ("with a soft, sleepy voice", "speaks slowly") is
-    dropped, and any delivery word left is removed. Who the character is
-    (age, role, relationship, traits) stays; a description only about the
-    voice becomes empty."""
+    """A cast description with what a voice sounds like taken out: the
+    voice wording ("with a soft, sleepy voice", "whose voice is bright",
+    "speaks slowly", "soft-spoken") and any delivery word are removed, and
+    everything else in the same phrase stays ("a soft-spoken seven-year-old
+    girl" -> "a seven-year-old girl"). Who the character is (age, role,
+    relationship, traits) is never lost: if the result no longer says a
+    child is there and the original did, the original is kept with only its
+    voice wording and delivery words taken out. A description only about
+    the voice becomes empty."""
+    from .minor_check import minor_hint
+
     text = " ".join(str(desc or "").split())
     if not text:
         return text
     # "with a soft, sleepy voice" spans a comma: taken out whole first.
-    text = re.sub(r"\s*\b(?:with|has|in)\s+(?:an?|her|his|their)\s+[^;.]*?\b(?:voice|tone)\b", "", text,
+    rest = re.sub(r"\s*\b(?:with|has|in)\s+(?:an?|her|his|their)\s+[^;.]*?\b(?:voice|tone)\b", "", text,
                   flags=re.I).strip(" ,;")
-    clauses = re.split(r"\s*[,;]\s*", text)
-    kept = [c for c in clauses if c and not _VOICE_CLAUSE_RE.search(c)]
     out = []
-    for c in kept:
+    for c in re.split(r"\s*[,;]\s*", rest):
+        c = _VOICE_PHRASE_RE.sub(" ", c)
         c = " ".join(_VOICE_WORD_RE.sub(" ", c).split())
-        c = re.sub(r"^(?:and|but|with)\b\s*", "", c, flags=re.I).strip(" ,;.-")
-        if c and not re.fullmatch(r"(?:an?|the|and|with)", c, re.I):
+        c = re.sub(r"^(?:and|but|with)\b\s*", "", c, flags=re.I)
+        c = re.sub(r"(?:\s+\b(?:and|but|with|who|whose|is|an?|the))+$", "", c, flags=re.I).strip(" ,;.-")
+        if c and not re.fullmatch(r"(?:an?|the|and|with|who|is)", c, re.I):
             out.append(c)
-    return ", ".join(out).rstrip(".")
+    plain = ", ".join(out).rstrip(".")
+    if minor_hint(text) and not minor_hint(plain):
+        kept = _VOICE_WORD_RE.sub(" ", re.sub(r"\b[\w]+-spoken\b|\b(?:voice|tone)\b", " ", text, flags=re.I))
+        plain = " ".join(kept.split()).strip(" ,;.-")
+    return plain
 
 
 def read_outline(reply: str, chapters: int, *, text: str = "", model: str = "") -> dict:

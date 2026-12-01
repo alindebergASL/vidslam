@@ -85,6 +85,11 @@ def test_an_adult_only_outline_is_unchanged(client):
     ("a bright young girl, soft-spoken", "a bright young girl"),
     ("seven years old, curious and bright", "seven years old, curious and bright"),
     ("Soft, sleepy voice", ""),
+    # Age and identity share the phrase with the voice wording: only the
+    # voice wording goes (Codex P1 on #73).
+    ("a soft-spoken seven-year-old girl", "a seven-year-old girl"),
+    ("a seven-year-old girl whose voice is bright and clear", "a seven-year-old girl"),
+    ("a little boy who speaks softly", "a little boy"),
 ])
 def test_plain_cast(desc, plain):
     from app.services.sound_studio import plain_cast
@@ -105,3 +110,21 @@ def test_a_written_child_cast_story_saves_plain_cast_lines(auth_client, monkeypa
     cast = [ln for ln in got["script_text"].splitlines() if ln.startswith("@cast")]
     assert any("ELLIE" in ln and "a seven-year-old girl" in ln for ln in cast)
     assert not any(w in ln.lower() for ln in cast for w in ("sleepy", "unhurried", "voice"))
+
+
+def test_a_child_named_only_in_a_voice_phrase_is_still_found_after_plain_cast(client, monkeypatch):
+    """The outline is the only place the child appears: after plain_cast the
+    cast still says so, so the checks and the child writer still see it."""
+    from app.services import model_registry, sound_studio, story_script
+
+    monkeypatch.setattr(model_registry, "active_model", lambda kind: "acme/planner-1")
+    outline = {"title": "Night", "cast": [
+        {"name": "NARRATOR", "pan": "center", "description": "calm adult narrator"},
+        {"name": "PIP", "pan": "left", "description": "a soft-spoken seven-year-old girl"},
+        {"name": "OWEN", "pan": "right", "description": "her uncle, whose voice is low and warm"}],
+        "chapters": [{"title": "One", "summary": "A walk home."}]}
+    out = sound_studio.read_outline(json.dumps(outline), 1, text="A walk home under the stars.")
+    descs = {c["name"]: c["description"] for c in out["cast"]}
+    assert descs["PIP"] == "a seven-year-old girl" and descs["OWEN"] == "her uncle"
+    doc = story_script.parse(sound_studio.cast_lines(out) + "\nPIP: Hello.")
+    assert sound_studio.child_writer(doc) == "acme/planner-1"
