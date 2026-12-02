@@ -10,14 +10,17 @@ they would cost) and refused when the chat model is switched off. POST
 /parse and /estimate are free.
 
 Clips (services/sound_clips.py): Generate queues a job that claims the
-story ('generating') and makes every missing voice clip and sound effect;
+story ('generating') and makes every missing voice clip, sound effect,
+background bed and music part (priced, and counted against the budget,
+before anything is claimed);
 Cancel stops it before its next paid call and Resume makes only what is
 missing. A clip or cue is regenerated, and a preview made, in the request
 under the same per-story lock. Everything that will be voiced or prompted
 is checked before anything is claimed or paid (sound_clips.prepare).
 
-Render (services/audio_mix.py): free (the clips already made, mixed,
-mastered and exported as M4A and MP3, WAV on request); no budget check, no
+Render (services/audio_mix.py): free (the clips already made, beds and
+music included, mixed, mastered and exported as M4A and MP3, WAV on
+request); no budget check, no
 safety check, no provider. Refused (409) while any clip of the current
 script is missing, changed or a placeholder (sound_clips.render_blocker),
 while the story is busy or a cancelled job is still stopping, on a clean
@@ -558,8 +561,9 @@ def _queue_clips(db: Session, story: models.SoundStory) -> dict:
 
 @router.post("/stories/{story_id}/generate", status_code=202, dependencies=PAID)
 def generate(story_id: int, db: Session = Depends(get_db)) -> dict:
-    """Make every missing voice clip and sound effect (a job). Clips already
-    made with the same fingerprint are kept and cost nothing."""
+    """Make every missing voice clip, sound effect, bed and music part (a
+    job). Clips already made with the same fingerprint are kept and cost
+    nothing."""
     return _queue_clips(db, _get(db, story_id))
 
 

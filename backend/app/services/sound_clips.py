@@ -41,12 +41,27 @@ One-shot sound effects (loop=False, through the guarded sound provider)
 are cached in sound_assets by (normalised prompt, seconds, loop, model):
 the same door sounds the same in every story and is paid for once.
 
+Background beds and music are clips too, made and paid for by Generate (the
+render stays free): one bed clip per distinct `@bed` prompt (a 30 s
+seamless loop from the sound provider for an ambience bed, a piece from
+the music provider for a music bed; settings `beds` off leaves them out),
+a story-level bed from an ambient preset for an ASMR or sleep story with
+no `@bed` cue (settings bed_preset: the exact vetted preset text, sent with
+no context and no added words), and the story's music (settings
+music_prompt), made in parts when the provider's longest call is shorter
+(each part paid and cached on its own, so Resume pays only for the parts
+still missing). A missing or outdated bed or music take blocks the render
+like a voice clip (render_blocker).
+
 Safety: prepare() runs, before anything is queued or paid, the checks a
 save runs (sound_studio.check_script_text: the spoken words, what no voice
 reads, the whole-story minors check and, on a clean deployment, the
 explicit-content check), then story_script.check_story over the clips as
-they will be sent, with the voice each character is read with, whose pass
-the provider guards require for every line and sound prompt.
+they will be sent (bed prompts with their soft wording, the story's music
+prompt), with the voice each character is read with, whose pass the
+provider guards require for every line, sound, bed and music prompt: each
+of those calls passes the story's context. Only an exact vetted preset bed
+goes without one.
 """
 from __future__ import annotations
 
@@ -110,6 +125,18 @@ PROCESSING = "voice-post-2"
 UNREADABLE = "The provider returned unreadable audio."
 
 BUDGET_REACHED = "Budget reached; raise the cap and resume"
+
+# A background bed: one seamless loop this long (sound_estimate's "n x 30 s
+# loop"), looped under its span by the render.
+BED_UNIT_SECONDS = 30.0
+# Settings bed_preset: the ambient sound preset it uses, for these styles,
+# when the script has no @bed cue.
+BED_PRESETS = {"rain": "rain", "fire": "fireplace"}
+BED_PRESET_STYLES = ("asmr", "sleep")
+# The cue key of the story's music (settings music_prompt).
+MUSIC_KEY = "music"
+# What a bed and music clip is (for messages).
+KIND_LABELS = {"sfx": "sound effect", "bed": "background bed", "music": "music"}
 
 # What the soft styles add to a sound effect's prompt (the prompt sent, so
 # the checks judge it and its fingerprint and cache key carry it: an old
@@ -175,10 +202,10 @@ MISREAD = "The voice didn't read the line as written (not kept)."
 @dataclass
 class Clip:
     """One clip to make: a voice clip (one or more lines merged, or a part
-    of a long line) or a sound effect."""
+    of a long line), a sound effect, a background bed or the music."""
 
     key: str
-    kind: str  # voice | sfx
+    kind: str  # voice | sfx | bed | music
     chapter: int
     seq: int
     item: Item
@@ -205,12 +232,26 @@ class Clip:
     # whole) and the silence after the piece (else a breath).
     whole: Optional[Item] = None
     gap: Optional[float] = None
-    # The prompt a sound effect is sent with (soft_prompt).
+    # The prompt a sound effect, bed or music is sent with (soft_prompt).
     sent_prompt: str = ""
+    # A bed: its layer (ambience | music) and every @bed cue that starts it
+    # (judged where each comes); `preset`: an exact vetted ambient preset
+    # (sent with no context). A bed or music: the seconds made, and for
+    # music (or a music bed) each part's length (one call each).
+    layer: str = ""
+    occurrences: list[Item] = field(default_factory=list)
+    preset: bool = False
+    length: float = 0.0
+    parts: list[float] = field(default_factory=list)
 
     @property
     def text(self) -> str:
         return self.item.voice_text if self.kind == "voice" else (self.sent_prompt or self.item.prompt)
+
+    @property
+    def music(self) -> bool:
+        """Made by the music provider: the story's music, or a music bed."""
+        return self.kind == "music" or (self.kind == "bed" and self.layer == "music")
 
     def to_out(self) -> dict:
         it = self.item
@@ -220,6 +261,9 @@ class Clip:
         if self.kind == "voice":
             out.update({"speaker": it.speaker, "tags": list(it.tags), "text": it.text, "chars": self.chars,
                         "provider": self.provider, "model": self.model})
+        elif self.kind in ("bed", "music"):
+            out.update({"prompt": self.sent_prompt or it.prompt, "layer": self.layer, "seconds": self.length,
+                        "loop": True, "preset": self.preset, "parts": len(self.parts)})
         else:
             out.update({"prompt": it.prompt, "seconds": float(it.seconds or story_script.DEFAULT_SFX_SECONDS),
                         "placement": it.placement, "asset_id": it.asset_id})
@@ -266,6 +310,78 @@ def sfx_key(prompt: str, seconds: float, loop: bool, model: str, variation: "int
 def regen_variation(story_id: int) -> str:
     """The variation of a regenerated sound cue: its own key, never cached."""
     return f"regen:{int(story_id)}:{uuid.uuid4().hex}"
+
+
+def bed_key(layer: str, sent_prompt: str) -> str:
+    """The cue key of a bed clip: one per layer and prompt as sent, however
+    many @bed cues start it."""
+    return "b" + hashlib.sha1(f"{layer}\0{_norm_prompt(sent_prompt)}".encode("utf-8")).hexdigest()[:23]
+
+
+def preset_prompt(name: str) -> str:
+    """The exact text of an ambient sound preset as the app sends it (vetted:
+    services/vetted_audio.py), "" for an unknown one."""
+    from . import ambient
+
+    pid = BED_PRESETS.get(str(name or ""))
+    preset = next((p for p in ambient.SOUND_PRESETS if p.id == pid), None)
+    return (preset.prompt + ambient.SOUND_PRESET_SUFFIX) if preset and preset.prompt else ""
+
+
+def bed_preset(settings: Optional[dict], style: str) -> str:
+    """The preset a story-level bed uses (settings bed_preset), "" for none:
+    beds on, an ASMR or sleep story."""
+    settings = settings or {}
+    if settings.get("beds") is False or (style or "").lower() not in BED_PRESET_STYLES:
+        return ""
+    name = str(settings.get("bed_preset") or "")
+    return name if name in BED_PRESETS else ""
+
+
+def music_model() -> str:
+    """The route and model a story's music is made with (part of the cache
+    key of each part)."""
+    from .model_registry import active_model, provider_for
+
+    m = str(active_model("music") or "")
+    return f"{provider_for('music', m)}/{m}"
+
+
+def music_seconds() -> float:
+    return max(10.0, float(get_settings().sound_music_seconds or 60.0))
+
+
+def music_parts(seconds: float) -> list[float]:
+    """The lengths of the calls one piece of `seconds` is made of: one when
+    the provider's longest call allows, else equal parts that crossfade
+    into it (as ambient.music_parts)."""
+    from . import ambient
+    from .renderer import MUSIC_JOIN_CROSSFADE
+
+    cap = float(ambient.music_cap_seconds())
+    if seconds <= cap:
+        return [round(float(seconds), 1)]
+    n = math.ceil((seconds - MUSIC_JOIN_CROSSFADE) / (cap - MUSIC_JOIN_CROSSFADE))
+    each = (seconds + MUSIC_JOIN_CROSSFADE * (n - 1)) / n
+    return [round(min(cap, each), 1)] * n
+
+
+def music_part_text(prompt: str, i: int, n: int) -> str:
+    """What part `i` (0-based) of `n` is sent with: the prompt alone for one
+    part, else with the app's fixed part note (registry.music_part_prompt,
+    which the guard leaves out of its checks)."""
+    from ..providers.registry import music_part_prompt
+
+    return prompt if n <= 1 else music_part_prompt(prompt, i + 1, n)
+
+
+def music_part_keys(clip: "Clip", variation: "int | str" = 0) -> list[str]:
+    """The cache key of every part of a music clip (sfx_key of each part as
+    sent): a part made before, by any story, is free."""
+    model = music_model()
+    n = len(clip.parts)
+    return [sfx_key(music_part_text(clip.text, i, n), secs, False, model, variation)
+            for i, secs in enumerate(clip.parts)]
 
 
 _SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+|(?<=[.!?…][\"'”’)])\s+")
@@ -369,6 +485,9 @@ def build(doc: StoryDoc, cast: Optional[dict] = None, settings: Optional[dict] =
     wpm = _wpm(doc.style or str(settings.get("style") or ""))
     clips: list[Clip] = []
     run: list[tuple[int, Item]] = []
+    # Script beds (settings beds): one clip per layer and prompt as sent.
+    beds_on = settings.get("beds") is not False
+    beds: dict[str, Clip] = {}
 
     def make(item: Item, raw: str, keys: list[str], lines: list[int], seq: int, part: int) -> Clip:
         item.key = "c" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:23]
@@ -467,8 +586,61 @@ def build(doc: StoryDoc, cast: Optional[dict] = None, settings: Optional[dict] =
                                                       secs, False, "" if it.asset_id else model)
             clip.cost = 0.0 if it.asset_id else secs * float(get_settings().cost_sound_per_second)
             clips.append(clip)
+        elif it.kind == "bed" and it.action == "start" and it.prompt and beds_on:
+            sent = soft_prompt(it.prompt, style)
+            key = bed_key(it.layer, sent)
+            if key in beds:
+                beds[key].occurrences.append(it)
+                beds[key].item_keys.append(it.key)
+                beds[key].lines.append(it.line)
+                continue
+            clip = _bed_clip(key, it, sent, n * 100, model)
+            beds[key] = clip
+            clips.append(clip)
     flush()
+    preset = bed_preset(settings, style)
+    if preset and not any(it.kind == "bed" and it.action == "start" for it in doc.items):
+        # A story-level bed: the exact vetted preset, never reworded.
+        prompt = preset_prompt(preset)
+        item = Item(kind="bed", line=0, chapter=doc.chapters[0].index if doc.chapters else 0,
+                    key=f"bedpreset-{preset}", layer="ambience", action="start", prompt=prompt)
+        clip = _bed_clip(f"bedpreset-{preset}", item, prompt, 10 ** 9, model)
+        clip.preset, clip.item_keys, clip.lines = True, [], []
+        clips.append(clip)
+    for prompt in sound_studio.music_prompts(settings):
+        # The story's music: its prompt exactly as check_story judges it.
+        item = Item(kind="bed", line=0, chapter=0, key=MUSIC_KEY, layer="music", action="start", prompt=prompt)
+        secs = music_seconds()
+        parts = music_parts(secs)
+        clip = Clip(key=MUSIC_KEY, kind="music", chapter=0, seq=10 ** 9 + 1, item=item, item_keys=[], lines=[],
+                    model=music_model(), sent_prompt=prompt, layer="music", length=secs, parts=parts,
+                    fingerprint=sound_estimate.music_fingerprint(prompt),
+                    cost=len(parts) * float(get_settings().cost_music_per_generation))
+        clips.append(clip)
     return clips
+
+
+def _bed_clip(key: str, it: Item, sent: str, seq: int, model: str) -> Clip:
+    """A bed clip: an ambience bed is one BED_UNIT_SECONDS seamless loop
+    from the sound provider (cached like a sound effect), a music bed a
+    piece from the music provider (in parts, as the story's music). The
+    fingerprint is the bed's (sound_estimate.cue_fingerprint) for the
+    prompt as sent."""
+    s = get_settings()
+    clip = Clip(key=key, kind="bed", chapter=it.chapter, seq=seq, item=it, item_keys=[it.key], lines=[it.line],
+                sent_prompt=sent, layer=it.layer, occurrences=[it],
+                fingerprint=sound_estimate.cue_fingerprint(dataclasses.replace(it, prompt=sent)))
+    if it.layer == "music":
+        clip.model = music_model()
+        clip.length = music_seconds()
+        clip.parts = music_parts(clip.length)
+        clip.cost = len(clip.parts) * float(s.cost_music_per_generation)
+    else:
+        clip.model = model
+        clip.length = BED_UNIT_SECONDS
+        clip.asset_key = sfx_key(sent, BED_UNIT_SECONDS, True, model)
+        clip.cost = float(s.cost_sound_per_generation)
+    return clip
 
 
 def plan(story: models.SoundStory) -> tuple[StoryDoc, list[Clip]]:
@@ -478,10 +650,13 @@ def plan(story: models.SoundStory) -> tuple[StoryDoc, list[Clip]]:
 
 def clip_doc(doc: StoryDoc, clips: list[Clip], library: Optional[dict[int, str]] = None) -> StoryDoc:
     """The story as its clips will be sent (merged lines, split parts, the
-    sound prompts): what check_story judges and its pass covers. A Library
-    cue (`[sfx: #id]`) is judged by its sound's own prompt (`library`:
-    {asset id: prompt}) where it comes in the story, with the cast in view,
-    as a described sound is."""
+    sound and bed prompts): what check_story judges and its pass covers. A
+    Library cue (`[sfx: #id]`) is judged by its sound's own prompt
+    (`library`: {asset id: prompt}) where it comes in the story, with the
+    cast in view, as a described sound is. Each @bed cue a bed clip makes
+    is judged with the prompt exactly as sent (a soft style's wording
+    added). The story's music is judged from its music_prompts (prepare);
+    a preset bed is an exact vetted text, sent with no context."""
     library = library or {}
     items = []
     whole: set[str] = set()
@@ -499,6 +674,8 @@ def clip_doc(doc: StoryDoc, clips: list[Clip], library: Optional[dict[int, str]]
             items.append(dataclasses.replace(c.item, prompt=c.sent_prompt or c.item.prompt))
         elif c.kind == "sfx" and c.item.asset_id and library.get(int(c.item.asset_id)):
             items.append(dataclasses.replace(c.item, prompt=library[int(c.item.asset_id)], asset_id=None))
+        elif c.kind == "bed" and not c.preset:
+            items += [dataclasses.replace(it, prompt=c.sent_prompt) for it in c.occurrences]
     return StoryDoc(chapters=[], cast=doc.cast, beds=[], items=items, warnings=[], est_seconds=doc.est_seconds,
                     style=doc.style)
 
@@ -603,8 +780,10 @@ def prepare(story: models.SoundStory) -> tuple[StoryDoc, list[Clip], "story_scri
         raise NothingToVoice("There is nothing to voice: the script has no lines or sound effects.")
     check_voices(doc.cast, story.cast_json, settings)
     library = library_prompts(story, clips)
+    # The music prompt too: every music call is sent with this check.
     check = story_script.check_story(clip_doc(doc, clips, library), title=story.title or "",
-                                     premise=story.premise or "", voices=voices_for(doc, story.cast_json, settings))
+                                     premise=story.premise or "", voices=voices_for(doc, story.cast_json, settings),
+                                     music_prompts=sound_studio.music_prompts(settings))
     return doc, clips, check
 
 
@@ -660,8 +839,12 @@ def require_providers(clips: Iterable[Clip]) -> None:
         if provider == "openrouter" and not model:
             raise ValueError("an OpenRouter voice needs a model")
         provider_gate.require_model("tts", "elevenlabs" if provider == "elevenlabs" else model)
-    if any(c.kind == "sfx" and not c.item.asset_id for c in clips):
+    if any((c.kind == "sfx" and not c.item.asset_id) or (c.kind == "bed" and not c.music) for c in clips):
         provider_gate.require_sound()
+    if any(c.music for c in clips):
+        from .model_registry import require
+
+        require("music")
 
 
 def _rows(db: Session, story_id: int) -> list[models.SoundClip]:
@@ -728,10 +911,12 @@ def is_done(clip: Clip, rows: list[models.SoundClip]) -> bool:
 def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip]] = None,
              keys: Optional[set[str]] = None, regenerate: bool = False) -> dict:
     """What making the clips costs now (the estimate line shape): voices by
-    model and characters, sounds by the second. A clip already made (the
-    same fingerprint), a sound in the shared cache, or a library sound is
-    $0. `keys`: only those clips (a preview, a regenerate); `regenerate`:
-    price them as new takes (nothing is reused)."""
+    model and characters, sounds by the second, ambience beds per 30 s
+    loop, music per part (every part a call). A clip already made (the
+    same fingerprint), a sound, bed or music part in the shared cache, or a
+    library sound is $0. `keys`: only those clips (a preview, a
+    regenerate); `regenerate`: price them as new takes (nothing is
+    reused)."""
     s = get_settings()
     if clips is None:
         clips = plan(story)[1]
@@ -741,6 +926,9 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
     groups: dict[tuple[str, str], dict] = {}
     sfx_secs = 0.0
     sfx_n = 0
+    beds_n = 0
+    music_tracks = 0
+    music_parts_n = 0
     skipped = 0
     stale = 0
     seen: set[str] = set()
@@ -753,7 +941,7 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
             skipped += 1
             continue
         # A regenerated sound has its own key (regen_variation): always paid.
-        if not regenerate and (is_done(c, rows) or (c.kind == "sfx" and c.asset_key in cached)):
+        if not regenerate and (is_done(c, rows) or (c.kind in ("sfx", "bed") and c.asset_key in cached)):
             skipped += 1
             # Free to fix, but the cue still plays another take (a voice
             # switched back, a new cue copying another's audio): Generate
@@ -767,6 +955,26 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
                 skipped += 1
                 continue
             made.add(c.fingerprint)
+        if c.music:
+            # Every part is a call; a part already in the cache is free
+            # (Resume after the budget stopped the music part-way).
+            keys_ = music_part_keys(c)
+            have = {} if regenerate else _cached_assets(db, keys_)
+            missing = sum(1 for k in keys_ if k not in have)
+            if c.fingerprint in made or not missing:
+                skipped += 1
+                continue
+            made.add(c.fingerprint)
+            music_tracks += 1
+            music_parts_n += missing
+            continue
+        if c.kind == "bed":
+            if c.asset_key in seen:
+                skipped += 1
+                continue
+            seen.add(c.asset_key)
+            beds_n += 1
+            continue
         if c.kind == "voice":
             g = groups.setdefault((c.provider, c.model), {"chars": 0, "speakers": [], "clips": 0})
             g["chars"] += c.chars
@@ -790,6 +998,14 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
     if sfx_n:
         lines.append(sound_estimate._line(f"Sound effects ({sfx_n}, {sfx_secs:g} s)", sfx_secs, "sec",
                                           float(s.cost_sound_per_second)))
+    if beds_n:
+        lines.append(sound_estimate._line(f"Ambience beds ({beds_n} \u00d7 {BED_UNIT_SECONDS:g} s loop)", beds_n,
+                                          "sound", float(s.cost_sound_per_generation)))
+    if music_parts_n:
+        lines.append(sound_estimate._line(
+            f"Music ({music_tracks} piece{'s' if music_tracks != 1 else ''}, {music_parts_n} "
+            f"part{'s' if music_parts_n != 1 else ''})", music_parts_n, "part",
+            float(s.cost_music_per_generation)))
     if skipped:
         lines.append(sound_estimate._line(f"Already made ({skipped} clip{'s' if skipped != 1 else ''})",
                                           skipped, "clip", 0.0))
@@ -797,7 +1013,8 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
     return {"currency": "USD", "total": total, "lines": lines, "is_estimate": True, "clips": len(chosen),
             "missing": len(chosen) - skipped, "stale": stale,
             "note": "Clips already made cost nothing again. A clip that fails its check is retried once "
-                    "(paid again). Mixing and export are free."}
+                    "(paid again). Background beds and music are made here too, so mixing and export are "
+                    "free."}
 
 
 # ---------- audio ----------
@@ -1031,8 +1248,6 @@ def generate_sound(db: Session, prompt: str, seconds: float, *, loop: bool = Fal
     but the second finds the first's row (the key is unique), uses it and
     drops its own file instead of failing after paying. `db` is committed
     here: call it with nothing else pending."""
-    from sqlalchemy.exc import IntegrityError
-
     from ..providers.registry import get_sound, unwrap
 
     s = get_settings()
@@ -1054,6 +1269,15 @@ def generate_sound(db: Session, prompt: str, seconds: float, *, loop: bool = Fal
               "seconds": float(seconds), "loop": bool(loop), "provider": str(getattr(inner, "name", "") or ""),
               "model": model, "path": str(path), "source": "generated", "story_id": story_id,
               "cost_usd": round(cost, 6)}
+    return _save_asset(db, key, path, fields)
+
+
+def _save_asset(db: Session, key: str, path: Path, fields: dict) -> tuple[models.SoundAsset, bool]:
+    """A paid sound (its file at `path`) saved in the shared cache under
+    `key` and committed; another run's row for the same key, made
+    meanwhile, wins (this file is dropped). Returns (asset, False)."""
+    from sqlalchemy.exc import IntegrityError
+
     row = db.query(models.SoundAsset).filter(models.SoundAsset.key_hash == key).first()
     old = None
     if row is not None and row.path and Path(row.path).exists():
@@ -1136,8 +1360,9 @@ def rejection(e: BaseException, clip: "Clip") -> Optional[str]:
     if status is None or not 400 <= status < 500 or status in STOPPING_STATUSES:
         return None
     name = str(getattr(e, "provider", "") or "") or PROVIDER_NAMES.get(clip.provider, "") or \
-        ("ElevenLabs" if clip.kind == "sfx" and not get_settings().music_is_mocked() else "The provider")
-    what = "line" if clip.kind == "voice" else "sound"
+        ("ElevenLabs" if clip.kind in ("sfx", "bed") and not clip.music and not get_settings().music_is_mocked()
+         else "The provider")
+    what = "line" if clip.kind == "voice" else ("music" if clip.music else "sound")
     msg = _body_message(body)
     return f"{name} rejected this {what} (HTTP {status})" + (f": {msg}" if msg else ".")
 
@@ -1158,6 +1383,92 @@ def _sound_qa(clip: Clip, asset: models.SoundAsset, out: Path, style: str) -> tu
         log.warning("clip %s: unreadable sound (%s)", clip.key, str(e)[:200])
         return _placeholder(out), UNREADABLE
     return stats, qa(clip, stats, style)
+
+
+def _join_music(files: list[Path], out: Path) -> dict:
+    """The parts of a piece of music crossfaded (equal power) into one
+    48 kHz pcm_f32le stereo WAV; one part is only converted."""
+    from .renderer import AUDIO_XFADE_CURVES, MUSIC_JOIN_CROSSFADE
+
+    if len(files) == 1:
+        return process_sound(files[0], out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    lengths = [_duration(f) for f in files]
+    cf = max(0.05, min(MUSIC_JOIN_CROSSFADE, min(lengths) / 3.0))
+    graph, prev = [], "0:a"
+    for i in range(1, len(files)):
+        graph.append(f"[{prev}][{i}:a]acrossfade=d={cf:.3f}:{AUDIO_XFADE_CURVES}[j{i}]")
+        prev = f"j{i}"
+    args: list[str] = []
+    for f in files:
+        args += ["-i", str(f)]
+    _ffmpeg([*args, "-filter_complex", ";".join(graph), "-map", f"[{prev}]", "-ac", "2", "-ar", str(SAMPLE_RATE),
+             "-c:a", "pcm_f32le", str(out)])
+    stats = measure(out)
+    return {"duration": round(float(stats.get("duration") or 0.0), 3), "lufs": round(float(stats["lufs"]), 2),
+            "silent": _silent(stats), "clipped": _clipped(stats)}
+
+
+def _make_music(db: Session, story: models.SoundStory, clip: Clip, check: str, out: Path, *,
+                budget: Callable[[float], None], fresh: bool = False) -> dict:
+    """The story's music or a music bed: every part (Clip.parts) from the
+    shared cache when it was made before, else through the guarded music
+    provider with the story's check (paid; the budget is asked before each
+    part, and each part is committed at once, so a stop part-way keeps the
+    parts already paid and Resume pays only for the rest), then crossfaded
+    into one 48 kHz stereo WAV. A provider's refusal (a 4xx) flags the clip,
+    as a sound's does. Returns {stats, reason, cost, paid, params}; `cost`
+    is every part this story paid for (a part another story made is free)."""
+    from ..providers.registry import get_music, unwrap
+
+    unit = float(get_settings().cost_music_per_generation)
+    n = len(clip.parts)
+    keys = music_part_keys(clip, regen_variation(story.id) if fresh else 0)
+    params: dict = {"parts": n, "part_seconds": list(clip.parts)}
+    assets: list[models.SoundAsset] = []
+    paid = 0
+    try:
+        for i, (key, secs) in enumerate(zip(keys, clip.parts, strict=True)):
+            hit = _cached_assets(db, [key]).get(key)
+            if hit is None:
+                budget(unit)
+                music = get_music()
+                text = music_part_text(clip.text, i, n)
+                # The guard checks the prompt (without the app's part note)
+                # against the story's pass, with the story's context.
+                audio = music.generate(prompt=text, duration_seconds=float(secs), context=check)
+                ext = str(getattr(music, "output_extension", lambda: "mp3")() or "mp3").lstrip(".")
+                path = assets_dir() / f"{key[:32]}-{uuid.uuid4().hex[:8]}.{ext}"
+                path.write_bytes(audio)
+                inner = unwrap(music)
+                hit, _ = _save_asset(db, key, path, {
+                    "kind": "music", "name": " ".join(text.split())[:200], "prompt": text, "seconds": float(secs),
+                    "loop": False, "provider": str(getattr(inner, "name", "") or type(inner).__name__)[:40],
+                    "model": music_model()[:200], "path": str(path), "source": "generated", "story_id": story.id,
+                    "cost_usd": round(unit, 6)})
+                paid += 1
+            assets.append(hit)
+    except (Stopped, BudgetReached):
+        raise
+    except Exception as e:  # noqa: BLE001
+        refused = rejection(e, clip)
+        if refused is None:
+            raise
+        log.warning("sound story %s: music %s refused by the provider (%s)", story.id, clip.key, refused)
+        cost = sum(float(a.cost_usd or 0.0) for a in assets if a.story_id == story.id)
+        return {"stats": _placeholder(out), "reason": refused, "cost": cost, "paid": paid,
+                "params": {**params, "rejected": True}}
+    cost = sum(float(a.cost_usd or 0.0) for a in assets if a.story_id == story.id)
+    params.update({"asset_ids": [a.id for a in assets], "cached": paid == 0})
+    try:
+        stats = _join_music([Path(a.path) for a in assets], out)
+    except RuntimeError as e:
+        log.warning("sound story %s: music %s unreadable (%s)", story.id, clip.key, str(e)[:200])
+        return {"stats": _placeholder(out), "reason": UNREADABLE, "cost": cost, "paid": paid, "params": params}
+    # Loud masters are fine here (the mix sits the music far below the
+    # voices): only silence is a failure.
+    reason = "The music came back silent." if stats.get("silent") else None
+    return {"stats": stats, "reason": reason, "cost": cost, "paid": paid, "params": params}
 
 
 def make_clip(db: Session, story: models.SoundStory, clip: Clip, check: str, *,
@@ -1273,6 +1584,10 @@ def make_clip(db: Session, story: models.SoundStory, clip: Clip, check: str, *,
             log.info("sound story %s: clip %s failed QA (%s); %s", story.id, clip.key, reason,
                      "retrying with a new seed" if attempt == 1 else "flagged")
             seed = _retry_seed(clip, seed)
+    elif clip.music:
+        made = _make_music(db, story, clip, check, out, budget=budget, fresh=fresh)
+        stats, reason, cost, paid, attempts = made["stats"], made["reason"], made["cost"], made["paid"], 1
+        params.update(made["params"])
     elif clip.item.asset_id:
         attempts = 1
         asset = db.get(models.SoundAsset, int(clip.item.asset_id))
@@ -1281,12 +1596,17 @@ def make_clip(db: Session, story: models.SoundStory, clip: Clip, check: str, *,
         params.update({"asset_id": asset.id, "cached": True})
         stats, reason = _sound_qa(clip, asset, out, style)
     else:
-        secs = float(clip.item.seconds or story_script.DEFAULT_SFX_SECONDS)
+        # A sound effect, or an ambience bed (a seamless loop). Sent with the
+        # story's check, except an exact vetted preset bed: no context (the
+        # guard passes only that exact text without one).
+        bed = clip.kind == "bed"
+        secs = clip.length if bed else float(clip.item.seconds or story_script.DEFAULT_SFX_SECONDS)
+        context = "" if bed and clip.preset else check
         for attempt in (1, 2):
             variation = regen_variation(story.id) if fresh else 0
             try:
-                asset, cached = generate_sound(db, clip.text, secs, loop=False, variation=variation,
-                                               context=check, story_id=story.id, check_budget=budget)
+                asset, cached = generate_sound(db, clip.text, secs, loop=bed, variation=variation,
+                                               context=context, story_id=story.id, check_budget=budget)
             except (Stopped, BudgetReached) as e:
                 if attempt == 1:
                     raise
@@ -1392,7 +1712,12 @@ def reuse(db: Session, story: models.SoundStory, clip: Clip, rows: list[models.S
 
 
 def _sfx_cached(db: Session, story: models.SoundStory, clip: Clip) -> bool:
-    return clip.kind == "sfx" and bool(clip.item.asset_id or _cached_assets(db, [clip.asset_key]))
+    """A sound, bed or music that costs nothing to make (a Library sound,
+    or everything already in the shared cache)."""
+    if clip.music:
+        keys = music_part_keys(clip)
+        return len(_cached_assets(db, keys)) == len(set(keys))
+    return clip.kind in ("sfx", "bed") and bool(clip.item.asset_id or _cached_assets(db, [clip.asset_key]))
 
 
 def run_clips(db: Session, story: models.SoundStory, clips: list[Clip], check: str, *,
@@ -1572,7 +1897,7 @@ class _Lock:
     regenerate or preview): no job, edit or second request meanwhile. The
     task and status it had come back when it is released."""
 
-    def __init__(self, db: Session, story: models.SoundStory, task: str) -> None:
+    def __init__(self, db: Session, story: models.SoundStory, task: str, *, extra: Optional[dict] = None) -> None:
         self.db = db
         self.story = story
         progress = dict(story.progress_json or {})
@@ -1583,9 +1908,12 @@ class _Lock:
         # The task it had is kept with the claim too, for sweep_sound (and
         # Cancel) to put back if this request dies (a resumable clips run
         # stays resumable).
+        # `extra`: more progress written by the claim's own UPDATE (a
+        # regenerate's clean_checked).
         token, self.previous = sound_studio.claim(
             db, story, task, status="generating",
-            progress_extra={sound_studio.HELD_FROM_KEY: {TASK_KEY: self.before[0], "previous": self.before[1],
+            progress_extra={**(extra or {}),
+                            sound_studio.HELD_FROM_KEY: {TASK_KEY: self.before[0], "previous": self.before[1],
                                                          "error": self.error}})
         if not sound_studio.consume_claim(db, story.id, token, status="generating"):
             db.rollback()
@@ -1640,10 +1968,18 @@ def regenerate(db: Session, story: models.SoundStory, key: str, prepared: Option
     """A new take of one clip or cue (a new seed; a sound made anew), made
     in the request under the story's lock, and selected. `prepared`: what
     prepare() returned for this story just now (else it runs here)."""
+    from . import audio_mix, explicit_check
+
     _, clips, check = prepared or prepare(story)
     clip = find(clips, key)
     require_providers([clip])
-    lock = _Lock(db, story, REGEN_KEY)
+    extra: dict = {}
+    if explicit_check.active():
+        # Its checks passed here (prepare): on a clean deployment the take
+        # counts as checked on this server (audio_mix.clean_ok), written by
+        # the lock's own claim UPDATE.
+        extra["clean_checked"] = audio_mix.clean_checked(story, [clip], plan=clips)
+    lock = _Lock(db, story, REGEN_KEY, extra=extra)
     try:
         with _scope(story.id):
             made = make_clip(db, story, clip, check, alive=lock.alive, fresh=True)
@@ -1683,7 +2019,9 @@ def scope_clips(doc: StoryDoc, clips: list[Clip], *, chapter: Optional[int] = No
     """The clips of a preview: one chapter, a range of script lines, or
     the first minutes, each at most PREVIEW_MAX_MINUTES by the estimate (a
     longer chapter or range is previewed from its start: a preview is made
-    in the request, under the story's lock)."""
+    in the request, under the story's lock). Beds and music aren't
+    previewed (they're made by Generate)."""
+    clips = [c for c in clips if c.kind in ("voice", "sfx")]
     if chapter is not None:
         return _capped([c for c in clips if c.chapter == chapter])
     if start_line is not None or end_line is not None:
@@ -1835,7 +2173,7 @@ def mix(doc: StoryDoc, clips: list[Clip], rows: dict[str, models.SoundClip], out
         _ffmpeg(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "1", "-c:a", "libmp3lame", str(out)])
         return 1.0
     with tempfile.TemporaryDirectory() as td:
-        graph = [audio_mix.input_chain(i, e.start, e, soft) for i, e in enumerate(events)]
+        graph = [audio_mix.input_chain(i, e.start, e, soft, style) for i, e in enumerate(events)]
         # apad to the end: a silence at the end of the selection is kept.
         graph.append("".join(f"[a{i}]" for i in range(len(events)))
                      + f"amix=inputs={len(events)}:normalize=0:dropout_transition=0,alimiter=limit=0.95,"

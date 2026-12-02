@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/Toaster";
-import { isBusy, usd } from "@/components/sound/shared";
+import { cueKindLabel, isBusy, usd } from "@/components/sound/shared";
 import {
   api,
   errorText,
@@ -29,6 +29,21 @@ export function ClipPriceNote({ price }: { price: ClipEstimate | null | undefine
         </>
       )}
     </span>
+  );
+}
+
+/** The beds and music lines of a Generate price (made and paid for here, so the render stays free). */
+function BackgroundLines({ price }: { price: ClipEstimate }) {
+  const lines = price.lines.filter((l) => l.item.startsWith("Ambience beds") || l.item.startsWith("Music"));
+  if (!lines.length) return null;
+  return (
+    <ul className="mt-2 text-xs text-ink-300 flex flex-col gap-0.5">
+      {lines.map((l) => (
+        <li key={l.item}>
+          {l.item}: <strong className="text-ink-100">{usd(l.cost)}</strong>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -127,7 +142,7 @@ export function ClipsPanel({
       title: resume ? "Resume the voices?" : "Generate the voices and sound effects?",
       body: resume
         ? "The clips already made are kept; only the missing ones are made."
-        : "Every line is voiced and every sound effect made, clip by clip, in the background. You can cancel at any time and keep the clips already made; lines you haven't changed are never paid for twice.",
+        : "Every line is voiced and every sound effect, background bed and music part made, clip by clip, in the background. You can cancel at any time and keep the clips already made; lines you haven't changed are never paid for twice.",
       price: remaining,
       go: () =>
         run(resume ? "resume" : "generate", () =>
@@ -170,7 +185,14 @@ export function ClipsPanel({
     try {
       const e = await api.storyEstimate({ story_id: story.id, cue_key: b.key });
       setConfirm({
-        title: b.kind === "voice" ? "Make a new take of this line?" : "Make this sound again?",
+        title:
+          b.kind === "voice"
+            ? "Make a new take of this line?"
+            : b.kind === "music"
+              ? "Make the music again?"
+              : b.kind === "bed"
+                ? "Make this background bed again?"
+                : "Make this sound again?",
         body: "A new take is made now and used; the earlier takes stay, so you can go back to one.",
         price: e.regenerate ?? null,
         go: () => run(`regen:${b.key}`, () => api.regenerateClip(story.id, b.key), "New take ready"),
@@ -329,6 +351,7 @@ export function ClipsPanel({
           <p className="text-sm mt-3">
             <ClipPriceNote price={confirm.price} />.
           </p>
+          {confirm.price && <BackgroundLines price={confirm.price} />}
           {confirm.price?.note && <p className="text-xs text-ink-500 mt-1">{confirm.price.note}</p>}
           <div className="mt-4 flex justify-end gap-2">
             <button type="button" className="btn-ghost" onClick={() => setConfirm(null)}>
@@ -382,18 +405,28 @@ function CueBlock({
             {b.kind === "voice" ? (
               <span className="font-semibold text-amber-200">{b.speaker}</span>
             ) : (
-              <span className="font-semibold text-sky-300">Sound effect</span>
+              <span className={clsx("font-semibold", b.kind === "sfx" ? "text-sky-300" : "text-teal-300")}>
+                {cueKindLabel(b.kind)}
+              </span>
             )}
             {b.tags && b.tags.length > 0 && <span className="text-violet-300">{b.tags.map((t) => `[${t}]`).join("")}</span>}
-            <span className="text-ink-500">
-              line{b.lines.length > 1 ? "s" : ""} {b.lines.length > 1 ? `${b.lines[0]}–${b.lines[b.lines.length - 1]}` : b.lines[0]}
-            </span>
+            {b.lines.length > 0 ? (
+              <span className="text-ink-500">
+                line{b.lines.length > 1 ? "s" : ""} {b.lines.length > 1 ? `${b.lines[0]}–${b.lines[b.lines.length - 1]}` : b.lines[0]}
+              </span>
+            ) : (
+              <span className="text-ink-500">{b.preset ? "preset, whole story" : "whole story"}</span>
+            )}
             <span className={clsx("rounded-full border px-1.5 py-px", STATE_TONE[b.state] ?? STATE_TONE.missing)}>
               {STATE_LABEL[b.state] ?? b.state}
             </span>
           </div>
           <p className="mt-1 text-ink-200 break-words line-clamp-3">
-            {b.kind === "voice" ? b.text : `${b.prompt} · ${b.seconds ?? 3} s${b.placement && b.placement !== "after" ? ` · ${b.placement}` : ""}`}
+            {b.kind === "voice"
+              ? b.text
+              : b.kind === "bed" || b.kind === "music"
+                ? `${b.prompt} · ${b.seconds ?? 30} s loop${b.parts && b.parts > 1 ? ` · ${b.parts} parts` : ""}`
+                : `${b.prompt} · ${b.seconds ?? 3} s${b.placement && b.placement !== "after" ? ` · ${b.placement}` : ""}`}
           </p>
           {flagged && sel?.error && <p className="mt-1 text-xs text-amber-200">{sel.error} Listen before you use it, or make a new take.</p>}
         </div>

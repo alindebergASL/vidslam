@@ -304,12 +304,19 @@ def test_placeholders_missing_and_changed_takes_block_and_qa_flags_render(auth_c
     assert len(_spend_rows()) == paid and len(_rows(sid)) == 1
 
 
-def test_the_estimate_warns_that_beds_are_not_mixed_yet(auth_client, calls):  # noqa: F811
+def test_the_estimate_warns_only_when_beds_are_switched_off(auth_client, calls):  # noqa: F811
+    # PR4b: beds are made by Generate and mixed, so the PR4a "not mixed
+    # yet" warning is gone; a story with its beds switched off says so.
     from app.services import audio_mix
 
-    s = _made(auth_client, SMALL.replace("# Chapter 1: The cabin\n", "# Chapter 1: The cabin\n@bed ambience \"rain\"\n"))
+    with_bed = SMALL.replace("# Chapter 1: The cabin\n", "# Chapter 1: The cabin\n@bed ambience \"rain\"\n")
+    s = _made(auth_client, with_bed)
     est = auth_client.get(f"/api/sound/stories/{s['id']}/render/estimate").json()
-    assert est["warnings"] == [audio_mix.BEDS_WARNING] and est["can_render"]
+    assert est["warnings"] == [] and est["can_render"], est
+    off = _new(auth_client, script_text=with_bed, settings={"style": "cozy", "sfx_density": "medium", "beds": False})
+    _generate(auth_client, off["id"])
+    est = auth_client.get(f"/api/sound/stories/{off['id']}/render/estimate").json()
+    assert est["warnings"] == [audio_mix.BEDS_OFF] and est["can_render"], est
     plain = _made(auth_client)
     assert auth_client.get(f"/api/sound/stories/{plain['id']}/render/estimate").json()["warnings"] == []
 

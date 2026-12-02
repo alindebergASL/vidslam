@@ -13,6 +13,7 @@ or model changed, or a sound whose length changed, is paid for again.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import math
@@ -246,21 +247,37 @@ def estimate(story: Union[StoryDoc, object], settings: Optional[dict] = None, *,
         lines.append(_line(f"Sound effects ({sfx_count}, {sfx_secs:g} s)", sfx_secs, "sec",
                            s.cost_sound_per_second))
 
-    # Beds: one 30 s seamless loop per ambience, one track per music bed.
+    # Beds (settings beds): one 30 s seamless loop per ambience, a music
+    # piece per music bed and for the story's music, every part of it a
+    # call (sound_clips.music_parts). Judged as sent (a soft style's
+    # wording), as Generate makes them.
+    from . import sound_clips
+
+    style = str(settings.get("style") or doc.style or "")
     ambience: set[str] = set()
     music: set[str] = set()
+    beds_on = settings.get("beds") is not False
     for it in doc.items:
-        if it.kind == "bed" and it.action == "start" and not is_done(it):
-            (ambience if it.layer == "ambience" else music).add(it.prompt.lower())
-    extra = str(settings.get("music_prompt") or "").strip().lower()
+        if not (beds_on and it.kind == "bed" and it.action == "start" and it.prompt):
+            continue
+        sent = dataclasses.replace(it, prompt=sound_clips.soft_prompt(it.prompt, style))
+        if not is_done(sent):
+            (ambience if it.layer == "ambience" else music).add(sent.prompt.lower())
+    preset = sound_clips.bed_preset(settings, style)
+    if preset and not any(it.kind == "bed" and it.action == "start" for it in doc.items):
+        it = Item(kind="bed", action="start", layer="ambience", prompt=sound_clips.preset_prompt(preset))
+        if not is_done(it):
+            ambience.add(it.prompt.lower())
+    extra = str(settings.get("music_prompt") or "").strip()
     if extra and music_fingerprint(extra) not in done_fps:
-        music.add(extra)
+        music.add(extra.lower())
     if ambience:
         lines.append(_line(f"Ambience beds ({len(ambience)} × 30 s loop)", len(ambience), "sound",
                            s.cost_sound_per_generation))
     if music:
-        lines.append(_line(f"Music ({len(music)} track{'s' if len(music) > 1 else ''})", len(music), "track",
-                           s.cost_music_per_generation))
+        parts = len(music) * len(sound_clips.music_parts(sound_clips.music_seconds()))
+        lines.append(_line(f"Music ({len(music)} piece{'s' if len(music) > 1 else ''}, {parts} part"
+                           f"{'s' if parts > 1 else ''})", parts, "track", s.cost_music_per_generation))
 
     if skipped:
         lines.append(_line(f"Already generated ({skipped} lines)", skipped, "line", 0.0))

@@ -7,6 +7,7 @@ import { AuthGate } from "@/components/AuthGate";
 import { Dialog } from "@/components/Dialog";
 import { useEvents } from "@/components/NotificationsProvider";
 import { useToast } from "@/components/Toaster";
+import { BackgroundPanel } from "@/components/sound/BackgroundPanel";
 import { ClipsPanel } from "@/components/sound/ClipsPanel";
 import { RenderPanel } from "@/components/sound/RenderPanel";
 import { VoicesPanel } from "@/components/sound/VoicesPanel";
@@ -449,6 +450,7 @@ function Inner() {
             </section>
           )}
           <VoicesPanel story={story} config={cfg} disabled={locked} onSaved={setStory} />
+          <BackgroundPanel story={story} disabled={locked} onSaved={setStory} />
           <EnhanceMenu
             disabled={locked || !!busy || !hasLines}
             chapters={parsed.chapters}

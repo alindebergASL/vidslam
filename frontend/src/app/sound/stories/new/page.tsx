@@ -6,8 +6,24 @@ import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
 import { AutoTextarea } from "@/components/AutoTextarea";
 import { useToast } from "@/components/Toaster";
-import { PriceNote, SFX_DENSITIES, STORY_STYLES, ScriptView, fmtMinutes } from "@/components/sound/shared";
-import { api, errorText, type SfxDensity, type SoundConfig, type StoryEstimate, type StoryParse } from "@/lib/api";
+import {
+  BED_PRESET_STYLES,
+  BackgroundFields,
+  PriceNote,
+  SFX_DENSITIES,
+  STORY_STYLES,
+  ScriptView,
+  fmtMinutes,
+} from "@/components/sound/shared";
+import {
+  api,
+  errorText,
+  type BedPreset,
+  type SfxDensity,
+  type SoundConfig,
+  type StoryEstimate,
+  type StoryParse,
+} from "@/lib/api";
 
 export default function NewStoryPage() {
   return (
@@ -28,6 +44,9 @@ function Inner() {
   const [minutes, setMinutes] = useState(20);
   const [style, setStyle] = useState("sleep");
   const [density, setDensity] = useState<SfxDensity>("medium");
+  const [beds, setBeds] = useState(true);
+  const [preset, setPreset] = useState<BedPreset>("");
+  const [music, setMusic] = useState("");
   const [how, setHow] = useState<How>("write");
   const [script, setScript] = useState("");
   const [parsed, setParsed] = useState<StoryParse | null>(null);
@@ -79,7 +98,13 @@ function Inner() {
         kind: style === "asmr" ? "asmr" : "story",
         premise: premise.trim(),
         target_minutes: minutes,
-        settings: { style, sfx_density: density },
+        settings: {
+          style,
+          sfx_density: density,
+          beds,
+          bed_preset: beds && BED_PRESET_STYLES.includes(style) ? preset : "",
+          music_prompt: music.trim(),
+        },
         script_text: how === "paste" ? script : "",
       });
       if (how === "write") {
@@ -174,6 +199,21 @@ function Inner() {
               </button>
             ))}
           </div>
+        </fieldset>
+
+        <fieldset>
+          <legend className="label mb-2">Background</legend>
+          <BackgroundFields
+            style={style}
+            beds={beds}
+            preset={preset}
+            music={music}
+            onChange={(p) => {
+              if (p.beds !== undefined) setBeds(p.beds);
+              if (p.bed_preset !== undefined) setPreset(p.bed_preset);
+              if (p.music_prompt !== undefined) setMusic(p.music_prompt);
+            }}
+          />
         </fieldset>
 
         <fieldset>
