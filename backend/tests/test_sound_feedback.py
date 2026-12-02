@@ -58,8 +58,11 @@ def graphs(monkeypatch):
     real = sound_clips._ffmpeg
 
     def spy(args, timeout=600.0):  # noqa: ANN001
-        if "-filter_complex_script" in args:
-            out["graphs"].append(Path(args[args.index("-filter_complex_script") + 1]).read_text())
+        # The graph file, under whichever option the installed ffmpeg reads
+        # it with (sound_clips._graph_from_file).
+        for opt in ("-filter_complex_script", "-/filter_complex"):
+            if opt in args:
+                out["graphs"].append(Path(args[args.index(opt) + 1]).read_text())
         if "-af" in args:
             out["af"].append(args[args.index("-af") + 1])
         return real(args, timeout=timeout)
