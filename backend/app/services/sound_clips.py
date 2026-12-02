@@ -51,6 +51,7 @@ the provider guards require for every line and sound prompt.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
 import logging
@@ -767,6 +768,27 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
 
 
 # ---------- audio ----------
+
+
+@functools.lru_cache(maxsize=1)
+def _script_option_removed() -> bool:
+    """Whether this ffmpeg dropped -filter_complex_script (removed in
+    ffmpeg 8; "-/filter_complex <file>" reads the graph from a file since
+    7.1). Read once from the help text."""
+    try:
+        out = subprocess.run(["ffmpeg", "-hide_banner", "-h", "long"], capture_output=True, text=True,
+                             errors="replace", timeout=30).stdout
+    except Exception:  # noqa: BLE001 — no ffmpeg to ask: keep the long-standing option
+        return False
+    return "filter_complex_script" not in out
+
+
+def _graph_from_file(path: Path) -> list[str]:
+    """The ffmpeg arguments that read a filter graph from `path`, for
+    whichever ffmpeg is installed."""
+    if _script_option_removed():
+        return ["-/filter_complex", str(path)]
+    return ["-filter_complex_script", str(path)]
 
 
 def _ffmpeg(args: list[str], timeout: float = 600.0) -> str:
@@ -1844,7 +1866,7 @@ def mix(doc: StoryDoc, clips: list[Clip], rows: dict[str, models.SoundClip], out
         args: list[str] = []
         for _, path, _ in placed:
             args += ["-i", path]
-        _ffmpeg([*args, "-filter_complex_script", str(script), "-map", "[out]", "-c:a", "libmp3lame",
+        _ffmpeg([*args, *_graph_from_file(script), "-map", "[out]", "-c:a", "libmp3lame",
                  "-b:a", "160k", str(out)], timeout=1800)
     return _duration(out)
 

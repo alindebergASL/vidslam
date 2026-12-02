@@ -540,3 +540,24 @@ def story_script_seconds(tag: str) -> float:
 
     doc = story_script.parse(f"NARRATOR: {tag}\n", max_minutes=90)
     return float(story_script.silence_seconds(doc.speech()[0]) or 0.0)
+
+
+# ---------- ffmpeg 8 dropped -filter_complex_script ----------
+
+
+@pytest.mark.parametrize("help_text, args", [
+    ("... -filter_complex_script filename  deprecated ...", ["-filter_complex_script", "g.txt"]),
+    ("... -filter_complex graph_description ...", ["-/filter_complex", "g.txt"]),
+])
+def test_the_mix_graph_is_read_from_a_file_with_the_installed_ffmpegs_option(monkeypatch, help_text, args):
+    import subprocess as sp
+    from pathlib import Path as P
+
+    from app.services import sound_clips
+
+    sound_clips._script_option_removed.cache_clear()
+    monkeypatch.setattr(sp, "run", lambda *a, **kw: SimpleNamespace(stdout=help_text, returncode=0))
+    try:
+        assert sound_clips._graph_from_file(P("g.txt")) == args
+    finally:
+        sound_clips._script_option_removed.cache_clear()
