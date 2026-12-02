@@ -678,6 +678,39 @@ def _usable(row: models.SoundClip) -> bool:
     return bool(row.selected and _has_audio(row))
 
 
+# What a render (services/audio_mix.py) says about a clip it can't use.
+MISSING_TAKE = "missing: Generate"
+CHANGED_TAKE = "changed since it was made: Generate"
+NO_AUDIO_TAKE = "no usable audio: Regenerate, pick another take or edit the line"
+
+
+def placeholder(row: models.SoundClip) -> bool:
+    """A take that stands in for audio the provider never gave: a refusal,
+    a misread or unreadable take, or silence (a short silence, flagged)."""
+    params = row.params_json or {}
+    qa_ = params.get("qa") or {}
+    return bool(params.get("rejected") or qa_.get("unreadable") or qa_.get("silent"))
+
+
+def selected_takes(db: Session, story_id: int) -> dict[str, models.SoundClip]:
+    """{cue key: its selected take with audio}."""
+    return {r.cue_key: r for r in _rows(db, story_id) if _usable(r)}
+
+
+def render_blocker(clip: Clip, row: Optional[models.SoundClip]) -> Optional[str]:
+    """Why a render can't use `clip` with `row`, its cue's selected take
+    (None: it can). A placeholder isn't fixed by Generate (reuse keeps
+    returning the selected take), so it says what is. Other flagged takes
+    (outside the duration band, clipped, a kept retry) render as they are."""
+    if row is None or not _usable(row):
+        return MISSING_TAKE
+    if row.fingerprint != clip.fingerprint:
+        return CHANGED_TAKE
+    if placeholder(row):
+        return NO_AUDIO_TAKE
+    return None
+
+
 def _cached_assets(db: Session, keys: Iterable[str]) -> dict[str, models.SoundAsset]:
     keys = [k for k in set(keys) if k]
     if not keys:
@@ -764,7 +797,7 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
     return {"currency": "USD", "total": total, "lines": lines, "is_estimate": True, "clips": len(chosen),
             "missing": len(chosen) - skipped, "stale": stale,
             "note": "Clips already made cost nothing again. A clip that fails its check is retried once "
-                    "(paid again). Beds, music and the mix come with the render."}
+                    "(paid again). Mixing and export are free."}
 
 
 # ---------- audio ----------
@@ -1782,90 +1815,36 @@ def _asmr_gap(doc: StoryDoc, idx: int, clip: Clip, nxt: Optional[Clip]) -> float
 
 def mix(doc: StoryDoc, clips: list[Clip], rows: dict[str, models.SoundClip], out: Path,
         style: Optional[str] = None) -> float:
-    """A quick voice + sound mix of `clips` (ffmpeg adelay + amix; the full
-    mixer is the render's). Returns its length in seconds. A line with
-    nothing to say is its silence; the pieces of a line cut at its pauses
-    have those pauses' exact silences between them. A soft style (`style`,
-    default the doc's): its sound effects sit lower under the voice with a
-    peak limit (SFX_MIX), and an ASMR story has longer gaps (_asmr_gap)."""
+    """A quick voice + sound mix of `clips` (ffmpeg adelay + amix) into an
+    MP3. Returns its length in seconds. Where everything plays is the
+    render's own timeline (audio_mix.timeline, shared so the preview and
+    the render can't drift): a line with nothing to say is its silence; the
+    pieces of a line cut at its pauses have those pauses' exact silences
+    between them; [left] / [right] voices sit where the render puts them; a
+    soft style's (`style`, default the doc's) sound effects sit lower under
+    the voice with a peak limit (SFX_MIX), and an ASMR story has longer gaps
+    (_asmr_gap)."""
+    from . import audio_mix
+
     style = (doc.style if style is None else style or "").lower()
     soft = SFX_MIX.get(style)
-    by_first: dict[str, list[Clip]] = {}
-    for c in clips:
-        by_first.setdefault(c.item_keys[0], []).append(c)
-    keys = {c.key for c in clips}
-    first_idx = next((n for n, it in enumerate(doc.items) if it.key in by_first), 0)
-    last_idx = max((n for n, it in enumerate(doc.items) if it.key in by_first), default=0)
-
-    def silent(n: int) -> bool:
-        # A pause, or a line with nothing to say: its silence belongs to the
-        # mix even at the edge of the selection (build makes no clip for it).
-        it = doc.items[n]
-        return it.kind == "pause" or (it.kind == "speech" and story_script.silence_seconds(it) is not None)
-
-    if by_first:
-        chapter_first, chapter_last = doc.items[first_idx].chapter, doc.items[last_idx].chapter
-        while first_idx > 0 and silent(first_idx - 1) and doc.items[first_idx - 1].chapter == chapter_first:
-            first_idx -= 1
-        while (last_idx + 1 < len(doc.items) and silent(last_idx + 1)
-               and doc.items[last_idx + 1].chapter == chapter_last):
-            last_idx += 1
-    placed: list[tuple[float, str, str]] = []
-    t = 0.0
-    last_start = 0.0
-    for idx in range(first_idx, last_idx + 1):
-        it = doc.items[idx]
-        if it.kind == "pause":
-            t += float(it.seconds or 0.0)
-            continue
-        silence = story_script.silence_seconds(it)
-        if silence is not None:
-            t += silence
-            continue
-        own = [c for c in by_first.get(it.key, []) if c.key in keys and rows.get(c.key) is not None]
-        for n, c in enumerate(own):
-            row = rows[c.key]
-            dur = float(row.duration_seconds or 0.0)
-            if c.kind == "voice":
-                placed.append((t, row.path, "voice"))
-                last_start = t
-                if c.gap is not None:
-                    gap = c.gap
-                elif style == "asmr":
-                    gap = _asmr_gap(doc, idx, c, own[n + 1] if n + 1 < len(own) else None)
-                else:
-                    gap = BREATH
-                t += dur + gap
-            elif it.placement == "under":
-                placed.append((last_start, row.path, "sfx"))
-            elif it.placement == "offset":
-                placed.append((last_start + float(it.offset or 0.0), row.path, "sfx"))
-            else:
-                placed.append((t, row.path, "sfx"))
-                t += dur
+    tl = audio_mix.timeline(doc, clips, rows, style, chapter_gap=0.0)
+    events = tl.events
     out.parent.mkdir(parents=True, exist_ok=True)
-    if not placed:
+    if not events:
         _ffmpeg(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "1", "-c:a", "libmp3lame", str(out)])
         return 1.0
     with tempfile.TemporaryDirectory() as td:
-        graph = []
-        for i, (start, _, kind) in enumerate(placed):
-            ms = max(0, int(round(start * 1000)))
-            # A soft style's sound effect: lower, and limited so no
-            # transient jumps out over the voice.
-            level = (f"volume={soft[0]:g}dB,alimiter=limit={soft[1]:g}:level=0:latency=1,"
-                     if soft and kind == "sfx" else "")
-            graph.append(f"[{i}:a]aresample={SAMPLE_RATE},aformat=channel_layouts=stereo,{level}"
-                         f"adelay={ms}|{ms}[a{i}]")
-        # apad to `t`: a silence at the end of the selection is kept.
-        graph.append("".join(f"[a{i}]" for i in range(len(placed)))
-                     + f"amix=inputs={len(placed)}:normalize=0:dropout_transition=0,alimiter=limit=0.95,"
-                     f"apad=whole_dur={max(t, 0.0):.3f}[out]")
+        graph = [audio_mix.input_chain(i, e.start, e, soft) for i, e in enumerate(events)]
+        # apad to the end: a silence at the end of the selection is kept.
+        graph.append("".join(f"[a{i}]" for i in range(len(events)))
+                     + f"amix=inputs={len(events)}:normalize=0:dropout_transition=0,alimiter=limit=0.95,"
+                     f"apad=whole_dur={max(tl.length, 0.0):.3f}[out]")
         script = Path(td) / "graph.txt"
         script.write_text(";\n".join(graph))
         args: list[str] = []
-        for _, path, _ in placed:
-            args += ["-i", path]
+        for e in events:
+            args += ["-i", e.path]
         _ffmpeg([*args, *_graph_from_file(script), "-map", "[out]", "-c:a", "libmp3lame",
                  "-b:a", "160k", str(out)], timeout=1800)
     return _duration(out)

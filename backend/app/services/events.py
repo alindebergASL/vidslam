@@ -213,8 +213,12 @@ def sound_story_event(db: Session, story: models.SoundStory, status: str, *, det
     if (detail or "").startswith("Voices"):
         # The clips (services/sound_clips.py): voices and sound effects.
         what = "Voices"
+    if (detail or "").startswith("Render"):
+        # The render (services/audio_mix.py): mix, master and export.
+        what = "Render"
     if status == "completed":
-        done_word = {"Enhance": "Enhance ready", "Voices": "Voices ready"}.get(what, "Script ready")
+        done_word = {"Enhance": "Enhance ready", "Voices": "Voices ready",
+                     "Render": "Render ready"}.get(what, "Script ready")
         title = f"{done_word}: {name}"
     elif status == "failed":
         title = f"{what} stopped: {plain_error(error)}"
@@ -222,7 +226,7 @@ def sound_story_event(db: Session, story: models.SoundStory, status: str, *, det
     elif status == "cancelled":
         title = f"Cancelled: {name}"
     elif status == "started":
-        doing = {"Enhance": "Enhancing", "Voices": "Generating voices"}.get(what, "Writing")
+        doing = {"Enhance": "Enhancing", "Voices": "Generating voices", "Render": "Rendering"}.get(what, "Writing")
         title = f"{doing}: {name}"
     else:
         title = f"{name}: {detail}" if detail else name
@@ -369,6 +373,12 @@ def active(db: Session, *, studio_limit: int = 5) -> dict:
             stage = f"Generating voices ({int(c.get('done') or 0)} of {int(c['total'])} clips)"
         elif st.status == "generating" and task in ("regenerate", "preview"):
             stage = "Making a preview" if task == "preview" else "Regenerating a clip"
+        elif st.status == "rendering" and task == "render":
+            r = (st.progress_json or {}).get("render") or {}
+            step = str(r.get("step") or "")
+            stage = (f"Rendering (part {int(r.get('blocks_done') or 0) + 1} of {int(r['blocks_total'])})"
+                     if step == "mixing" and r.get("blocks_total") else
+                     f"Rendering ({step})" if step and step not in ("queued", "planning") else "Rendering")
         elif st.status != "scripting":
             stage = st.status.capitalize()
         elif task == "enhance":

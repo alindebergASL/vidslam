@@ -15,6 +15,15 @@ Cancel stops it before its next paid call and Resume makes only what is
 missing. A clip or cue is regenerated, and a preview made, in the request
 under the same per-story lock. Everything that will be voiced or prompted
 is checked before anything is claimed or paid (sound_clips.prepare).
+
+Render (services/audio_mix.py): free (the clips already made, mixed,
+mastered and exported as M4A and MP3, WAV on request); no budget check, no
+safety check, no provider. Refused (409) while any clip of the current
+script is missing, changed or a placeholder (sound_clips.render_blocker),
+while the story is busy or a cancelled job is still stopping, on a clean
+deployment before a Generate here, or with too little disk; nothing else
+renders or generates while it runs. Its files are streamed (Range) or
+downloaded.
 """
 from __future__ import annotations
 
@@ -37,13 +46,16 @@ from ..schemas.sound import (
     ParseIn,
     PreviewIn,
     RegenerateIn,
+    RenderIn,
     ResumeIn,
     StoryCreate,
     StoryUpdate,
     WriteIn,
 )
 from ..services import (
+    audio_mix,
     content_mode,
+    explicit_check,
     prompting,
     provider_gate,
     sound_clips,
@@ -55,7 +67,7 @@ from ..services import (
 from ..services.ratelimit import rate_limit
 from ..services.safety import UnsafeScriptError
 from ..services.spend import budget_guard
-from ..workers.jobs import story_clips_job, story_enhance_job, story_script_job
+from ..workers.jobs import story_clips_job, story_enhance_job, story_render_job, story_script_job
 from .auth import require_auth
 
 router = APIRouter(dependencies=[Depends(require_auth)])
@@ -271,11 +283,14 @@ def delete_story(story_id: int, db: Session = Depends(get_db)) -> Response:
     story = _get(db, story_id)
     _not_busy(story)
     _not_in_flight(story)
-    # Its clips go with it (SQLite may not cascade); the shared sound cache stays.
+    # Its clips and renders go with it (SQLite may not cascade); the shared
+    # sound cache stays.
     db.query(models.SoundClip).filter(models.SoundClip.story_id == story_id).delete(synchronize_session=False)
+    db.query(models.SoundRender).filter(models.SoundRender.story_id == story_id).delete(synchronize_session=False)
     db.delete(story)
     db.commit()
-    # Its takes and preview (not sound_clips.story_dir, which makes the folder).
+    # Its takes, preview and renders (not sound_clips.story_dir, which makes
+    # the folder).
     shutil.rmtree(get_settings().data_path / "sound" / "stories" / str(int(story_id)), ignore_errors=True)
     return Response(status_code=204)
 
@@ -502,7 +517,7 @@ def _not_in_flight(story: models.SoundStory) -> None:
     being made (sound_clips.in_flight; its call in flight is kept): a new
     run, take or preview now would make that clip a second time."""
     if sound_clips.in_flight(story):
-        raise HTTPException(409, "The last clip of the cancelled run is still being made; try again in a moment.")
+        raise HTTPException(409, audio_mix.in_flight_message(story))
 
 
 # What a regenerate or preview made in the request can fail with besides a
@@ -526,12 +541,16 @@ def _queue_clips(db: Session, story: models.SoundStory) -> dict:
     # clips' progress written by the claim's own conditional UPDATE (never
     # over a Write or a preview that claimed the story meanwhile).
     db.refresh(story)
+    extra: dict = {sound_studio.CLIPS_KEY: {"total": len(clips), "done": 0, "finished": False, "error": ""}}
+    if explicit_check.active():
+        # On a clean deployment a render needs every clip it uses checked
+        # here (audio_mix.clean_ok): these fingerprints join the ones
+        # checked before, written by the claim's own UPDATE.
+        extra["clean_checked"] = audio_mix.clean_checked(story, clips)
     try:
         job_id = sound_studio.enqueue_claimed(
             db, story, story_clips_job, task=sound_studio.CLIPS_KEY, status="generating",
-            progress_extra={sound_studio.CLIPS_KEY: {"total": len(clips), "done": 0, "finished": False,
-                                                     "error": ""}},
-            fields={"estimated_cost": price["total"]})
+            progress_extra=extra, fields={"estimated_cost": price["total"]})
     except LookupError as e:
         raise HTTPException(409, str(e)) from None
     return {"story_id": story.id, "job_id": job_id, "status": "enqueued", "price": price}
@@ -661,6 +680,99 @@ def preview_audio(story_id: int, db: Session = Depends(get_db)) -> FileResponse:
     if path is None:
         raise HTTPException(404, "no preview yet")
     return FileResponse(str(path), media_type="audio/mpeg")
+
+
+# ---------- render: mix, master, export (free) ----------
+
+
+RENDER_DEPS = [Depends(rate_limit("generation"))]
+# The estimate is read again as the story changes (each clip made): its own,
+# larger bucket, so it never uses up the one Generate and Render share.
+ESTIMATE_DEPS = [Depends(rate_limit("render_estimate", scale=6.0))]
+
+
+@router.get("/stories/{story_id}/render/estimate", dependencies=ESTIMATE_DEPS)
+def render_estimate(story_id: int, wav: bool = False, per_chapter: bool = False,
+                    db: Session = Depends(get_db)) -> dict:
+    """What a render costs ($0) and what would block it now."""
+    return audio_mix.estimate(db, _get(db, story_id), wav=wav, per_chapter=per_chapter)
+
+
+@router.post("/stories/{story_id}/render", status_code=202, dependencies=RENDER_DEPS)
+def render(story_id: int, body: Optional[RenderIn] = None, db: Session = Depends(get_db)) -> dict:
+    """Mix, master and export the whole story as M4A and MP3 (WAV and a file
+    per chapter on request): a job that makes no paid call and runs no
+    check, so it works over the monthly cap. A clip that isn't ready, a busy
+    story, a job still stopping or too little disk is a 409; nothing is
+    claimed then."""
+    body = body or RenderIn()
+    story = _get(db, story_id)
+    _not_busy(story)
+    _not_in_flight(story)
+    doc, clips, rows, bad = audio_mix.plan_render(db, story)
+    if not clips:
+        raise HTTPException(409, "There is nothing to render: the script has no lines or sound effects.")
+    if bad:
+        raise HTTPException(409, audio_mix.blocked_message(bad))
+    if not audio_mix.clean_ok(story, clips):
+        raise HTTPException(409, audio_mix.CLEAN_FIRST)
+    tl = audio_mix.render_timeline(doc, clips, rows, sound_studio.style_of(story))
+    need = audio_mix.disk_need(tl.length, wav=body.wav, per_chapter=body.per_chapter)
+    free = audio_mix.disk_free(story.id)
+    if free < need:
+        raise HTTPException(409, audio_mix.disk_message(need, free))
+    try:
+        job_id = sound_studio.enqueue_claimed(
+            db, story, story_render_job, bool(body.wav), bool(body.per_chapter), task=sound_studio.RENDER_KEY,
+            status="rendering", progress_extra={sound_studio.RENDER_KEY: {
+                "render_id": None, "step": "queued", "blocks_done": 0, "blocks_total": 0, "chapter": 0,
+                "outcome": "", "error": ""}})
+    except LookupError as e:
+        raise HTTPException(409, str(e)) from None
+    return {"story_id": story.id, "job_id": job_id, "status": "enqueued", "price": {"currency": "USD", "total": 0.0}}
+
+
+@router.get("/stories/{story_id}/renders")
+def list_renders(story_id: int, db: Session = Depends(get_db)) -> dict:
+    """The newest finished render (with `outdated`), the newest render of any
+    outcome, and the progress of one running."""
+    return audio_mix.renders_out(db, _get(db, story_id))
+
+
+def _finished(db: Session, story_id: int, render_id: int) -> models.SoundRender:
+    r = db.get(models.SoundRender, render_id)
+    if r is None or r.story_id != story_id or r.status != "completed":
+        raise HTTPException(404, "render not found")
+    return r
+
+
+@router.get("/stories/{story_id}/renders/{render_id}/file")
+def render_file(story_id: int, render_id: int, format: str = "m4a", chapter: Optional[int] = None,  # noqa: A002
+                download: bool = False, db: Session = Depends(get_db)) -> FileResponse:
+    """A file of a finished render (the whole story, or one chapter with
+    per-chapter files): streamed with Range support, or with ?download=1 as
+    an attachment. The path comes only from the render's own record."""
+    r = _finished(db, story_id, render_id)
+    found = audio_mix.file_for(story_id, r, format, chapter)
+    if found is None:
+        raise HTTPException(404, "file not found")
+    path, media_type = found
+    story = db.get(models.SoundStory, story_id)
+    name = audio_mix.ascii_slug(story.title if story else "") + \
+        (f"-chapter-{chapter:02d}" if chapter is not None else "") + f".{format}"
+    return FileResponse(str(path), media_type=media_type, filename=name,
+                        content_disposition_type="attachment" if download else "inline")
+
+
+@router.get("/stories/{story_id}/renders/{render_id}/chapters.txt")
+def render_chapters(story_id: int, render_id: int, db: Session = Depends(get_db)) -> FileResponse:
+    r = _finished(db, story_id, render_id)
+    path = audio_mix.chapters_file(story_id, r)
+    if path is None:
+        raise HTTPException(404, "file not found")
+    story = db.get(models.SoundStory, story_id)
+    return FileResponse(str(path), media_type="text/plain; charset=utf-8",
+                        filename=audio_mix.ascii_slug(story.title if story else "") + "-chapters.txt")
 
 
 # ---------- the sound effects tool and the library ----------

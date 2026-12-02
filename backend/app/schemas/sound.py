@@ -131,6 +131,15 @@ class ResumeIn(BaseModel):
     task: Optional[Literal["writer", "clips"]] = None
 
 
+class RenderIn(BaseModel):
+    """A render of the whole story (free: the clips already made, mixed).
+    M4A and MP3 are always made."""
+
+    wav: bool = False
+    # One file per chapter too (M4A and MP3).
+    per_chapter: bool = False
+
+
 class EnhanceIn(BaseModel):
     action: Literal["tighten", "lengthen", "asmr", "sfx", "sleep", "reduce_sfx", "slower"]
     scope: Literal["selection", "chapter", "story"] = "selection"

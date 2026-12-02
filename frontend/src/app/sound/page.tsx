@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AuthGate } from "@/components/AuthGate";
 import { useEvents } from "@/components/NotificationsProvider";
 import { useToast } from "@/components/Toaster";
-import { StoryStatus } from "@/components/sound/shared";
+import { isBusy, StoryStatus } from "@/components/sound/shared";
 import { usePoll } from "@/lib/usePoll";
 import { api, errorText, type SoundStorySummary } from "@/lib/api";
 
@@ -51,7 +51,7 @@ function Inner() {
   useEffect(() => {
     reload();
   }, [reload]);
-  const busy = stories.some((s) => s.status === "scripting" || s.status === "generating");
+  const busy = stories.some((s) => isBusy(s.status));
   const poke = usePoll(reload, { enabled: busy, interval: 3000 });
   useEvents({ kind: "sound_story" }, () => poke());
 
@@ -121,7 +121,7 @@ function Inner() {
                   <button
                     type="button"
                     className="text-ink-400 hover:text-red-300 disabled:opacity-40"
-                    disabled={s.status === "scripting" || s.status === "generating"}
+                    disabled={isBusy(s.status)}
                     onClick={() => remove(s)}
                   >
                     Delete

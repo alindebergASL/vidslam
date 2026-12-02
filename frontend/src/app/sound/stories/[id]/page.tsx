@@ -8,6 +8,7 @@ import { Dialog } from "@/components/Dialog";
 import { useEvents } from "@/components/NotificationsProvider";
 import { useToast } from "@/components/Toaster";
 import { ClipsPanel } from "@/components/sound/ClipsPanel";
+import { RenderPanel } from "@/components/sound/RenderPanel";
 import { VoicesPanel } from "@/components/sound/VoicesPanel";
 import {
   DiffView,
@@ -16,6 +17,7 @@ import {
   ScriptView,
   StoryStatus,
   fmtMinutes,
+  isBusy,
   usd,
 } from "@/components/sound/shared";
 import { spliceCodePoints, toCodePoints } from "@/lib/textOffsets";
@@ -101,8 +103,8 @@ function Inner() {
   }, [id, reload]);
 
   const scripting = story?.status === "scripting";
-  const generating = story?.status === "generating";
-  const poke = usePoll(reload, { enabled: scripting || generating, interval: 2500 });
+  const locked = isBusy(story?.status);
+  const poke = usePoll(reload, { enabled: locked, interval: 2500 });
   useEvents({ kind: "sound_story", entity_id: id }, () => poke());
 
   // The price bar: what writing (or resuming) and generating would cost.
@@ -326,7 +328,7 @@ function Inner() {
       </nav>
       <header className="flex flex-wrap items-start justify-between gap-3 mb-4">
         <div className="min-w-0">
-          <TitleEdit story={story} onSaved={setStory} busy={scripting || generating} />
+          <TitleEdit story={story} onSaved={setStory} busy={locked} />
           <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ink-400">
             <StoryStatus status={story.status} task={story.task} />
             <span>
@@ -342,12 +344,12 @@ function Inner() {
             </button>
           )}
           {!scripting && story.can_resume && (
-            <button type="button" className="btn-primary" disabled={!!busy || generating} onClick={askResume}>
+            <button type="button" className="btn-primary" disabled={!!busy || locked} onClick={askResume}>
               Resume writing
             </button>
           )}
           {!scripting && !story.can_resume && story.premise.trim() && (
-            <button type="button" className={hasLines ? "btn-ghost" : "btn-primary"} disabled={!!busy || generating} onClick={askWrite}>
+            <button type="button" className={hasLines ? "btn-ghost" : "btn-primary"} disabled={!!busy || locked} onClick={askWrite}>
               {hasLines ? "Write again" : "Write it for me"}
               {est ? ` (${usd(est.write.cost)})` : ""}
             </button>
@@ -392,6 +394,8 @@ function Inner() {
       <CostBar est={est} story={story} />
 
       <ClipsPanel story={story} dirty={dirty} onChanged={reload} />
+
+      <RenderPanel story={story} dirty={dirty} onChanged={reload} />
 
       <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
         <aside className="flex flex-col gap-4">
@@ -444,9 +448,9 @@ function Inner() {
               </ul>
             </section>
           )}
-          <VoicesPanel story={story} config={cfg} disabled={scripting || generating} onSaved={setStory} />
+          <VoicesPanel story={story} config={cfg} disabled={locked} onSaved={setStory} />
           <EnhanceMenu
-            disabled={scripting || generating || !!busy || !hasLines}
+            disabled={locked || !!busy || !hasLines}
             chapters={parsed.chapters}
             storySeconds={parsed.est_seconds}
             maxMinutes={cfg?.max_minutes ?? 90}
@@ -493,7 +497,7 @@ function Inner() {
                 type="button"
                 aria-selected={editing}
                 className={clsx("chip", editing && "chip-active")}
-                disabled={scripting || generating}
+                disabled={locked}
                 onClick={() => setEditing(true)}
               >
                 Edit
@@ -514,7 +518,7 @@ function Inner() {
               </div>
             )}
           </div>
-          {editing && !scripting && !generating ? (
+          {editing && !locked ? (
             <textarea
               ref={area}
               className="input w-full font-mono text-[13px] leading-6 min-h-[60vh]"
