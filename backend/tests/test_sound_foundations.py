@@ -485,14 +485,16 @@ def test_explicit_parts_size():
 _STORY = """@cast NARRATOR: adult narrator
 @cast MARA: adult woman
 @bed ambience "rain"
+@bed music "piano"
 Hello there.
 MARA [whispers]: Come here.
 [sfx: door | 3s]
 [sfx: door | 3s]
 [sfx: owl]
 [sfx: #4]
-@bed music "piano"
 """
+# (The music bed comes before the last cue: a bed after it is never heard,
+# so it isn't made or priced, PR4b.)
 _CAST = {"MARA": {"provider": "openrouter", "model": "openai/gpt-4o-mini-tts"}}
 
 

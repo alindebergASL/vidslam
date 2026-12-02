@@ -344,6 +344,135 @@ def test_a_bed_prompt_unsafe_only_because_of_a_minor_in_the_cast_is_refused(auth
         assert [c["prompt"] for c in calls["sfx"] if c["loop"]] == ["soft sensual moaning from the next room"]
 
 
+def test_the_clip_pass_refuses_a_bed_prompt_as_sent_with_a_minor_in_the_cast(auth_client, calls, monkeypatch):  # noqa: F811
+    # The save-time checks refuse this story first; stubbed here (in this
+    # test only), the clip pass of prepare() must refuse it on its own,
+    # judging the bed prompt exactly as it would be sent.
+    from app import models
+    from app.services import sound_clips, sound_studio, story_script
+    from app.services.safety import UnsafeScriptError
+
+    prompt = "soft sensual moaning from the next room"
+    db = _db()
+    try:
+        story = models.SoundStory(
+            title="T", script_text=f"@cast LILY: a 12-year-old girl\nLILY: Hello there.\n@bed ambience \"{prompt}\"\n"
+                                   "The night went on.\n",
+            script_version=1, status="ready", settings_json={"style": "asmr"})
+        db.add(story)
+        db.commit()
+        monkeypatch.setattr(sound_studio, "check_script_text",
+                            lambda text, style="", **kw: story_script.parse(text, style=style))
+        judged: list[list[str]] = []
+        real_check = story_script.check_story
+
+        def spy(doc, **kw):  # noqa: ANN001, ANN003
+            judged.append([i.prompt for i in doc.items if i.kind == "bed"])
+            return real_check(doc, **kw)
+
+        monkeypatch.setattr(story_script, "check_story", spy)
+        with pytest.raises(UnsafeScriptError, match="minor"):
+            sound_clips.prepare(story)
+        sent = sound_clips.soft_prompt(prompt, "asmr")
+        assert sent != prompt and judged == [[sent]]
+        # Without the beds in the clip pass, nothing here would refuse it.
+        real_doc = sound_clips.clip_doc
+        monkeypatch.setattr(sound_clips, "clip_doc", lambda doc, clips, library=None: real_doc(
+            doc, [c for c in clips if c.kind in ("voice", "sfx")], library))
+        sound_clips.prepare(story)
+        monkeypatch.setattr(sound_clips, "clip_doc", real_doc)
+        sid = story.id
+    finally:
+        db.close()
+    r = _generate(auth_client, sid, ok=False)
+    assert r.status_code == 422 and "minor" in r.json()["detail"], r.text
+    assert calls["tts"] == [] and calls["sfx"] == [] and _spend_rows() == []
+
+
+def test_the_clip_pass_judges_every_cue_where_it_comes_in_the_story():
+    from app.services import sound_clips, story_script
+
+    doc = story_script.parse(BEDS, style="asmr", max_minutes=90)
+    judged = sound_clips.clip_doc(doc, sound_clips.build(doc, {}, {"style": "asmr"}))
+    lines = [i.line for i in judged.items]
+    assert lines == sorted(lines), lines
+    beds = [(i.line, i.prompt) for i in judged.items if i.kind == "bed"]
+    # The rain again in chapter 2 is judged there, after chapter 2's first line.
+    assert [ln for ln, _ in beds] == [5, 12, 14] and all("soft and muffled" in p for _, p in beds)
+    first_of_ch2 = next(i.line for i in judged.items if i.kind == "speech" and i.text.startswith("Morning"))
+    assert beds[2][0] > first_of_ch2
+
+
+def test_a_bed_after_the_last_line_is_not_made_or_paid(auth_client, calls):  # noqa: F811
+    from app.services import sound_clips, story_script
+
+    text = QUIET + "@bed ambience \"late rain\"\n(pause 2)\n"
+    doc = story_script.parse(text, style="cozy", max_minutes=90)
+    assert not [c for c in sound_clips.build(doc, {}, {"style": "cozy"}) if c.kind == "bed"]
+    s = _new(auth_client, script_text=text, settings={"style": "cozy"})
+    est = auth_client.post("/api/sound/estimate", json={"story_id": s["id"]}).json()
+    assert not any("Ambience" in line["item"] for line in est["generate"]["lines"] + est["full"]["lines"])
+    _generate(auth_client, s["id"])
+    assert _story(auth_client, s["id"])["status"] == "ready" and not [c for c in calls["sfx"] if c["loop"]]
+    _render(auth_client, s["id"])
+    assert _renders(auth_client, s["id"])["render"]["status"] == "completed"
+
+
+def test_a_music_part_is_counted_once_in_the_actual_cost(auth_client, calls, music):  # noqa: F811
+    # A music bed and the story's music with the same prompt use the same
+    # parts: paid once, and counted on one take only.
+    text = QUIET.replace("# One\n", f"# One\n@bed music \"{MUSIC}\"\n")
+    s = _made(auth_client, text, music_prompt=MUSIC)
+    rows = [r for r in _clip_rows(s["id"]) if r.kind in ("bed", "music")]
+    assert len(rows) == 2 and len(music["calls"]) == 1
+    spent = sum(r.cost_usd for r in _spend("music"))
+    assert sum(r.cost_usd for r in rows) == pytest.approx(spent)
+    assert sorted(r.cost_usd for r in rows) == pytest.approx([0.0, 0.05])
+
+
+def test_a_crossfade_into_a_short_bed_is_equal_power(tmp_path):
+    text = ("@cast NARRATOR [center]: calm adult narrator\n# One\n@bed ambience \"rain\"\nThe first line.\n"
+            "@bed ambience \"wind\"\n(pause 2)\n@bed ambience \"fire\"\nThe second line.\n")
+    _, _, _, tl = _fixture(tmp_path, text, "cozy", voice_secs=6.0)
+    spans = sorted(tl.bus.spans, key=lambda sp: sp.start)
+    assert len(spans) == 3
+    short = spans[1]
+    # Each change: the outgoing fade and the incoming one the same length,
+    # over the same seconds.
+    for out, inc in zip(spans, spans[1:], strict=False):
+        assert out.fade_out == pytest.approx(inc.fade_in) and out.fade_out > 0
+        assert out.end - out.fade_out == pytest.approx(inc.start)
+    # The 2 s bed: both crossfades at most half of it (1 s), not BED_XFADE.
+    assert spans[2].start - short.start == pytest.approx(2.0)
+    assert short.fade_in == pytest.approx(1.0) and short.fade_out == pytest.approx(1.0)
+
+
+def test_many_bed_changes_mix_in_time_linear_in_the_story(tmp_path, runs):  # noqa: F811
+    import time
+
+    from app.services import audio_mix
+
+    units = [_noise(tmp_path / f"u{k}.wav", 28.0, 0.2) for k in range(2)]
+    count, step = 300, 10.0
+    length = count * step + 5
+    spans = [audio_mix.Span(cue_key=f"b{m % 2}", kind="bed", layer="ambience", path=units[m % 2], start=m * step,
+                            end=min(length, m * step + 13.0), fade_in=3.0 if m else 0.0, fade_out=3.0)
+             for m in range(count)]
+    bus = audio_mix.Bus(spans=spans, voiced=[(m * step + 1, m * step + 5) for m in range(count)], lead_in=1.0,
+                        fade_from=length - 4, fade_out=3.0)
+    n = audio_mix.samples(length)
+    got = audio_mix.prepare_bus(bus, tmp_path / "bus", n, base=0)
+    assert len(audio_mix.lanes(spans)) == 2
+    started = time.monotonic()
+    audio_mix.plain_run([*audio_mix.FF, "-loglevel", "error", *got.args,
+                         *audio_mix._graph(got.lines + ["[bus]anull[out]"], tmp_path / "g.txt"), "-map", "[out]",
+                         "-f", "null", "-"], seconds=length, step="mixing the beds")
+    took = time.monotonic() - started
+    print(f"bus of {count} spans over {length:.0f} s: {took:.1f} s")
+    assert took < 300.0, took
+    assert max(cmd.count("-i") for cmd in runs["cmds"]) <= audio_mix.MAX_INPUTS
+
+
 def test_an_edited_music_prompt_without_a_fresh_check_is_refused(auth_client, music):
     from app.services import sound_clips, story_pass
     from app.services.safety import UnsafeScriptError

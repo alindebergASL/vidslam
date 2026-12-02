@@ -318,6 +318,14 @@ def bed_key(layer: str, sent_prompt: str) -> str:
     return "b" + hashlib.sha1(f"{layer}\0{_norm_prompt(sent_prompt)}".encode("utf-8")).hexdigest()[:23]
 
 
+def last_heard(doc: StoryDoc) -> int:
+    """The index of the story's last item that is heard (a line with words
+    or a sound cue), -1 for none: a bed cue after it is never mixed."""
+    return max((n for n, it in enumerate(doc.items)
+                if it.kind == "sfx" or (it.kind == "speech" and story_script.silence_seconds(it) is None)),
+               default=-1)
+
+
 def preset_prompt(name: str) -> str:
     """The exact text of an ambient sound preset as the app sends it (vetted:
     services/vetted_audio.py), "" for an unknown one."""
@@ -485,9 +493,12 @@ def build(doc: StoryDoc, cast: Optional[dict] = None, settings: Optional[dict] =
     wpm = _wpm(doc.style or str(settings.get("style") or ""))
     clips: list[Clip] = []
     run: list[tuple[int, Item]] = []
-    # Script beds (settings beds): one clip per layer and prompt as sent.
+    # Script beds (settings beds): one clip per layer and prompt as sent,
+    # for the cues that start before the last line or sound (a bed after
+    # it would never be heard: it isn't made or paid for).
     beds_on = settings.get("beds") is not False
     beds: dict[str, Clip] = {}
+    heard = last_heard(doc)
 
     def make(item: Item, raw: str, keys: list[str], lines: list[int], seq: int, part: int) -> Clip:
         item.key = "c" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:23]
@@ -586,7 +597,7 @@ def build(doc: StoryDoc, cast: Optional[dict] = None, settings: Optional[dict] =
                                                       secs, False, "" if it.asset_id else model)
             clip.cost = 0.0 if it.asset_id else secs * float(get_settings().cost_sound_per_second)
             clips.append(clip)
-        elif it.kind == "bed" and it.action == "start" and it.prompt and beds_on:
+        elif it.kind == "bed" and it.action == "start" and it.prompt and beds_on and n < heard:
             sent = soft_prompt(it.prompt, style)
             key = bed_key(it.layer, sent)
             if key in beds:
@@ -658,7 +669,16 @@ def clip_doc(doc: StoryDoc, clips: list[Clip], library: Optional[dict[int, str]]
     added). The story's music is judged from its music_prompts (prepare);
     a preset bed is an exact vetted text, sent with no context."""
     library = library or {}
-    items = []
+    # In story order: each line, sound and bed cue is judged in its own
+    # window, where it comes (a bed cue repeated later with it).
+    at = {}
+    for n, it in enumerate(doc.items):
+        at.setdefault(it.key, n)
+    placed: list[tuple[int, int, Item]] = []
+
+    def put(key: str, item: Item) -> None:
+        placed.append((at.get(key, len(doc.items)), len(placed), item))
+
     whole: set[str] = set()
     for c in clips:
         if c.kind == "voice" and c.whole is not None:
@@ -666,16 +686,18 @@ def clip_doc(doc: StoryDoc, clips: list[Clip], library: Optional[dict[int, str]]
             # covers each piece: story_script.check_story).
             if c.whole.key not in whole:
                 whole.add(c.whole.key)
-                items.append(c.whole)
+                put(c.whole.key, c.whole)
         elif c.kind == "voice":
-            items.append(c.item)
+            put(c.item_keys[0] if c.item_keys else c.item.key, c.item)
         elif c.kind == "sfx" and c.item.prompt:
             # Judged as it is sent (with a soft style's wording).
-            items.append(dataclasses.replace(c.item, prompt=c.sent_prompt or c.item.prompt))
+            put(c.item.key, dataclasses.replace(c.item, prompt=c.sent_prompt or c.item.prompt))
         elif c.kind == "sfx" and c.item.asset_id and library.get(int(c.item.asset_id)):
-            items.append(dataclasses.replace(c.item, prompt=library[int(c.item.asset_id)], asset_id=None))
+            put(c.item.key, dataclasses.replace(c.item, prompt=library[int(c.item.asset_id)], asset_id=None))
         elif c.kind == "bed" and not c.preset:
-            items += [dataclasses.replace(it, prompt=c.sent_prompt) for it in c.occurrences]
+            for it in c.occurrences:
+                put(it.key, dataclasses.replace(it, prompt=c.sent_prompt))
+    items = [it for _, _, it in sorted(placed, key=lambda x: (x[0], x[1]))]
     return StoryDoc(chapters=[], cast=doc.cast, beds=[], items=items, warnings=[], est_seconds=doc.est_seconds,
                     style=doc.style)
 
@@ -1455,11 +1477,18 @@ def _make_music(db: Session, story: models.SoundStory, clip: Clip, check: str, o
         if refused is None:
             raise
         log.warning("sound story %s: music %s refused by the provider (%s)", story.id, clip.key, refused)
-        cost = sum(float(a.cost_usd or 0.0) for a in assets if a.story_id == story.id)
-        return {"stats": _placeholder(out), "reason": refused, "cost": cost, "paid": paid,
-                "params": {**params, "rejected": True}}
-    cost = sum(float(a.cost_usd or 0.0) for a in assets if a.story_id == story.id)
-    params.update({"asset_ids": [a.id for a in assets], "cached": paid == 0})
+        claimed = {int(x) for r in _rows(db, story.id) for x in ((r.params_json or {}).get("paid_asset_ids") or [])}
+        mine = [a for a in assets if a.story_id == story.id and a.id not in claimed]
+        return {"stats": _placeholder(out), "reason": refused, "cost": sum(float(a.cost_usd or 0.0) for a in mine),
+                "paid": paid, "params": {**params, "rejected": True, "paid_asset_ids": [a.id for a in mine]}}
+    # The parts this story paid for (now, or before a stop part-way) count
+    # on exactly one of its takes: not on another that uses them too (a
+    # music bed and the story's music with the same prompt).
+    claimed = {int(x) for r in _rows(db, story.id) for x in ((r.params_json or {}).get("paid_asset_ids") or [])}
+    mine = [a for a in assets if a.story_id == story.id and a.id not in claimed]
+    cost = sum(float(a.cost_usd or 0.0) for a in mine)
+    params.update({"asset_ids": [a.id for a in assets], "paid_asset_ids": [a.id for a in mine],
+                   "cached": paid == 0})
     try:
         stats = _join_music([Path(a.path) for a in assets], out)
     except RuntimeError as e:
@@ -1701,7 +1730,7 @@ def reuse(db: Session, story: models.SoundStory, clip: Clip, rows: list[models.S
         story_id=story.id, cue_key=clip.key, chapter=clip.chapter, seq=clip.seq, kind=clip.kind, take_no=take,
         selected=False, fingerprint=clip.fingerprint, text_or_prompt=clip.text,
         params_json={**(other.params_json or {}), "items": clip.item_keys, "lines": clip.lines,
-                     "reused_from": other.id},
+                     "reused_from": other.id, "paid_asset_ids": []},
         path=other.path, duration_seconds=other.duration_seconds, provider=other.provider, model=other.model,
         cost_usd=0.0, attempts=0, status=other.status, error=other.error or "")
     db.add(row)

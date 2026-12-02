@@ -37,10 +37,11 @@ and music clips, sound_clips.build); the render only mixes their selected
 takes, still at $0. They form one bus at story level (plan_bus), built
 after the block mix and before the master, read by both master passes from
 the same graph (no extra full-length file): each take becomes a seamless
-unit (renderer._make_seamless_audio_unit) looped (-stream_loop -1) and cut
-to its span ([start cue, stop cue / the next bed of its layer / the story
-end)), placed at its start (adelay), with equal-power fades and a
-crossfade where a bed replaces another. The bus sits a fixed distance
+unit (renderer._make_seamless_audio_unit), looped and cut to its span
+([start cue, stop cue / the next bed of its layer / the story end)), with
+equal-power fades and a crossfade where a bed replaces another; the spans
+are laid end to end with their silences in a few lanes (bus_inputs), so
+the work grows with the story's length, not with how often beds change. The bus sits a fixed distance
 below the voices (config sound_bed_levels), is ducked 8 dB around every
 line (a fixed envelope from the timeline, written by Python as a 1 kHz
 control track and applied with amultiply: no sidechain pumping on
@@ -718,22 +719,27 @@ def plan_bus(doc: StoryDoc, clips: list, rows: dict, style: str, tl: Timeline, *
     if not raw:
         return None
     # Fades: none at the story's edges (the bus fades there), BED_FADE where
-    # a bed starts or stops in the story, a crossfade where one replaces
-    # another of its layer.
+    # a bed starts or stops in the story (at most half of it), and where
+    # one replaces another of its layer an equal-power crossfade: both
+    # fades the same length d (at most BED_XFADE and half of each bed),
+    # the outgoing bed running on d past the change.
     for layer in {sp.layer for sp in raw}:
         mine = sorted((sp for sp in raw if sp.layer == layer), key=lambda sp: sp.start)
+        base = [sp.end - sp.start for sp in mine]
+        incoming: set[int] = set()
         for n, sp in enumerate(mine):
+            half = base[n] / 2.0
+            if n not in incoming:
+                sp.fade_in = min(BED_FADE, half) if sp.start > 1e-6 else 0.0
             nxt = mine[n + 1] if n + 1 < len(mine) else None
-            sp.fade_in = sp.fade_in or (BED_FADE if sp.start > 1e-6 else 0.0)
             if nxt is not None and abs(nxt.start - sp.end) < 1e-6:
-                sp.end = min(end, sp.end + BED_XFADE)
+                d = min(BED_XFADE, half, base[n + 1] / 2.0)
+                sp.end = min(end, sp.end + d)
                 sp.fade_out = sp.end - nxt.start
                 nxt.fade_in = sp.fade_out
+                incoming.add(n + 1)
             else:
-                sp.fade_out = BED_FADE if sp.end < end - 1e-6 else 0.0
-    for sp in raw:
-        half = (sp.end - sp.start) / 2.0
-        sp.fade_in, sp.fade_out = min(sp.fade_in, half), min(sp.fade_out, half)
+                sp.fade_out = min(BED_FADE, half) if sp.end < end - 1e-6 else 0.0
     raw.sort(key=lambda sp: (sp.start, sp.layer))
     if end > tl.length:
         tl.length = round(end, 6)
@@ -821,37 +827,96 @@ def bus_units(bus: Bus, scratch: Path) -> dict[str, Path]:
     return units
 
 
+_GRAPH_SPECIAL = re.compile(r"([\\'\[\],;])")
+_OPTION_SPECIAL = re.compile(r"([\\':])")
+
+
+def _graph_value(text: str) -> str:
+    """`text` as a filter option value inside a graph file: escaped for the
+    option parser (\\ ' :), then for the graph parser (\\ ' [ ] , ;)."""
+    return _GRAPH_SPECIAL.sub(r"\\\1", _OPTION_SPECIAL.sub(r"\\\1", text))
+
+
+def lanes(spans: list[Span]) -> list[list[Span]]:
+    """The spans in lanes that each play one span at a time (a span joins
+    the first lane free at its start): a bed's crossfade into the next one
+    of its layer overlaps them, so they go to different lanes. A story's
+    beds need a few lanes, however many times they change."""
+    out: list[list[Span]] = []
+    ends: list[int] = []
+    for sp in sorted(spans, key=lambda sp: (samples(sp.start), sp.layer)):
+        a = samples(sp.start)
+        k = next((k for k, z in enumerate(ends) if z <= a), None)
+        if k is None:
+            out.append([])
+            ends.append(0)
+            k = len(out) - 1
+        out[k].append(sp)
+        ends[k] = samples(sp.end)
+    return out
+
+
 def bus_inputs(bus: Bus, units: dict[str, Path], env: Path, n: int, base: int) -> BusInputs:
-    """The bus graph, its inputs numbered from `base`: one looped unit per
-    span (an input of its own: a span far into the story reads nothing
-    until it starts), trimmed to the span, faded, at its gain, placed at
-    its start; summed, padded to `n` samples, then multiplied by the
-    envelope (write_envelope, read as 1 kHz float and resampled)."""
-    args: list[str] = []
+    """The bus graph (its one input, the envelope, numbered `base`): each
+    lane (lanes) is one sequential chain, its silences and its spans
+    joined by concat, so the work grows with the story's length, not with
+    how often the beds change. Each unit a lane uses is read once, looped
+    (amovie, a source in the graph that reads only when the chain reaches
+    it), and cut into that lane's spans of it in turn (asegment); each span
+    is faded and set to its gain. The lanes are summed, padded to `n`
+    samples, then multiplied by the envelope (write_envelope, read as 1 kHz
+    float and resampled)."""
+    fmt = f"aformat=sample_fmts=flt:sample_rates={SR}:channel_layouts=stereo"
     lines: list[str] = []
     labels: list[str] = []
-    for m, sp in enumerate(bus.spans):
-        i = base + m
-        args += ["-stream_loop", "-1", "-i", str(units[sp.path])]
-        a, z = samples(sp.start), samples(sp.end)
-        chain = (f"[{i}:a]aresample={SR},aformat=sample_fmts=flt:channel_layouts=stereo,"
-                 f"atrim=end_sample={max(1, z - a)},asetpts=PTS-STARTPTS")
-        if sp.fade_in > 0:
-            chain += f",afade=t=in:d={sp.fade_in:.3f}:curve=qsin"
-        if sp.fade_out > 0:
-            chain += f",afade=t=out:st={max(0.0, (z - a) / SR - sp.fade_out):.3f}:d={sp.fade_out:.3f}:curve=qsin"
-        chain += f",volume={sp.gain_db:.2f}dB,adelay=delays={a}S|{a}S[sp{m}]"
-        lines.append(chain)
-        labels.append(f"[sp{m}]")
-    e = base + len(bus.spans)
-    args += ["-f", "f32le", "-ar", str(ENV_RATE), "-ac", "1", "-i", str(env)]
+    for k, lane in enumerate(lanes(bus.spans)):
+        # Each unit of this lane: one looped source, cut into its spans in
+        # order. What is left after them (the loop goes on) ends the lane as
+        # one silent sample: a sink would read the endless loop.
+        cut: dict[int, str] = {}
+        rests: list[str] = []
+        for u, path in enumerate(dict.fromkeys(sp.path for sp in lane)):
+            mine = [sp for sp in lane if sp.path == path]
+            lens = [max(1, samples(sp.end) - samples(sp.start)) for sp in mine]
+            src = (f"amovie=filename={_graph_value(str(Path(units[path]).resolve()))}:loop=0,"
+                   f"asetpts=N/SR/TB,aresample={SR},{fmt}")
+            outs = [f"[c{k}_{u}_{j}]" for j in range(len(mine))]
+            if len(mine) == 1:
+                lines.append(f"{src},atrim=end_sample={lens[0]}{outs[0]}")
+            else:
+                points = "|".join(str(sum(lens[:j + 1])) for j in range(len(mine)))
+                lines.append(f"{src},asegment=samples={points}{''.join(outs)}[c{k}_{u}_rest]")
+                lines.append(f"[c{k}_{u}_rest]atrim=end_sample=1,volume=0[r{k}_{u}]")
+                rests.append(f"[r{k}_{u}]")
+            for sp, label in zip(mine, outs, strict=True):
+                cut[id(sp)] = label
+        pieces: list[str] = []
+        cursor = 0
+        for j, sp in enumerate(lane):
+            a, z = samples(sp.start), samples(sp.end)
+            if a > cursor:
+                lines.append(f"anullsrc=r={SR}:cl=stereo,{fmt},atrim=end_sample={a - cursor}[g{k}_{j}]")
+                pieces.append(f"[g{k}_{j}]")
+            chain = f"{cut[id(sp)]}asetpts=N/SR/TB"
+            if sp.fade_in > 0:
+                chain += f",afade=t=in:d={sp.fade_in:.3f}:curve=qsin"
+            if sp.fade_out > 0:
+                chain += (f",afade=t=out:st={max(0.0, (z - a) / SR - sp.fade_out):.3f}:d={sp.fade_out:.3f}"
+                          ":curve=qsin")
+            lines.append(f"{chain},volume={sp.gain_db:.2f}dB[s{k}_{j}]")
+            pieces.append(f"[s{k}_{j}]")
+            cursor = z
+        pieces += rests
+        joined = (f"{''.join(pieces)}concat=n={len(pieces)}:v=0:a=1," if len(pieces) > 1 else pieces[0])
+        lines.append(f"{joined}asetpts=N/SR/TB,{fmt}[lane{k}]")
+        labels.append(f"[lane{k}]")
     summed = (f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:dropout_transition=0," if len(labels) > 1
               else f"{labels[0]}")
     lines.append(f"{summed}apad=whole_len={n},atrim=end_sample={n}[bus0]")
-    lines.append(f"[{e}:a]aresample={SR},aformat=sample_fmts=flt:channel_layouts=stereo[env]")
+    lines.append(f"[{base}:a]aresample={SR},aformat=sample_fmts=flt:channel_layouts=stereo[env]")
     lines.append("[bus0]aformat=sample_fmts=flt:channel_layouts=stereo[bus1]")
     lines.append(f"[bus1][env]amultiply,atrim=end_sample={n}[bus]")
-    return BusInputs(args, lines, n)
+    return BusInputs(["-f", "f32le", "-ar", str(ENV_RATE), "-ac", "1", "-i", str(env)], lines, n)
 
 
 def prepare_bus(bus: Bus, scratch: Path, n: int, *, base: int = 1) -> BusInputs:

@@ -257,8 +257,9 @@ def estimate(story: Union[StoryDoc, object], settings: Optional[dict] = None, *,
     ambience: set[str] = set()
     music: set[str] = set()
     beds_on = settings.get("beds") is not False
-    for it in doc.items:
-        if not (beds_on and it.kind == "bed" and it.action == "start" and it.prompt):
+    heard = sound_clips.last_heard(doc)
+    for n, it in enumerate(doc.items):
+        if not (beds_on and it.kind == "bed" and it.action == "start" and it.prompt and n < heard):
             continue
         sent = dataclasses.replace(it, prompt=sound_clips.soft_prompt(it.prompt, style))
         if not is_done(sent):
