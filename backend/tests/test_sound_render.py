@@ -427,9 +427,15 @@ def test_the_master_meets_its_profile_without_squeezing_the_range(tmp_path, case
                  _block(tmp_path / "b.wav", "sine=frequency=330:sample_rate=48000,volume=-28dB", 10)]
     else:
         style = "cozy"
-        paths = [_block(tmp_path / "a.wav", "sine=frequency=1000:sample_rate=48000,volume=-23.3dB", 12),
+        # A voice at -24 LUFS, then quieter (-28: some range to keep), with a
+        # noise burst peaking at -0.5 dBFS between (lavfi's sine is at
+        # -18 dBFS: -2.94 dB more is -24 LUFS in stereo). Long enough that the
+        # burst's short-term windows stay out of the range's top 5 %.
+        paths = [_block(tmp_path / "a.wav", "sine=frequency=1000:sample_rate=48000,volume=-2.94dB", 60),
                  _block(tmp_path / "b.wav", "anoisesrc=color=white:amplitude=0.944:sample_rate=48000:seed=5", 0.3),
-                 _block(tmp_path / "c.wav", "sine=frequency=1000:sample_rate=48000,volume=-23.3dB", 8)]
+                 _block(tmp_path / "c.wav", "sine=frequency=1000:sample_rate=48000,volume=-6.94dB", 40)]
+        for voice, secs, lufs in ((paths[0], 60, -24.0), (paths[2], 40, -28.0)):
+            assert abs(audio_mix.measure(["-i", str(voice)], secs)["I"] - lufs) <= 1.0
     name, prof = audio_mix.profile_for(style)
     loud = audio_mix.master(paths, tmp_path / "master.wav", style)
     assert loud["profile"] == name and loud["target_I"] == prof["I"] and loud["target_TP"] == prof["TP"]
@@ -439,6 +445,7 @@ def test_the_master_meets_its_profile_without_squeezing_the_range(tmp_path, case
     assert loud["sample_rate"] == SR and loud["passes"] in (1, 2) and "gain_db" in loud
     if case == "burst_default":
         assert loud["in"]["TP"] > -1.0  # the burst peaked near full scale
+        assert abs(loud["gain_db"]) < 19.0 and loud["in"]["LRA"] >= 3.0  # a real gain, a real range
     else:
         assert loud["in"]["LRA"] >= 8.0  # two voices 10 LU apart
     total = int(_audio(_probe(tmp_path / "master.wav"))["duration_ts"])
@@ -909,3 +916,219 @@ def test_a_clean_deployment_renders_only_what_it_generated(auth_client, calls, m
     assert auth_client.post(f"/api/sound/stories/{sid}/generate").status_code == 202
     _render(auth_client, sid)
     assert _renders(auth_client, sid)["render"]["status"] == "completed"
+
+
+# ---------- review fixes ----------
+
+
+def _spend_the_month(auth_client, monkeypatch):  # noqa: ANN001
+    from app.services import spend
+
+    monkeypatch.setattr(spend, "_all_mocked", lambda: False)
+    assert auth_client.put("/api/spend/budget", json={"monthly_usd": 1.0, "hard_stop": True,
+                                                      "alert_pcts": []}).status_code == 200
+    spend.record_rate_card("mock", "tts", "mock-voice", 5.0, note="the month so far")
+
+
+def test_clean_guard_deleting_a_line_needs_no_new_generate_even_over_the_cap(auth_client, calls,  # noqa: F811
+                                                                            monkeypatch):
+    from app import models
+    from app.services import audio_mix
+
+    _clean(monkeypatch)
+    s = _made(auth_client)
+    sid = s["id"]
+    checked = _story_row(sid).progress_json["clean_checked"]
+    assert isinstance(checked, list) and checked == sorted(checked)
+    assert all(len(x) == audio_mix.CLEAN_PREFIX for x in checked)
+    story = _story(auth_client, sid)
+    text = story["script_text"].replace("[sfx: kettle whistles | 2s]\n", "")
+    assert text != story["script_text"]
+    assert auth_client.patch(f"/api/sound/stories/{sid}", json={
+        "script_text": text, "script_version": story["script_version"]}).status_code == 200
+    _spend_the_month(auth_client, monkeypatch)
+    assert auth_client.post(f"/api/sound/stories/{sid}/generate").status_code == 402
+    _render(auth_client, sid)
+    assert _renders(auth_client, sid)["render"]["status"] == "completed"
+    # A clip whose fingerprint wasn't checked here (a take made elsewhere): refused.
+    db = _db()
+    try:
+        row = db.get(models.SoundStory, sid)
+        progress = dict(row.progress_json or {})
+        progress["clean_checked"] = progress["clean_checked"][1:]
+        row.progress_json = progress
+        db.commit()
+    finally:
+        db.close()
+    r = auth_client.post(f"/api/sound/stories/{sid}/render", json={})
+    assert r.status_code == 409 and "Generate on this server first" in r.json()["detail"]
+
+
+def _set_story(sid, **vals):  # noqa: ANN001, ANN003
+    from app import models
+
+    db = _db()
+    try:
+        story = db.get(models.SoundStory, sid)
+        for k, v in vals.items():
+            setattr(story, k, v)
+        db.commit()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("start", ["failed", "cancelled"])
+@pytest.mark.parametrize("path", ["rendered", "cancelled", "swept"])
+def test_a_render_from_a_stopped_story_leaves_it_ready_with_no_resume(auth_client, calls, start, path):  # noqa: F811
+    from app import models
+    from app.services import sound_studio, sweepers
+
+    s = _made(auth_client)
+    sid = s["id"]
+    _set_story(sid, status=start, error=sound_studio.STOPPED if start == "failed" else sound_studio.CANCELLED)
+    if path == "rendered":
+        _render(auth_client, sid)
+        assert _renders(auth_client, sid)["render"]["status"] == "completed"
+    else:
+        db = _db()
+        try:
+            token, _ = sound_studio.claim(db, db.get(models.SoundStory, sid), sound_studio.RENDER_KEY,
+                                          status="rendering")
+            assert sound_studio.consume_claim(db, sid, token, status="rendering")
+            db.commit()
+        finally:
+            db.close()
+        if path == "cancelled":
+            assert _cancel(sid)["action"] == "signalled"
+        else:
+            old = datetime.utcnow() - timedelta(minutes=20)
+            _set_story(sid, updated_at=old, heartbeat_at=old)
+            assert sweepers.run_once()["sound"] == {"failed": 1}
+    got = _story(auth_client, sid)
+    assert got["status"] == "ready" and got["error"] == "", (got["status"], got["error"])
+    assert not got["can_resume"] and not got["clips"]["can_resume"]
+
+
+def test_publish_is_refused_when_the_row_was_cancelled_first(auth_client, calls, runs):  # noqa: F811
+    from app import models
+    from app.services import audio_mix
+
+    s = _made(auth_client)
+    sid = s["id"]
+
+    def hook(cmd, timeout, should_stop):  # noqa: ANN001
+        # Cancel's first half (the render rows) lands just before the publish.
+        if cmd[0] == "ffprobe" and cmd[-1].endswith("story.mp3"):
+            db = _db()
+            try:
+                db.query(models.SoundRender).filter(models.SoundRender.story_id == sid,
+                                                    models.SoundRender.status == "rendering").update(
+                    {"status": "cancelled"}, synchronize_session=False)
+                db.commit()
+            finally:
+                db.close()
+        return None
+
+    runs["hook"] = hook
+    _render(auth_client, sid)
+    assert [r.status for r in _rows(sid)] == ["cancelled"]
+    assert not audio_mix.renders_dir(sid).exists() or not any(audio_mix.renders_dir(sid).rglob("*"))
+    story = _story_row(sid)
+    assert story.status == "ready" and story.claim_token == ""
+
+
+def test_the_in_flight_message_names_what_is_in_flight(auth_client, calls):  # noqa: F811
+    from app import models
+    from app.services import sound_clips, sound_studio
+
+    s = _made(auth_client)
+    sid = s["id"]
+    _render(auth_client, sid)
+    db = _db()
+    lock = sound_clips._Lock(db, db.get(models.SoundStory, sid), sound_studio.REGEN_KEY)
+    try:
+        assert _cancel(sid)["action"] == "signalled"
+        r = auth_client.post(f"/api/sound/stories/{sid}/generate")
+        assert r.status_code == 409 and "last clip of the cancelled run" in r.json()["detail"], r.text
+        r = auth_client.post(f"/api/sound/stories/{sid}/render", json={})
+        assert r.status_code == 409 and "last clip of the cancelled run" in r.json()["detail"], r.text
+    finally:
+        lock.release()
+        db.close()
+    _render(auth_client, sid)
+
+
+def test_prune_keeps_newer_and_rendering_rows(auth_client, calls):  # noqa: F811
+    from app import models
+    from app.services import audio_mix
+
+    s = _made(auth_client)
+    sid = s["id"]
+    base = datetime.utcnow()
+    db = _db()
+    try:
+        rows = [models.SoundRender(story_id=sid, status=st, created_at=base + timedelta(seconds=n))
+                for n, st in enumerate(("completed", "completed", "rendering", "failed"))]
+        db.add_all(rows)
+        db.commit()
+        older, newer, rendering, failed = (r.id for r in rows)
+        audio_mix.prune(db, sid, keep=older)
+        assert sorted(r.id for r in db.query(models.SoundRender).all()) == [older, newer, rendering, failed]
+        audio_mix.prune(db, sid, keep=failed)
+        assert sorted(r.id for r in db.query(models.SoundRender).all()) == [rendering, failed]
+    finally:
+        db.close()
+
+
+def test_the_finished_render_is_found_behind_many_stopped_ones(auth_client, calls):  # noqa: F811
+    from app import models
+
+    s = _made(auth_client)
+    sid = s["id"]
+    _render(auth_client, sid)
+    done = _renders(auth_client, sid)["render"]["id"]
+    db = _db()
+    try:
+        later = datetime.utcnow() + timedelta(seconds=5)
+        db.add_all([models.SoundRender(story_id=sid, status="failed", error="x", created_at=later)
+                    for _ in range(25)])
+        db.commit()
+    finally:
+        db.close()
+    got = _renders(auth_client, sid)
+    assert got["render"]["id"] == done and got["last"]["status"] == "failed"
+    # A new render clears the stopped ones (they keep no files).
+    _render(auth_client, sid)
+    assert [r.status for r in _rows(sid)] == ["completed"]
+
+
+def test_the_sub_mix_fallback_checks_the_disk(tmp_path, monkeypatch):
+    import shutil
+
+    from app.services import audio_mix
+
+    pad = _tone(tmp_path / "long.wav", 1.0)
+    events = [audio_mix.Event(start=0.01 * n, dur=1.0, kind="sfx", path=pad) for n in range(80)]
+    block = audio_mix.Block(0.0, 1.8, events)
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: SimpleNamespace(total=10 ** 9, used=10 ** 9, free=1000))
+    with pytest.raises(audio_mix.StepFailed, match="not enough disk space"):
+        audio_mix.mix_block(block, tmp_path / "b.wav", "cozy")
+    assert not list(tmp_path.glob("b-g*.wav"))
+
+
+def test_downloads_are_attachments_with_an_ascii_name(auth_client, calls):  # noqa: F811
+    from app.services import audio_mix
+
+    assert audio_mix.ascii_slug("Nuit d'été à Zürich") == "nuit-d-ete-a-zurich"
+    s = _made(auth_client, title="Nuit d'été")
+    _render(auth_client, s["id"], per_chapter=True)
+    r = _renders(auth_client, s["id"])["render"]
+    mp3 = next(f["url"] for f in r["files"] if f["format"] == "mp3")
+    got = auth_client.get(f"{mp3}&download=1")
+    cd = got.headers["content-disposition"]
+    assert got.status_code == 200 and cd.startswith("attachment") and 'filename="nuit-d-ete.mp3"' in cd, cd
+    assert cd.isascii()
+    part = next(f["url"] for f in r["chapter_files"] if f["format"] == "m4a" and f["chapter"] == 2)
+    cd = auth_client.get(f"{part}&download=1").headers["content-disposition"]
+    assert 'filename="nuit-d-ete-chapter-02.m4a"' in cd, cd
+    assert auth_client.get(mp3).headers["content-disposition"].startswith("inline")

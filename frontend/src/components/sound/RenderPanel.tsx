@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/Toaster";
 import { fmtMinutes, isBusy } from "@/components/sound/shared";
-import { downloadFile } from "@/lib/download";
 import {
   api,
   errorText,
@@ -45,10 +44,18 @@ function stepLabel(step: string, chapter: number): string {
   return STEP_LABEL[step] ?? "Rendering…";
 }
 
-/** The file's name when saved: "<story>.<ext>" or "<story> - chapter N.<ext>". */
+/** The file's name when saved, with its extension: "<story>.<ext>" or
+ *  "<story> - chapter N.<ext>" (the server's attachment name is an ASCII
+ *  version of the same). */
 function saveName(title: string, f: StoryRenderFile): string {
   const base = (title || "story").replace(/[\\/:*?"<>|\n\r\t]+/g, " ").trim().slice(0, 80) || "story";
-  return f.chapter ? `${base} - chapter ${f.chapter}` : base;
+  return `${f.chapter ? `${base} - chapter ${f.chapter}` : base}.${f.format}`;
+}
+
+/** A plain link to the file in the server's attachment mode: the browser
+ *  saves it as it downloads, never holding the whole file in memory. */
+function downloadHref(f: StoryRenderFile): string {
+  return `${api.renderFileUrl(f.url)}${f.url.includes("?") ? "&" : "?"}download=1`;
 }
 
 /**
@@ -105,6 +112,15 @@ export function RenderPanel({
     load();
   }, [load, story.script_version, story.status, story.updated_at, live?.step]);
 
+  // Right after a Cancel the job is still stopping (its estimate says only
+  // that): ask again every 2 s until it is free.
+  const waiting = !!est && !est.can_render && est.waiting_only && !storyBusy;
+  useEffect(() => {
+    if (!waiting) return;
+    const t = window.setTimeout(() => load(), 2000);
+    return () => window.clearTimeout(t);
+  }, [waiting, est, load]);
+
   const run = async (key: string, fn: () => Promise<unknown>, ok?: string) => {
     setBusy(key);
     try {
@@ -133,11 +149,6 @@ export function RenderPanel({
   };
 
   const cancel = () => run("cancel", () => api.cancelStory(story.id), "Cancelled");
-
-  const save = async (f: StoryRenderFile) => {
-    const ok = await downloadFile(api.renderFileUrl(f.url), saveName(story.title, f), f.format);
-    if (!ok) toast.error("Couldn't download the file; allow pop-ups and try again.");
-  };
 
   const seek = (t: number) => {
     const el = audio.current;
@@ -305,9 +316,9 @@ export function RenderPanel({
           )}
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
             {done.files.map((f) => (
-              <button key={f.format} type="button" className="btn-ghost text-xs" onClick={() => save(f)}>
+              <a key={f.format} className="btn-ghost text-xs" href={downloadHref(f)} download={saveName(story.title, f)}>
                 {f.format.toUpperCase()} · {fmtBytes(f.bytes)} · {fmtClock(f.duration)}
-              </button>
+              </a>
             ))}
             {done.chapters_txt && (
               <a className="underline text-ink-400" href={api.renderFileUrl(done.chapters_txt.url)} target="_blank" rel="noreferrer">
@@ -321,9 +332,9 @@ export function RenderPanel({
               <ul className="mt-1 flex flex-col gap-1">
                 {done.chapter_files.map((f) => (
                   <li key={`${f.format}-${f.chapter}`} className="flex flex-wrap items-center gap-2">
-                    <button type="button" className="underline text-ink-200" onClick={() => save(f)}>
+                    <a className="underline text-ink-200" href={downloadHref(f)} download={saveName(story.title, f)}>
                       {f.chapter}. {f.title} ({f.format.toUpperCase()})
-                    </button>
+                    </a>
                     <span className="text-ink-500">
                       {fmtBytes(f.bytes)} · {fmtClock(f.duration)}
                     </span>

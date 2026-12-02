@@ -2073,6 +2073,11 @@ export type StoryRenderEstimate = CostEstimate & {
   can_render: boolean;
   /** Takes marked to check that are used as they are. */
   flagged_used: number;
+  /** A job holds the story, or a cancelled one is still stopping. */
+  busy: boolean;
+  in_flight: boolean;
+  /** Nothing but such a wait blocks it: asking again shortly may find it free. */
+  waiting_only: boolean;
   warnings: string[];
   duration: number;
   chapters: number;

@@ -443,6 +443,14 @@ def _back_to(progress: dict) -> str:
     return "draft" if prev in BUSY else prev
 
 
+def render_back(progress: dict) -> str:
+    """Where a render (finished, cancelled or swept) leaves its story: as it
+    was, but never 'failed' or 'cancelled' (a render needs every clip made,
+    so nothing is left to resume: no "Resume" wording either)."""
+    prev = str(progress.get("previous") or "")
+    return prev if prev in ("ready", "completed") else "ready"
+
+
 def cancel(db: Session, story: models.SoundStory) -> dict:
     """Cancel the story's job. Waiting in the queue (its claim not taken
     yet): released at once. Running: marked, and the job stops before its
@@ -481,6 +489,7 @@ def cancel(db: Session, story: models.SoundStory) -> dict:
             models.SoundRender.story_id == story.id, models.SoundRender.status == "rendering"
         ).update({"status": "cancelled", "error": RENDER_CANCELLED}, synchronize_session=False)
         progress[RENDER_KEY] = {**(progress.get(RENDER_KEY) or {}), "outcome": "cancelled"}
+        to, error = render_back(progress), ""
     waiting = not (story.claim_token or "").startswith(RUNNING)
     S = models.SoundStory
     # A running job keeps its generation (its call in flight is still
@@ -1415,14 +1424,15 @@ def sweep(db: Session, *, now: datetime, limit, heartbeat) -> dict:  # noqa: ANN
             # its scratch folder goes (below).
             from .audio_mix import SWEPT
 
-            to = _back_to(progress)
+            to = render_back(progress)
             progress[RENDER_KEY] = {**(progress.get(RENDER_KEY) or {}), "outcome": "failed", "error": SWEPT}
             db.query(models.SoundRender).filter(
                 models.SoundRender.story_id == story.id, models.SoundRender.status == "rendering"
             ).update({"status": "failed", "error": SWEPT}, synchronize_session=False)
         res = db.execute(update(S).where(S.id == story.id, S.status == story.status,
                                          S.updated_at == story.updated_at)
-                         .values(status=to, error=STOPPED if to == "failed" else "", claim_token="",
+                         .values(status=to, error=STOPPED if to == "failed" and progress.get(TASK_KEY) != RENDER_KEY
+                                 else "", claim_token="",
                                  progress_json=progress, updated_at=datetime.utcnow()))
         if res.rowcount != 1:
             db.rollback()

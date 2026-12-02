@@ -543,9 +543,10 @@ def _queue_clips(db: Session, story: models.SoundStory) -> dict:
     db.refresh(story)
     extra: dict = {sound_studio.CLIPS_KEY: {"total": len(clips), "done": 0, "finished": False, "error": ""}}
     if explicit_check.active():
-        # On a clean deployment the render needs this plan checked here
-        # (audio_mix.clean_ok): written by the claim's own UPDATE.
-        extra["clean_checked"] = audio_mix.plan_hash(clips)
+        # On a clean deployment a render needs every clip it uses checked
+        # here (audio_mix.clean_ok): these fingerprints join the ones
+        # checked before, written by the claim's own UPDATE.
+        extra["clean_checked"] = audio_mix.clean_checked(story, clips)
     try:
         job_id = sound_studio.enqueue_claimed(
             db, story, story_clips_job, task=sound_studio.CLIPS_KEY, status="generating",

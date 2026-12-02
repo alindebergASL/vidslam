@@ -444,6 +444,13 @@ def mix_block(block: Block, out: Path, style: str, *, run: Runner = plain_run, s
     if len(block.events) <= MAX_INPUTS:
         _mix_inputs(block.events, block.start, n, out, soft, run, step, out.with_suffix(".graph.txt"))
         return out
+    # The groups' own files come on top of what the render was sized for.
+    groups = math.ceil(len(block.events) / MAX_INPUTS)
+    need = int(DISK_MARGIN * groups * (n / SR) * DISK_BLOCKS)
+    free = int(shutil.disk_usage(out.parent).free)
+    if free < need:
+        raise StepFailed(f"{step} failed (not enough disk space for its {groups} sub-mixes: about "
+                         f"{need / 1e9:.2f} GB needed, {free / 1e9:.2f} GB free)")
     parts: list[Path] = []
     for g in range(0, len(block.events), MAX_INPUTS):
         part = out.with_name(f"{out.stem}-g{g // MAX_INPUTS}.wav")
@@ -764,19 +771,32 @@ def blocked_message(bad: list[dict]) -> str:
     return f"Can't render yet: {n} clip{'s' if n != 1 else ''} not ready. " + "; ".join(shown) + more + "."
 
 
-def plan_hash(clips: list) -> str:
-    """The clean-deployment guard's hash: the plan's clip fingerprints."""
-    return hashlib.sha256(json.dumps(sorted(c.fingerprint for c in clips)).encode("utf-8")).hexdigest()
+CLEAN_PREFIX = 16
+
+
+def _checked_set(story: models.SoundStory) -> set[str]:
+    got = (story.progress_json or {}).get("clean_checked")
+    return {str(x) for x in got} if isinstance(got, list) else set()
+
+
+def clean_checked(story: models.SoundStory, clips: list) -> list[str]:
+    """progress_json["clean_checked"] after a Generate on this server checked
+    `clips`: the fingerprints (their first CLEAN_PREFIX hex characters)
+    checked here so far, with these added, sorted."""
+    return sorted(_checked_set(story) | {c.fingerprint[:CLEAN_PREFIX] for c in clips})
 
 
 def clean_ok(story: models.SoundStory, clips: list) -> bool:
-    """On a clean deployment, whether a Generate on this server checked the
-    current plan (its hash in progress_json["clean_checked"]). Elsewhere: yes."""
+    """On a clean deployment, whether every clip of the current plan was
+    checked by a Generate on this server (its fingerprint in
+    progress_json["clean_checked"]): deleting a line needs no new Generate,
+    a take made elsewhere does. Elsewhere: yes."""
     from . import explicit_check
 
     if not explicit_check.active():
         return True
-    return (story.progress_json or {}).get("clean_checked") == plan_hash(clips)
+    have = _checked_set(story)
+    return all(c.fingerprint[:CLEAN_PREFIX] in have for c in clips)
 
 
 def warnings_for(doc: StoryDoc, story: models.SoundStory) -> list[str]:
@@ -814,7 +834,14 @@ def disk_message(need: int, free: int) -> str:
 
 
 def in_flight_message(story: models.SoundStory) -> str:
-    if (story.progress_json or {}).get(TASK_KEY) == RENDER_KEY:
+    """What a cancelled job still in flight is: a render when the story's task
+    is the render and the claim held is the render's own (render_story
+    records it; a render not started yet has none), else a clip (a later
+    regenerate or preview lock gives the task back as "render" but holds a
+    claim of its own)."""
+    progress = story.progress_json or {}
+    claim = (progress.get(RENDER_KEY) or {}).get("claim")
+    if progress.get(TASK_KEY) == RENDER_KEY and (not claim or claim == (story.claim_token or "")):
         return "The cancelled render is still stopping; try again in a moment."
     return "The last clip of the cancelled run is still being made; try again in a moment."
 
@@ -833,9 +860,11 @@ def estimate(db: Session, story: models.SoundStory, *, wav: bool = False, per_ch
         reasons.append(blocked_message(bad))
     elif not clean_ok(story, clips):
         reasons.append(CLEAN_FIRST)
-    if story.status in sound_studio.BUSY:
+    busy = story.status in sound_studio.BUSY
+    flying = not busy and sound_clips.in_flight(story)
+    if busy:
         reasons.append("This story is busy; wait or cancel first.")
-    elif sound_clips.in_flight(story):
+    elif flying:
         reasons.append(in_flight_message(story))
     tl = render_timeline(doc, clips, rows, style) if clips else Timeline([], [], 0.0)
     need = disk_need(tl.length, wav=wav, per_chapter=per_chapter)
@@ -850,6 +879,10 @@ def estimate(db: Session, story: models.SoundStory, *, wav: bool = False, per_ch
             "lines": [{"item": "Mix, master and export (on this server, no paid calls)", "qty": 1, "unit": "render",
                        "unit_cost": 0.0, "cost": 0.0}],
             "blockers": bad, "blocked": " ".join(reasons), "can_render": not reasons, "flagged_used": flagged,
+            # Only waiting on a job (busy, or a cancelled one still stopping):
+            # asking again shortly may find it free.
+            "busy": busy, "in_flight": flying,
+            "waiting_only": bool(reasons) and len(reasons) == int(busy) + int(flying),
             "warnings": warnings_for(doc, story), "duration": round(d, 2), "chapters": len(tl.chapters),
             "profile": profile_for(style)[0],
             "sizes": {"m4a": int(d * 24000), "mp3": int(d * 24000), "wav": int(d * DISK_WAV) if wav else 0,
@@ -886,8 +919,7 @@ def _progress(story: models.SoundStory, **fields) -> dict:  # noqa: ANN003
 
 
 def _back(story: models.SoundStory) -> str:
-    previous = str((story.progress_json or {}).get("previous") or "ready")
-    return previous if previous not in sound_studio.BUSY else "ready"
+    return sound_studio.render_back(story.progress_json or {})
 
 
 def render_story(db: Session, story_id: int, gen: str, *, wav: bool = False, per_chapter: bool = False) -> None:
@@ -907,6 +939,14 @@ def render_story(db: Session, story_id: int, gen: str, *, wav: bool = False, per
     db.add(render)
     db.commit()
     rid = render.id
+    # Renders that stopped keep no files: the newest one says why until
+    # this one is made.
+    for old in (db.query(models.SoundRender).filter(models.SoundRender.story_id == story_id,
+                                                    models.SoundRender.status.in_(("failed", "cancelled")))
+                .all()):
+        shutil.rmtree(renders_dir(story_id) / str(old.id), ignore_errors=True)
+        db.delete(old)
+    db.commit()
     clear_scratch(story_id)
     scratch = scratch_dir(story_id, rid)
     style = sound_studio.style_of(story)
@@ -971,7 +1011,8 @@ def render_story(db: Session, story_id: int, gen: str, *, wav: bool = False, per
     outcome, error = "failed", ""
     published = False
     try:
-        heartbeat(render_id=rid, step="planning", blocks_done=0, blocks_total=0, chapter=0, outcome="", error="")
+        heartbeat(render_id=rid, claim=gen, step="planning", blocks_done=0, blocks_total=0, chapter=0, outcome="",
+                  error="")
         db.refresh(story)
         sound_studio.story_event(db, story, "started", detail="Render")
         db.commit()
@@ -998,19 +1039,25 @@ def render_story(db: Session, story_id: int, gen: str, *, wav: bool = False, per
             os.replace(scratch / name, final / name)
         db.refresh(story)
         progress = _progress(story, step="done", outcome="completed", error="")
-        done = sound_studio._mine(db.query(S), story_id, gen).update(
-            {"status": _back(story), "claim_token": "", "progress_json": progress, "error": ""},
-            synchronize_session=False)
-        if done != 1:
-            db.rollback()
-            shutil.rmtree(final, ignore_errors=True)
-            raise Stopped()
-        db.query(models.SoundRender).filter(models.SoundRender.id == rid).update(
+        # The render row first, then the story (the order Cancel locks them
+        # in): either one matching nothing (cancelled, claimed again) and
+        # nothing is published.
+        row_done = db.query(models.SoundRender).filter(
+            models.SoundRender.id == rid, models.SoundRender.status == "rendering").update(
             {"status": "completed", "error": "",
              "files_json": {"mix_key": key, "wav": bool(wav), "per_chapter": bool(per_chapter), **files},
              "chapters_json": made["chapters"], "loudness_json": made["loudness"],
              "duration_seconds": made["duration"], "script_version": story.script_version or 0},
             synchronize_session=False)
+        done = 0
+        if row_done == 1:
+            done = sound_studio._mine(db.query(S), story_id, gen).update(
+                {"status": _back(story), "claim_token": "", "progress_json": progress, "error": ""},
+                synchronize_session=False)
+        if row_done != 1 or done != 1:
+            db.rollback()
+            shutil.rmtree(final, ignore_errors=True)
+            raise Stopped()
         db.commit()
         published = True
         outcome = "completed"
@@ -1073,11 +1120,17 @@ def _finish(db: Session, story_id: int, gen: str, rid: int, outcome: str, error:
 
 
 def prune(db: Session, story_id: int, *, keep: int) -> None:
-    """After a finished render: every older render row goes, with its files
-    (decided in Python: no JSON column in SQL)."""
+    """After a finished render: every older render row goes, with its files;
+    a newer one and one still rendering stay (decided in Python: no JSON
+    column in SQL)."""
     R = models.SoundRender
-    for r in db.query(R).filter(R.story_id == story_id).order_by(R.created_at.desc(), R.id.desc()).all():
-        if r.id != keep:
+    rows = db.query(R).filter(R.story_id == story_id).order_by(R.created_at.desc(), R.id.desc()).all()
+    mine = next((r for r in rows if r.id == keep), None)
+    if mine is None:
+        return
+    for r in rows:
+        older = (r.created_at or datetime.min, r.id) < (mine.created_at or datetime.min, mine.id)
+        if older and r.status != "rendering":
             shutil.rmtree(renders_dir(story_id) / str(r.id), ignore_errors=True)
             db.delete(r)
     db.commit()
@@ -1113,8 +1166,12 @@ def chapters_file(story_id: int, render: models.SoundRender) -> Optional[Path]:
 
 
 def ascii_slug(s: str) -> str:
-    s = re.sub(r"[^A-Za-z0-9]+", "-", str(s or "")).strip("-").lower()
-    return s[:60] or "story"
+    """An ASCII file name stem: accents dropped, anything else a dash."""
+    import unicodedata
+
+    s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode("ascii")
+    s = re.sub(r"[^A-Za-z0-9]+", "-", s).strip("-").lower()
+    return s[:60].strip("-") or "story"
 
 
 def render_out(r: models.SoundRender, *, outdated: Optional[bool] = None) -> dict:
@@ -1160,13 +1217,13 @@ def renders_out(db: Session, story: models.SoundStory) -> dict:
     story's now, or a clip now blocks a render), the newest render of any
     outcome, and the progress of one running."""
     R = models.SoundRender
-    rows = db.query(R).filter(R.story_id == story.id).order_by(R.created_at.desc(), R.id.desc()).limit(20).all()
-    done = next((r for r in rows if r.status == "completed"), None)
+    newest = (R.created_at.desc(), R.id.desc())
+    done = db.query(R).filter(R.story_id == story.id, R.status == "completed").order_by(*newest).first()
+    last = db.query(R).filter(R.story_id == story.id).order_by(*newest).first()
     out_done = None
     if done is not None:
         key, blocked = current_key(db, story)
         out_done = render_out(done, outdated=blocked or key != (done.files_json or {}).get("mix_key"))
-    last = rows[0] if rows else None
     info = (story.progress_json or {}).get(RENDER_KEY) or {}
     running = story.status == "rendering" and (story.progress_json or {}).get(TASK_KEY) == RENDER_KEY
     return {"render": out_done, "last": render_out(last) if last is not None else None,
