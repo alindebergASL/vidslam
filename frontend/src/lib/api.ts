@@ -1795,7 +1795,7 @@ export type SoundStyle =
   | "adventure"
   | "podcast";
 export type SfxDensity = "none" | "low" | "medium" | "high";
-export type StoryEnhanceAction = "tighten" | "lengthen" | "asmr" | "sfx" | "sleep";
+export type StoryEnhanceAction = "tighten" | "lengthen" | "asmr" | "sfx" | "sleep" | "reduce_sfx" | "slower";
 export type StoryEnhanceScope = "selection" | "chapter" | "story";
 
 export type StorySettings = {
@@ -1886,6 +1886,8 @@ export type CastVoice = {
   seed?: number;
   voice_settings?: { stability?: number; similarity_boost?: number; style?: number; speed?: number };
   loudness?: number;
+  /** How fast the character reads (0.7-1.2, step 0.05); unset: the style's pace. */
+  speed?: number;
 };
 
 export type StoryClipsProgress = {

@@ -6,6 +6,15 @@ merge into one voice clip of at most MAX_CLIP_CHARS characters (a longer
 line is split at sentence ends; a run too long for one clip is cut after
 anchor lines chosen by their own keys, so an edit moves only the cuts next
 to it), and every `[sfx: ...]` cue is a sound clip. Cue lines (sound effects, pauses, beds) are never sent to a voice.
+A line with nothing to say (only pause or manner tags) is a silence, never
+a clip; a line with pause tags inside is cut there into one clip per piece,
+each with the line's leading tags, the pauses' exact silences between them
+(story_script.pause_pieces). A soft style (asmr, sleep) sends its sound
+prompts with soft wording (soft_prompt), mixes them lower (SFX_MIX), reads
+at the style's pace (sound_estimate.voice_speed) and de-esses its voices
+(DEESS); an ASMR story also gets steady voice settings and longer silences.
+A provider's 4xx on one clip (but 401, 402, 429) flags that clip and the
+run goes on.
 
 Every clip has a fingerprint: the text and tags, the voice, provider,
 model, voice settings, seed and output format of a voice clip; the prompt,
@@ -42,6 +51,7 @@ the provider guards require for every line and sound prompt.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
 import logging
@@ -100,6 +110,29 @@ PROCESSING = "voice-post-2"
 UNREADABLE = "The provider returned unreadable audio."
 
 BUDGET_REACHED = "Budget reached; raise the cap and resume"
+
+# What the soft styles add to a sound effect's prompt (the prompt sent, so
+# the checks judge it and its fingerprint and cache key carry it: an old
+# loud take is never reused for them). Milder for sleep; other styles send
+# the prompt as written.
+SFX_SOFT_WORDS = {
+    "asmr": "soft and muffled, distant, heard from indoors, gentle, no sharp or loud attack",
+    "sleep": "soft and gentle, low volume",
+}
+# Where the preview mix puts a soft style's sound effects against the voice:
+# (gain dB, peak limit as a linear level) so no transient jumps out.
+SFX_MIX = {"asmr": (-9.0, 0.25), "sleep": (-5.0, 0.4)}
+# The de-esser a soft style's voice clips get (process_voice; part of the
+# fingerprint). Other whispered styles keep the plain "deesser".
+DEESS = {"asmr": "deesser=i=0.4:m=0.5:f=0.45", "sleep": "deesser=i=0.2:m=0.4:f=0.45"}
+# ASMR spacing in the preview mix (seconds after a voice clip, by what comes
+# next), stretched by up to ASMR_SLOWDOWN toward the end of the story.
+ASMR_GAPS = {"part": 1.2, "line": 1.5, "paragraph": 4.0, "chapter": 8.0}
+ASMR_SLOWDOWN = 0.25
+# A provider's refusal of one clip (an HTTP 4xx but these) flags that clip
+# and the run goes on; these, a 5xx or a network error stop the run.
+STOPPING_STATUSES = (401, 402, 429)
+PROVIDER_NAMES = {"elevenlabs": "ElevenLabs", "openrouter": "OpenRouter"}
 
 
 class BudgetReached(RuntimeError):
@@ -165,10 +198,19 @@ class Clip:
     # Post-processing of a voice clip (in the fingerprint).
     whisper: bool = False
     target: float = TARGET_LUFS
+    deess: str = ""
+    # The speed sent to the voice (None: none sent).
+    speed: Optional[float] = None
+    # A piece of a line cut at its pause tags: the line as written (judged
+    # whole) and the silence after the piece (else a breath).
+    whole: Optional[Item] = None
+    gap: Optional[float] = None
+    # The prompt a sound effect is sent with (soft_prompt).
+    sent_prompt: str = ""
 
     @property
     def text(self) -> str:
-        return self.item.voice_text if self.kind == "voice" else self.item.prompt
+        return self.item.voice_text if self.kind == "voice" else (self.sent_prompt or self.item.prompt)
 
     def to_out(self) -> dict:
         it = self.item
@@ -182,6 +224,19 @@ class Clip:
             out.update({"prompt": it.prompt, "seconds": float(it.seconds or story_script.DEFAULT_SFX_SECONDS),
                         "placement": it.placement, "asset_id": it.asset_id})
         return out
+
+
+def soft_prompt(prompt: str, style: str) -> str:
+    """The prompt a sound effect is sent with: for a soft style
+    (SFX_SOFT_WORDS) the prompt with its soft wording added, deterministic
+    (else, or when that would pass story_script.PROMPT_MAX_CHARS, as
+    written)."""
+    words = SFX_SOFT_WORDS.get((style or "").lower())
+    prompt = " ".join(str(prompt or "").split())
+    if not words or not prompt:
+        return prompt
+    out = f"{prompt.rstrip(' .,;')}, {words}"
+    return out if len(out) <= story_script.PROMPT_MAX_CHARS else prompt
 
 
 def _norm_prompt(prompt: str) -> str:
@@ -315,34 +370,58 @@ def build(doc: StoryDoc, cast: Optional[dict] = None, settings: Optional[dict] =
     clips: list[Clip] = []
     run: list[tuple[int, Item]] = []
 
+    def make(item: Item, raw: str, keys: list[str], lines: list[int], seq: int, part: int) -> Clip:
+        item.key = "c" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:23]
+        whisper = _whispered(item.tags, style)
+        target = _loudness_target(item.speaker, cast, style)
+        p = sound_estimate.voice_params(item.speaker, cast, settings)
+        eleven = p["provider"] == "elevenlabs"
+        vs = (sound_estimate.default_voice_settings(item.speaker, cast, settings) if eleven
+              else p.get("voice_settings")) or None
+        clip = Clip(key=item.key, kind="voice", chapter=item.chapter, seq=seq, item=item, item_keys=keys,
+                    lines=lines, part=part, provider=p["provider"], model=p["model"], voice_id=p["voice"],
+                    seed=int(p["seed"]) if isinstance(p.get("seed"), (int, float)) else None,
+                    voice_settings=vs, whisper=whisper, target=target,
+                    deess=DEESS.get(style.lower(), "") if whisper else "",
+                    # Only ElevenLabs takes a speed (an OpenRouter voice reads
+                    # at its own pace: nothing is sent, nothing in the hash).
+                    speed=sound_estimate.voice_speed(item.speaker, cast, settings) if eleven else None)
+        # The post-processing is in it too: a clip made with another
+        # whisper chain, loudness target or sample rate is made again.
+        parts: list = ["voice-clip", item.voice_text, item.tags, clip.voice_id, clip.provider, clip.model,
+                       clip.voice_settings, clip.seed, OUTPUT_FORMAT, item.instructions,
+                       PROCESSING, SAMPLE_RATE, whisper, round(target, 2)]
+        # Added only when set, so the clips of every other story keep theirs.
+        if clip.speed is not None:
+            parts.append(["speed", clip.speed])
+        if clip.deess:
+            parts.append(["deess", clip.deess])
+        clip.fingerprint = sound_estimate._digest(*parts)
+        clip.chars = sound_estimate.billed_chars(item, clip.provider, clip.model)
+        clip.cost = clip.chars / 1000.0 * sound_estimate.voice_rate(clip.provider, clip.model)
+        clip.seconds = story_script.item_seconds(item, wpm)
+        return clip
+
     def voice(items: list[tuple[int, Item]]) -> None:
         first = items[0][1]
         lead = _lead(first.tags)
         joined = " ".join(" ".join(i.text.split()) for _, i in items)
         pieces = split_text(joined, max(200, MAX_CLIP_CHARS - len(lead))) if joined else [""]
         keys = [i.key for _, i in items]
-        whisper = _whispered(first.tags, style)
-        target = _loudness_target(first.speaker, cast, style)
         for part, piece in enumerate(pieces):
             item = Item(kind="speech", line=first.line, chapter=first.chapter, speaker=first.speaker,
                         tags=list(first.tags), pan=first.pan, text=piece, instructions=first.instructions)
             raw = "\0".join(keys) + f"\0{part if len(pieces) > 1 else ''}"
-            item.key = "c" + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:23]
-            p = sound_estimate.voice_params(first.speaker, cast, settings)
-            clip = Clip(key=item.key, kind="voice", chapter=first.chapter, seq=items[0][0] * 100 + part,
-                        item=item, item_keys=keys, lines=sorted({i.line for _, i in items}), part=part,
-                        provider=p["provider"], model=p["model"], voice_id=p["voice"],
-                        seed=int(p["seed"]) if isinstance(p.get("seed"), (int, float)) else None,
-                        voice_settings=p.get("voice_settings") or None, whisper=whisper, target=target)
-            # The post-processing is in it too: a clip made with another
-            # whisper chain, loudness target or sample rate is made again.
-            clip.fingerprint = sound_estimate._digest(
-                "voice-clip", item.voice_text, item.tags, clip.voice_id, clip.provider, clip.model,
-                clip.voice_settings, clip.seed, OUTPUT_FORMAT, item.instructions,
-                PROCESSING, SAMPLE_RATE, whisper, round(target, 2))
-            clip.chars = sound_estimate.billed_chars(item, clip.provider, clip.model)
-            clip.cost = clip.chars / 1000.0 * sound_estimate.voice_rate(clip.provider, clip.model)
-            clip.seconds = story_script.item_seconds(item, wpm)
+            clips.append(make(item, raw, keys, sorted({i.line for _, i in items}), items[0][0] * 100 + part, part))
+
+    def paused(n: int, line: Item, pieces: list[tuple[Item, float]]) -> None:
+        """A line cut at its pause tags: a clip per piece, the pause's
+        exact silence after each."""
+        for part, (item, gap) in enumerate(pieces):
+            clip = make(item, f"{line.key}\0pause-piece\0{part}", [line.key], [line.line], n * 100 + part, part)
+            # The last piece with no pause after it: the usual gap.
+            clip.whole, clip.gap = line, (gap if gap > 0 or part < len(pieces) - 1 else None)
+            clip.seconds += max(0.0, gap - BREATH)
             clips.append(clip)
 
     def flush() -> None:
@@ -355,8 +434,22 @@ def build(doc: StoryDoc, cast: Optional[dict] = None, settings: Optional[dict] =
     for n, it in enumerate(doc.items):
         if it.kind == "comment":
             continue
+        if it.kind == "speech" and story_script.silence_seconds(it) is not None:
+            # Nothing to say (only pause or manner tags): a silence in the
+            # mix, never a clip (no paid call, nothing to estimate).
+            flush()
+            continue
+        if it.kind == "speech" and len(it.voice_text) <= MAX_CLIP_CHARS:
+            pieces = story_script.pause_pieces(it)
+            if pieces:
+                flush()
+                paused(n, it, pieces)
+                continue
         if it.kind == "speech":
-            if run and _mergeable(run[-1][1], it):
+            # ASMR: a paragraph (a blank line in the script) ends a clip, so
+            # the mix can leave its longer silence there (_asmr_gap).
+            if run and _mergeable(run[-1][1], it) and not (style.lower() == "asmr"
+                                                           and _blank_between(doc, run[-1][1].line, it.line)):
                 run.append((n, it))
                 continue
             flush()
@@ -368,9 +461,10 @@ def build(doc: StoryDoc, cast: Optional[dict] = None, settings: Optional[dict] =
             clip = Clip(key=it.key, kind="sfx", chapter=it.chapter, seq=n * 100, item=it, item_keys=[it.key],
                         lines=[it.line], provider="library" if it.asset_id else "", model=model,
                         seconds=secs if it.placement == "after" else 0.0)
-            clip.asset_key = "" if it.asset_id else sfx_key(it.prompt, secs, False, model)
-            clip.fingerprint = sound_estimate._digest("sfx-clip", it.asset_id or "", _norm_prompt(it.prompt), secs,
-                                                      False, "" if it.asset_id else model)
+            clip.sent_prompt = "" if it.asset_id else soft_prompt(it.prompt, style)
+            clip.asset_key = "" if it.asset_id else sfx_key(clip.sent_prompt, secs, False, model)
+            clip.fingerprint = sound_estimate._digest("sfx-clip", it.asset_id or "", _norm_prompt(clip.sent_prompt),
+                                                      secs, False, "" if it.asset_id else model)
             clip.cost = 0.0 if it.asset_id else secs * float(get_settings().cost_sound_per_second)
             clips.append(clip)
     flush()
@@ -390,9 +484,19 @@ def clip_doc(doc: StoryDoc, clips: list[Clip], library: Optional[dict[int, str]]
     as a described sound is."""
     library = library or {}
     items = []
+    whole: set[str] = set()
     for c in clips:
-        if c.kind == "voice" or (c.kind == "sfx" and c.item.prompt):
+        if c.kind == "voice" and c.whole is not None:
+            # A line voiced in pieces is judged whole, as written (the pass
+            # covers each piece: story_script.check_story).
+            if c.whole.key not in whole:
+                whole.add(c.whole.key)
+                items.append(c.whole)
+        elif c.kind == "voice":
             items.append(c.item)
+        elif c.kind == "sfx" and c.item.prompt:
+            # Judged as it is sent (with a soft style's wording).
+            items.append(dataclasses.replace(c.item, prompt=c.sent_prompt or c.item.prompt))
         elif c.kind == "sfx" and c.item.asset_id and library.get(int(c.item.asset_id)):
             items.append(dataclasses.replace(c.item, prompt=library[int(c.item.asset_id)], asset_id=None))
     return StoryDoc(chapters=[], cast=doc.cast, beds=[], items=items, warnings=[], est_seconds=doc.est_seconds,
@@ -666,6 +770,27 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
 # ---------- audio ----------
 
 
+@functools.lru_cache(maxsize=1)
+def _script_option_removed() -> bool:
+    """Whether this ffmpeg dropped -filter_complex_script (removed in
+    ffmpeg 8; "-/filter_complex <file>" reads the graph from a file since
+    7.1). Read once from the help text."""
+    try:
+        out = subprocess.run(["ffmpeg", "-hide_banner", "-h", "long"], capture_output=True, text=True,
+                             errors="replace", timeout=30).stdout
+    except Exception:  # noqa: BLE001 — no ffmpeg to ask: keep the long-standing option
+        return False
+    return "filter_complex_script" not in out
+
+
+def _graph_from_file(path: Path) -> list[str]:
+    """The ffmpeg arguments that read a filter graph from `path`, for
+    whichever ffmpeg is installed."""
+    if _script_option_removed():
+        return ["-/filter_complex", str(path)]
+    return ["-filter_complex_script", str(path)]
+
+
 def _ffmpeg(args: list[str], timeout: float = 600.0) -> str:
     proc = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-y", *args], capture_output=True, text=True,
                           errors="replace", timeout=timeout)
@@ -754,7 +879,7 @@ _TRIM = ("silenceremove=start_periods=1:start_duration=0:start_threshold=-50dB:d
 LIMIT = round(10 ** (-1.0 / 20.0), 4)
 
 
-def process_voice(raw: bytes, out: Path, *, whisper: bool, target: float) -> dict:
+def process_voice(raw: bytes, out: Path, *, whisper: bool, target: float, deess: str = "") -> dict:
     """A provider's voice audio as a clip: 48 kHz pcm_f32le mono WAV,
     silence trimmed at both ends, a 70 Hz high-pass and a de-esser for a
     whisper, then the whole gain to `target` LUFS and a limiter at -1 dBFS
@@ -766,7 +891,8 @@ def process_voice(raw: bytes, out: Path, *, whisper: bool, target: float) -> dic
         src = Path(td) / "in.audio"
         src.write_bytes(raw)
         raw_stats = measure(src)
-        chain = [_TRIM] + (["highpass=f=70", "deesser"] if whisper else [])
+        # `deess`: a soft style's own de-esser (DEESS) in place of the plain one.
+        chain = [_TRIM] + (["highpass=f=70", deess or "deesser"] if whisper else [])
         mid = Path(td) / "mid.wav"
         _ffmpeg(["-i", str(src), "-af", ",".join(chain), "-ac", "1", "-ar", str(SAMPLE_RATE),
                  "-c:a", "pcm_f32le", str(mid)])
@@ -926,6 +1052,63 @@ def generate_sound(db: Session, prompt: str, seconds: float, *, loop: bool = Fal
     return row, False
 
 
+def _http_error(e: BaseException) -> tuple[Optional[int], str]:
+    """(HTTP status, response body) of a provider's HTTP error, (None, "")
+    for anything else (a network error, a timeout, a refusal)."""
+    import httpx
+
+    from ..providers.base import ProviderHTTPError
+
+    if isinstance(e, httpx.HTTPStatusError) and e.response is not None:
+        try:
+            body = e.response.text
+        except Exception:  # noqa: BLE001 — a streamed body not read
+            body = ""
+        return int(e.response.status_code), body
+    if isinstance(e, ProviderHTTPError):
+        return int(e.status_code), e.body
+    return None, ""
+
+
+def _body_message(body: str) -> str:
+    """The message of a provider's error body ({"detail": {"message"}},
+    {"detail": "..."}, {"error": {"message"}}, {"message"}), else its text."""
+    try:
+        data = json.loads(body or "")
+    except ValueError:
+        data = None
+    msg = ""
+    if isinstance(data, dict):
+        for key in ("detail", "error", "message"):
+            v = data.get(key)
+            if isinstance(v, dict):
+                v = v.get("message") or v.get("msg") or v.get("status") or ""
+            elif isinstance(v, list):
+                v = "; ".join(str(x.get("msg") or x.get("message") or "") if isinstance(x, dict) else str(x)
+                              for x in v)
+            if isinstance(v, str) and v.strip():
+                msg = v
+                break
+    elif body and not body.lstrip().startswith(("{", "[", "<")):
+        msg = body
+    return " ".join(str(msg).split())[:300]
+
+
+def rejection(e: BaseException, clip: "Clip") -> Optional[str]:
+    """What a clip is flagged with when its provider refused it (an HTTP 4xx
+    other than STOPPING_STATUSES: "ElevenLabs rejected this line (HTTP 400):
+    <its message>"), None for an error that stops the run (401, 402, 429,
+    a 5xx, a network error, anything else)."""
+    status, body = _http_error(e)
+    if status is None or not 400 <= status < 500 or status in STOPPING_STATUSES:
+        return None
+    name = str(getattr(e, "provider", "") or "") or PROVIDER_NAMES.get(clip.provider, "") or \
+        ("ElevenLabs" if clip.kind == "sfx" and not get_settings().music_is_mocked() else "The provider")
+    what = "line" if clip.kind == "voice" else "sound"
+    msg = _body_message(body)
+    return f"{name} rejected this {what} (HTTP {status})" + (f": {msg}" if msg else ".")
+
+
 @dataclass
 class Made:
     row: models.SoundClip
@@ -998,6 +1181,8 @@ def make_clip(db: Session, story: models.SoundStory, clip: Clip, check: str, *,
                 settings["seed"] = int(seed)
             if clip.voice_settings:
                 settings["voice_settings"] = dict(clip.voice_settings)
+            if clip.speed is not None:
+                settings["speed"] = float(clip.speed)
             if clip.item.instructions:
                 settings["instructions"] = clip.item.instructions
             try:
@@ -1019,19 +1204,31 @@ def make_clip(db: Session, story: models.SoundStory, clip: Clip, check: str, *,
                 reason = reason if reason == MISREAD else f"{reason} The retry was read as something else."
                 break
             except Exception as e:  # noqa: BLE001
-                if attempt == 1:
+                refused = rejection(e, clip)
+                if attempt == 1 and refused is None:
                     raise
+                if attempt == 1:
+                    # The provider refused this line (a 4xx): nothing paid,
+                    # the clip is flagged and the run goes on.
+                    log.warning("sound story %s: clip %s refused by the provider (%s)", story.id, clip.key,
+                                refused)
+                    attempts += 1
+                    stats = _placeholder(out)
+                    reason = refused
+                    params.update({"seed": seed, "whisper": clip.whisper, "target_lufs": clip.target,
+                                   "rejected": True})
+                    break
                 # The retry failed (a provider error or timeout): the paid
                 # first take is kept, flagged with its own reason.
                 log.warning("sound story %s: clip %s retry failed (%s); first take kept", story.id, clip.key,
                             str(e)[:200])
-                reason = f"{reason} The retry failed: {' '.join(str(e).split())[:200]}"
+                reason = f"{reason} The retry failed: {refused or ' '.join(str(e).split())[:200]}"
                 break
             paid += 1
             attempts += 1
             cost += clip.cost
             try:
-                stats = process_voice(raw, out, whisper=clip.whisper, target=clip.target)
+                stats = process_voice(raw, out, whisper=clip.whisper, target=clip.target, deess=clip.deess)
                 reason = qa(clip, stats, style)
             except RuntimeError as e:
                 log.warning("sound story %s: clip %s audio unreadable (%s)", story.id, clip.key, str(e)[:200])
@@ -1055,7 +1252,7 @@ def make_clip(db: Session, story: models.SoundStory, clip: Clip, check: str, *,
         for attempt in (1, 2):
             variation = regen_variation(story.id) if fresh else 0
             try:
-                asset, cached = generate_sound(db, clip.item.prompt, secs, loop=False, variation=variation,
+                asset, cached = generate_sound(db, clip.text, secs, loop=False, variation=variation,
                                                context=check, story_id=story.id, check_budget=budget)
             except (Stopped, BudgetReached) as e:
                 if attempt == 1:
@@ -1063,12 +1260,22 @@ def make_clip(db: Session, story: models.SoundStory, clip: Clip, check: str, *,
                 stop = e  # the first take is kept, flagged
                 break
             except Exception as e:  # noqa: BLE001
-                if attempt == 1:
+                refused = rejection(e, clip)
+                if attempt == 1 and refused is None:
                     raise
+                if attempt == 1:
+                    # Refused (a 4xx): nothing paid, flagged, the run goes on.
+                    log.warning("sound story %s: sound %s refused by the provider (%s)", story.id, clip.key,
+                                refused)
+                    attempts += 1
+                    stats = _placeholder(out)
+                    reason = refused
+                    params.update({"rejected": True})
+                    break
                 # The retry failed: the first take is kept, flagged.
                 log.warning("sound story %s: sound %s retry failed (%s); first take kept", story.id, clip.key,
                             str(e)[:200])
-                reason = f"{reason} The retry failed: {' '.join(str(e).split())[:200]}"
+                reason = f"{reason} The retry failed: {refused or ' '.join(str(e).split())[:200]}"
                 break
             attempts += 1
             if not cached:
@@ -1463,6 +1670,10 @@ def scope_clips(doc: StoryDoc, clips: list[Clip], *, chapter: Optional[int] = No
         if it.kind == "pause":
             t += float(it.seconds or 0.0)
             continue
+        silence = story_script.silence_seconds(it)
+        if silence is not None:
+            t += silence
+            continue
         # A line merged into an earlier clip is counted with that clip.
         for c in by_first.get(it.key, []):
             if out and t >= limit:
@@ -1503,7 +1714,7 @@ def preview(db: Session, story: models.SoundStory, *, chapter: Optional[int] = N
             counts = run_clips(db, story, chosen, check, alive=lock.alive, save=lambda c: lock.beat())
         rows = {r.cue_key: r for r in _rows(db, story.id) if _usable(r)}
         out = story_dir(story.id) / f"preview-{uuid.uuid4().hex[:8]}.mp3"
-        duration = mix(doc, chosen, rows, out)
+        duration = mix(doc, chosen, rows, out, style=sound_studio.style_of(story))
         db.refresh(story)
         progress = dict(story.progress_json or {})
         old = (progress.get("preview_audio") or {}).get("path")
@@ -1535,37 +1746,102 @@ def preview_path(story: models.SoundStory) -> Optional[Path]:
     return path if path is not None and path.exists() else None
 
 
-def mix(doc: StoryDoc, clips: list[Clip], rows: dict[str, models.SoundClip], out: Path) -> float:
+def _blank_between(doc: StoryDoc, a: int, b: int) -> bool:
+    """Whether the script has a blank line between lines `a` and `b`: a line
+    number with no item on it (a sound or bed cue, a pause or a comment
+    between two lines is not a paragraph break)."""
+    if b <= a + 1:
+        return False
+    used = {it.line for it in doc.items}
+    return any(n not in used for n in range(a + 1, b))
+
+
+def _asmr_gap(doc: StoryDoc, idx: int, clip: Clip, nxt: Optional[Clip]) -> float:
+    """The silence after a voice clip in an ASMR story (ASMR_GAPS): short
+    between the parts of one line, longer between lines, longer still at a
+    paragraph (a blank line in the script) and between chapters, stretched
+    by up to ASMR_SLOWDOWN toward the end."""
+    items = doc.items
+    cur = items[idx]
+    if nxt is not None and nxt.item_keys[:1] == clip.item_keys[:1]:
+        kind = "part"
+    else:
+        own = set(clip.item_keys)
+        following = next((it for it in items[idx + 1:] if it.kind == "speech" and it.key not in own
+                          and story_script.silence_seconds(it) is None), None)
+        if following is None:
+            kind = "line"
+        elif following.chapter != cur.chapter:
+            kind = "chapter"
+        elif _blank_between(doc, max(clip.lines or [cur.line]), following.line):
+            kind = "paragraph"
+        else:
+            kind = "line"
+    return ASMR_GAPS[kind] * (1.0 + ASMR_SLOWDOWN * idx / max(1, len(items) - 1))
+
+
+def mix(doc: StoryDoc, clips: list[Clip], rows: dict[str, models.SoundClip], out: Path,
+        style: Optional[str] = None) -> float:
     """A quick voice + sound mix of `clips` (ffmpeg adelay + amix; the full
-    mixer is the render's). Returns its length in seconds."""
+    mixer is the render's). Returns its length in seconds. A line with
+    nothing to say is its silence; the pieces of a line cut at its pauses
+    have those pauses' exact silences between them. A soft style (`style`,
+    default the doc's): its sound effects sit lower under the voice with a
+    peak limit (SFX_MIX), and an ASMR story has longer gaps (_asmr_gap)."""
+    style = (doc.style if style is None else style or "").lower()
+    soft = SFX_MIX.get(style)
     by_first: dict[str, list[Clip]] = {}
     for c in clips:
         by_first.setdefault(c.item_keys[0], []).append(c)
     keys = {c.key for c in clips}
     first_idx = next((n for n, it in enumerate(doc.items) if it.key in by_first), 0)
     last_idx = max((n for n, it in enumerate(doc.items) if it.key in by_first), default=0)
-    placed: list[tuple[float, str]] = []
+
+    def silent(n: int) -> bool:
+        # A pause, or a line with nothing to say: its silence belongs to the
+        # mix even at the edge of the selection (build makes no clip for it).
+        it = doc.items[n]
+        return it.kind == "pause" or (it.kind == "speech" and story_script.silence_seconds(it) is not None)
+
+    if by_first:
+        chapter_first, chapter_last = doc.items[first_idx].chapter, doc.items[last_idx].chapter
+        while first_idx > 0 and silent(first_idx - 1) and doc.items[first_idx - 1].chapter == chapter_first:
+            first_idx -= 1
+        while (last_idx + 1 < len(doc.items) and silent(last_idx + 1)
+               and doc.items[last_idx + 1].chapter == chapter_last):
+            last_idx += 1
+    placed: list[tuple[float, str, str]] = []
     t = 0.0
     last_start = 0.0
-    for it in doc.items[first_idx:last_idx + 1]:
+    for idx in range(first_idx, last_idx + 1):
+        it = doc.items[idx]
         if it.kind == "pause":
             t += float(it.seconds or 0.0)
             continue
-        for c in by_first.get(it.key, []):
-            row = rows.get(c.key)
-            if c.key not in keys or row is None:
-                continue
+        silence = story_script.silence_seconds(it)
+        if silence is not None:
+            t += silence
+            continue
+        own = [c for c in by_first.get(it.key, []) if c.key in keys and rows.get(c.key) is not None]
+        for n, c in enumerate(own):
+            row = rows[c.key]
             dur = float(row.duration_seconds or 0.0)
             if c.kind == "voice":
-                placed.append((t, row.path))
+                placed.append((t, row.path, "voice"))
                 last_start = t
-                t += dur + BREATH
+                if c.gap is not None:
+                    gap = c.gap
+                elif style == "asmr":
+                    gap = _asmr_gap(doc, idx, c, own[n + 1] if n + 1 < len(own) else None)
+                else:
+                    gap = BREATH
+                t += dur + gap
             elif it.placement == "under":
-                placed.append((last_start, row.path))
+                placed.append((last_start, row.path, "sfx"))
             elif it.placement == "offset":
-                placed.append((last_start + float(it.offset or 0.0), row.path))
+                placed.append((last_start + float(it.offset or 0.0), row.path, "sfx"))
             else:
-                placed.append((t, row.path))
+                placed.append((t, row.path, "sfx"))
                 t += dur
     out.parent.mkdir(parents=True, exist_ok=True)
     if not placed:
@@ -1573,17 +1849,24 @@ def mix(doc: StoryDoc, clips: list[Clip], rows: dict[str, models.SoundClip], out
         return 1.0
     with tempfile.TemporaryDirectory() as td:
         graph = []
-        for i, (start, _) in enumerate(placed):
+        for i, (start, _, kind) in enumerate(placed):
             ms = max(0, int(round(start * 1000)))
-            graph.append(f"[{i}:a]aresample={SAMPLE_RATE},aformat=channel_layouts=stereo,adelay={ms}|{ms}[a{i}]")
+            # A soft style's sound effect: lower, and limited so no
+            # transient jumps out over the voice.
+            level = (f"volume={soft[0]:g}dB,alimiter=limit={soft[1]:g}:level=0:latency=1,"
+                     if soft and kind == "sfx" else "")
+            graph.append(f"[{i}:a]aresample={SAMPLE_RATE},aformat=channel_layouts=stereo,{level}"
+                         f"adelay={ms}|{ms}[a{i}]")
+        # apad to `t`: a silence at the end of the selection is kept.
         graph.append("".join(f"[a{i}]" for i in range(len(placed)))
-                     + f"amix=inputs={len(placed)}:normalize=0:dropout_transition=0,alimiter=limit=0.95[out]")
+                     + f"amix=inputs={len(placed)}:normalize=0:dropout_transition=0,alimiter=limit=0.95,"
+                     f"apad=whole_dur={max(t, 0.0):.3f}[out]")
         script = Path(td) / "graph.txt"
         script.write_text(";\n".join(graph))
         args: list[str] = []
-        for _, path in placed:
+        for _, path, _ in placed:
             args += ["-i", path]
-        _ffmpeg([*args, "-filter_complex_script", str(script), "-map", "[out]", "-c:a", "libmp3lame",
+        _ffmpeg([*args, *_graph_from_file(script), "-map", "[out]", "-c:a", "libmp3lame",
                  "-b:a", "160k", str(out)], timeout=1800)
     return _duration(out)
 

@@ -154,6 +154,25 @@ export function VoicesPanel({
               maxLength={120}
               onChange={(e) => setMember(name, { voice_id: e.target.value.trim() })}
             />
+            <label className="flex items-center gap-2">
+              <span className="text-ink-400">Speed</span>
+              <input
+                type="number"
+                className="input text-xs w-24"
+                aria-label={`${name}'s speed`}
+                min={0.7}
+                max={1.2}
+                step={0.05}
+                placeholder="Style"
+                value={m.speed ?? ""}
+                disabled={disabled}
+                onChange={(e) => {
+                  const v = e.target.value === "" ? undefined : Math.round(Number(e.target.value) * 20) / 20;
+                  setMember(name, { speed: v === undefined || Number.isNaN(v) ? undefined : Math.min(1.2, Math.max(0.7, v)) });
+                }}
+              />
+              <span className="text-ink-500">0.7-1.2; empty: the style&apos;s pace (ASMR 0.85, sleep 0.9)</span>
+            </label>
           </div>
         );
       })}

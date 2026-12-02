@@ -1518,17 +1518,31 @@ def chapter_words(minutes: float, *, style: str, sfx_density: str) -> int:
     return int(minutes * wpm * WORDS_SHARE.get(sfx_density, WORDS_SHARE["medium"]))
 
 
+# The writer's guidance for a style (the chapter call): ASMR is paced with
+# long silences and has nothing sudden in it.
+STYLE_GUIDES = {
+    "asmr": (
+        "ASMR style: pace it with silence. Put a [short pause] or [long pause] between sentences (about 1-2 "
+        "seconds), a (pause 3) to (pause 5) between paragraphs, and a longer (pause 6) or more at the end of "
+        "the chapter; let the pauses grow slightly longer toward the end of the story. Nothing sudden: no "
+        "exclamation marks, no raised-voice or shouting tags ([shouts], [louder], [excited]), no laughter, and "
+        "no alarms, bells, crashes, bangs or anything sharp in the sound cues: only soft, distant, gentle sounds."
+    ),
+}
+
+
 def story_chapter_request(*, premise: str, outline: dict, index: int, minutes: float, style: str,
                           sfx_density: str, previous: str = "") -> str:
     """The user message of one chapter call."""
     chapters = outline.get("chapters") or []
     this = chapters[index] if 0 <= index < len(chapters) else {}
     words = chapter_words(minutes, style=style, sfx_density=sfx_density)
+    guide = STYLE_GUIDES.get((style or "").lower(), "")
     return (
         f"Write chapter {index + 1} of {len(chapters)} of this audio story in the script markup: about "
         f"{words} spoken words (about {minutes:g} minutes read aloud with its sound cues and pauses; "
         "stay at or under it). Only the script lines: no heading. Or reply with exactly REFUSED_MINOR or "
-        "DECLINED.\n\n"
+        "DECLINED.\n\n" + (f"{guide}\n\n" if guide else "")
         + json.dumps({"premise": premise, "title": outline.get("title") or "", "style": style or "any",
                       "sound_effects": SFX_DENSITY_WORDS.get(sfx_density, SFX_DENSITY_WORDS["medium"]),
                       "cast": outline.get("cast") or [], "chapters": chapters,
@@ -1547,6 +1561,12 @@ AUDIO_SCRIPT_ACTIONS: dict[str, str] = {
            "help the listener picture the scene.",
     "sleep": "Slow it down for sleep: calmer wording, longer sentences, (pause N) cues and [slowly] or [softly] "
              "tags; no sudden sounds or tension.",
+    "reduce_sfx": "Reduce the sound effects: thin out the [sfx: ...] cues. Keep the ones that matter to the scene, "
+                  "merge repeated or back-to-back cues of the same sound into one, and drop the clutter. Change "
+                  "nothing else: every spoken line, tag, pause and bed stays exactly as written.",
+    "slower": "Slow the pace: rewrite the text to read slower, with shorter sentences and more natural pause tags "
+              "([short pause], [long pause]) between them. Add no new content: the same events, details, lines "
+              "and cues.",
 }
 # The longest rewrite kept of one Enhance call on a script (a chapter can be
 # lengthened).

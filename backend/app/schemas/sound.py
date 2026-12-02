@@ -61,6 +61,19 @@ class CastVoice(BaseModel):
     seed: Optional[int] = Field(default=None, ge=0, le=4294967295)
     voice_settings: Optional[VoiceSettings] = None
     loudness: Optional[float] = Field(default=None, ge=-40, le=-10)
+    # How fast the character reads (ElevenLabs speed): 0.7-1.2 in steps of
+    # 0.05; none: the style's pace (sound_estimate.voice_speed).
+    speed: Optional[float] = Field(default=None, ge=0.7, le=1.2)
+
+    @field_validator("speed")
+    @classmethod
+    def _speed(cls, v: Optional[float]) -> Optional[float]:
+        if v is None:
+            return v
+        steps = round(v / 0.05)
+        if abs(steps * 0.05 - v) > 1e-6:
+            raise ValueError("a speed goes in steps of 0.05 (0.7 to 1.2)")
+        return round(steps * 0.05, 2)
 
     @field_validator("voice_id")
     @classmethod
@@ -119,7 +132,7 @@ class ResumeIn(BaseModel):
 
 
 class EnhanceIn(BaseModel):
-    action: Literal["tighten", "lengthen", "asmr", "sfx", "sleep"]
+    action: Literal["tighten", "lengthen", "asmr", "sfx", "sleep", "reduce_sfx", "slower"]
     scope: Literal["selection", "chapter", "story"] = "selection"
     start: Optional[int] = Field(default=None, ge=0)
     end: Optional[int] = Field(default=None, ge=0)

@@ -29,6 +29,8 @@ export const ENHANCE_ACTIONS: { id: StoryEnhanceAction; label: string; hint: str
   { id: "asmr", label: "Whisper / ASMR", hint: "Add whisper tags and close detail" },
   { id: "sfx", label: "Add sound cues", hint: "Add [sfx: …] cues and ambience" },
   { id: "sleep", label: "Slow for sleep", hint: "Calmer wording and pauses" },
+  { id: "reduce_sfx", label: "Reduce SFX", hint: "Fewer sound cues: keep the important ones" },
+  { id: "slower", label: "Slower pace", hint: "Shorter sentences and more pauses, nothing new" },
 ];
 
 export const usd = (n: number) => (n > 0 && n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`);
