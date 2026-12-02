@@ -1132,3 +1132,41 @@ def test_downloads_are_attachments_with_an_ascii_name(auth_client, calls):  # no
     cd = auth_client.get(f"{part}&download=1").headers["content-disposition"]
     assert 'filename="nuit-d-ete-chapter-02.m4a"' in cd, cd
     assert auth_client.get(mp3).headers["content-disposition"].startswith("inline")
+
+
+# ---------- review on the PR ----------
+
+
+def test_the_block_list_works_with_a_relative_data_folder(tmp_path, monkeypatch):
+    """The default data folder is relative (./data): the concat demuxer reads a
+    relative entry from the list's own folder, so the list holds absolute
+    paths (a relative one would have its prefix doubled and fail)."""
+    from app.services import audio_mix
+
+    monkeypatch.chdir(tmp_path)
+    scratch = Path("data/sound/stories/1/tmp/render-1")
+    scratch.mkdir(parents=True)
+    paths = [Path(_tone(scratch / f"b{n:05d}.wav", 0.5)) for n in range(2)]
+    lst = audio_mix.concat_list(paths, scratch / "master.list.txt")
+    assert all(Path(line[len("file '"):-1]).is_absolute() for line in lst.read_text().splitlines())
+    joined = tmp_path / "joined.wav"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy",
+                    str(joined)], check=True)
+    assert int(_audio(_probe(joined))["duration_ts"]) == SR
+
+
+def test_the_mix_key_changes_with_the_length_and_the_chapter_titles():
+    """A trailing pause or a renamed chapter changes the files without
+    changing a take: the finished render must show as out of date."""
+    from app.services import audio_mix
+
+    events = [audio_mix.Event(start=0.5, dur=1.0, kind="voice", path="/takes/a.wav")]
+
+    def tl(length: float, title: str) -> "audio_mix.Timeline":
+        return audio_mix.Timeline(events=events, length=length,
+                                  chapters=[audio_mix.ChapterSpan(index=0, title=title, start=0.0, end=length)])
+
+    base = audio_mix.mix_key(tl(4.0, "One"), "cozy")
+    assert audio_mix.mix_key(tl(4.0, "One"), "cozy") == base
+    assert audio_mix.mix_key(tl(6.0, "One"), "cozy") != base
+    assert audio_mix.mix_key(tl(4.0, "Two"), "cozy") != base

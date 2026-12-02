@@ -331,11 +331,15 @@ def input_chain(i: int, start: float, e: Event, soft: Optional[tuple[float, floa
 
 def mix_key(tl: Timeline, style: str) -> str:
     """What a render's audio is made of, hashed: a finished render whose key
-    isn't the story's now is out of date."""
+    isn't the story's now is out of date. The length and the chapters count
+    too: a trailing pause or a renamed chapter changes the files without
+    changing a take."""
     name, prof = profile_for(style)
     soft = sound_clips.SFX_MIX.get((style or "").lower())
     parts = [MIX_VERSION, name, prof, prof["lead_in"], prof["tail"], sorted(pan_gains().items()), soft,
-             [(e.path, int(round(e.start * 1000)), e.kind, e.pan, e.soft) for e in tl.events]]
+             [(e.path, int(round(e.start * 1000)), e.kind, e.pan, e.soft) for e in tl.events],
+             tl.samples,
+             [(c.index, c.title, samples(c.start), samples(c.end)) for c in tl.chapters]]
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
@@ -479,7 +483,10 @@ def mix_blocks(tl: Timeline, scratch: Path, style: str, *, run: Runner = plain_r
 
 
 def concat_list(paths: list[Path], out: Path) -> Path:
-    out.write_text("".join("file '" + str(p).replace("'", "'\\''") + "'\n" for p in paths))
+    """The concat demuxer's list. Absolute paths: the demuxer reads a relative
+    entry from the list's own folder, so a relative data folder (./data)
+    would have its prefix doubled."""
+    out.write_text("".join("file '" + str(Path(p).resolve()).replace("'", "'\\''") + "'\n" for p in paths))
     return out
 
 
