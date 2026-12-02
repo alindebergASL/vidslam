@@ -192,7 +192,7 @@ export function ClipsPanel({
   const hasScript = story.parsed.voiced_chars > 0 || story.parsed.sfx > 0;
   const missing = remaining?.missing ?? 0;
   const stale = remaining?.stale ?? 0;
-  const locked = generating || scripting || !!busy;
+  const locked = generating || scripting || story.status === "rendering" || !!busy;
   const chapters = data?.chapters ?? [];
   const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
 

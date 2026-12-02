@@ -160,6 +160,11 @@ class Settings(BaseSettings):
     elevenlabs_story_model_id: str = "eleven_v4"
     # Longest audio story (minutes) the Sound Studio writes and voices.
     sound_story_max_minutes: int = 90
+    # The master of a rendered story (services/audio_mix.py), by style:
+    # [integrated loudness LUFS, true peak dBTP]; "default" for every other
+    # style. Quieter for listening in bed.
+    sound_master_targets: dict[str, list[float]] = {
+        "asmr": [-28.0, -3.0], "sleep": [-26.0, -2.0], "default": [-20.0, -1.5]}
     elevenlabs_base_url: str = "https://api.elevenlabs.io/v1"
 
     # S3-backed object storage (optional, for production deploys). When

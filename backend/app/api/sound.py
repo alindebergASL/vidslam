@@ -15,6 +15,13 @@ Cancel stops it before its next paid call and Resume makes only what is
 missing. A clip or cue is regenerated, and a preview made, in the request
 under the same per-story lock. Everything that will be voiced or prompted
 is checked before anything is claimed or paid (sound_clips.prepare).
+
+Render (services/audio_mix.py): free (the clips already made, mixed,
+mastered and exported). Refused (409) while any clip of the current script
+is missing, outdated or flagged with no usable audio, while the story is
+busy, or while a cancelled clip is still being made; nothing else renders
+or generates while it runs. Its files are streamed and downloaded with
+Range support.
 """
 from __future__ import annotations
 
@@ -37,12 +44,14 @@ from ..schemas.sound import (
     ParseIn,
     PreviewIn,
     RegenerateIn,
+    RenderIn,
     ResumeIn,
     StoryCreate,
     StoryUpdate,
     WriteIn,
 )
 from ..services import (
+    audio_mix,
     content_mode,
     prompting,
     provider_gate,
@@ -253,6 +262,10 @@ def update_story(story_id: int, body: StoryUpdate, db: Session = Depends(get_db)
             story.claim_token = ""
         if story.status == "draft" and text.strip():
             story.status = "ready"
+        elif story.status == "completed":
+            # A rendered story whose script changed isn't finished any more
+            # (its renders stay, marked as from an older version).
+            story.status = "ready"
     story.title, story.premise, story.settings_json = title, premise, settings
     if body.target_minutes is not None:
         story.target_minutes = body.target_minutes
@@ -271,11 +284,14 @@ def delete_story(story_id: int, db: Session = Depends(get_db)) -> Response:
     story = _get(db, story_id)
     _not_busy(story)
     _not_in_flight(story)
-    # Its clips go with it (SQLite may not cascade); the shared sound cache stays.
+    # Its clips and renders go with it (SQLite may not cascade); the shared
+    # sound cache stays.
     db.query(models.SoundClip).filter(models.SoundClip.story_id == story_id).delete(synchronize_session=False)
+    db.query(models.SoundRender).filter(models.SoundRender.story_id == story_id).delete(synchronize_session=False)
     db.delete(story)
     db.commit()
-    # Its takes and preview (not sound_clips.story_dir, which makes the folder).
+    # Its takes, preview and renders (not sound_clips.story_dir, which makes
+    # the folder).
     shutil.rmtree(get_settings().data_path / "sound" / "stories" / str(int(story_id)), ignore_errors=True)
     return Response(status_code=204)
 
@@ -382,6 +398,15 @@ def resume(story_id: int, body: Optional[ResumeIn] = None, db: Session = Depends
         if clips and writer:
             raise HTTPException(422, "Both the writer and the clips can be resumed; say which (task).")
         task = sound_studio.CLIPS_KEY if clips else sound_studio.WRITER_KEY
+        if not clips and not writer and audio_mix.can_resume(db, story) is not None:
+            task = sound_studio.RENDER_KEY
+    if task == sound_studio.RENDER_KEY:
+        last = audio_mix.can_resume(db, story)
+        if last is None:
+            raise HTTPException(409, "Nothing to resume: no render of this story stopped part-way.")
+        # The same render again: the chapters already mixed are reused.
+        files = last.files_json or {}
+        return _queue_render(db, story, str(files.get("format") or "m4a"), bool(files.get("per_chapter")))
     if task == sound_studio.CLIPS_KEY:
         if not clips:
             raise HTTPException(409, "Nothing to resume: no clips run of this story stopped part-way.")
@@ -661,6 +686,66 @@ def preview_audio(story_id: int, db: Session = Depends(get_db)) -> FileResponse:
     if path is None:
         raise HTTPException(404, "no preview yet")
     return FileResponse(str(path), media_type="audio/mpeg")
+
+
+# ---------- render: mix, master, export (free) ----------
+
+
+def _queue_render(db: Session, story: models.SoundStory, fmt: str, per_chapter: bool) -> dict:
+    _not_busy(story)
+    _not_in_flight(story)
+    try:
+        render, job_id = audio_mix.start(db, story, fmt, per_chapter)
+    except audio_mix.RenderBlocked as e:
+        raise HTTPException(409, str(e)) from None
+    except LookupError as e:
+        raise HTTPException(409, str(e)) from None
+    db.refresh(render)
+    db.refresh(story)
+    return {"story_id": story.id, "job_id": job_id, "status": "enqueued", "price": {"currency": "USD", "total": 0.0},
+            "render": audio_mix.render_out(render, story)}
+
+
+@router.get("/stories/{story_id}/render/estimate")
+def render_estimate(story_id: int, format: str = "m4a", db: Session = Depends(get_db)) -> dict:  # noqa: A002
+    """What a render costs ($0) and what would block it now."""
+    if format not in audio_mix.FORMATS:
+        raise HTTPException(422, f"unknown format {format!r}")
+    return audio_mix.estimate(db, _get(db, story_id), format)
+
+
+@router.post("/stories/{story_id}/render", status_code=202, dependencies=[Depends(rate_limit("generation"))])
+def render(story_id: int, body: Optional[RenderIn] = None, db: Session = Depends(get_db)) -> dict:
+    """Mix, master and export the whole story (a job; no paid call). A clip
+    that isn't ready is a 409 pointing to Generate; nothing is claimed."""
+    body = body or RenderIn()
+    return _queue_render(db, _get(db, story_id), body.format, body.per_chapter)
+
+
+@router.get("/stories/{story_id}/renders")
+def list_renders(story_id: int, db: Session = Depends(get_db)) -> dict:
+    """The story's renders (newest first), the progress of one running and
+    whether a stopped one can be resumed."""
+    return audio_mix.renders_out(db, _get(db, story_id))
+
+
+@router.get("/stories/{story_id}/renders/{render_id}/files/{name}")
+def render_file(story_id: int, render_id: int, name: str, download: bool = False,
+                db: Session = Depends(get_db)) -> FileResponse:
+    """A file of a finished render: streamed (Range requests answered with
+    206) or, with ?download=1, as an attachment."""
+    r = db.get(models.SoundRender, render_id)
+    if r is None or r.story_id != story_id or r.status != "completed":
+        raise HTTPException(404, "render not found")
+    found = audio_mix.file_path(story_id, r, name)
+    if found is None:
+        raise HTTPException(404, "file not found")
+    path, media_type = found
+    story = db.get(models.SoundStory, story_id)
+    title = "".join(ch if ch.isalnum() or ch in " -_" else "-" for ch in (story.title if story else "") or "story")
+    filename = f"{title.strip()[:60] or 'story'} - {name}" if download else name
+    return FileResponse(str(path), media_type=media_type, filename=filename,
+                        content_disposition_type="attachment" if download else "inline")
 
 
 # ---------- the sound effects tool and the library ----------

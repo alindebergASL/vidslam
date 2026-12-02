@@ -387,6 +387,23 @@ def story_enhance_job(story_id: int, claim_token: str = "") -> None:
         db.close()
 
 
+def story_render_job(story_id: int, claim_token: str = "") -> None:
+    """Sound Studio: mix, master and export a story (queued by POST
+    /api/sound/stories/{id}/render with the story claimed 'rendering'). No
+    paid call is made. Cancelled or replaced while queued: does nothing."""
+    from ..services import audio_mix, sound_studio
+
+    db = SessionLocal()
+    try:
+        if not sound_studio.consume_claim(db, story_id, claim_token, status="rendering"):
+            db.rollback()
+            return
+        db.commit()
+        audio_mix.render_story(db, story_id, sound_studio.running_token(claim_token))
+    finally:
+        db.close()
+
+
 def story_clips_job(story_id: int, claim_token: str = "") -> None:
     """Sound Studio: make a story's voice clips and sound effects (queued by
     POST /api/sound/stories/{id}/generate or /resume with the story claimed

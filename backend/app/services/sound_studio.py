@@ -45,8 +45,9 @@ log = logging.getLogger("avs.sound_studio")
 # A story a job is working on: no edit, no second job.
 BUSY = ("scripting", "generating", "rendering")
 # The statuses a claim holds: the writer and Enhance ('scripting'), the
-# clips (services/sound_clips.py: 'generating').
-CLAIMED = ("scripting", "generating")
+# clips (services/sound_clips.py: 'generating'), the render
+# (services/audio_mix.py: 'rendering').
+CLAIMED = ("scripting", "generating", "rendering")
 STYLES = tuple(story_script.WPM_BY_STYLE)
 # Styles left out on a clean deployment (romance-type presets).
 ADULT_STYLES = ("romance",)
@@ -60,6 +61,10 @@ TASK_KEY = "task"
 CLIPS_KEY = "clips"
 REGEN_KEY = "regenerate"
 PREVIEW_KEY = "preview"
+# Sound Studio PR4a (services/audio_mix.py): the render job. Not resumable
+# as a story task (a Cancel gives the story back as it was); the render
+# itself is resumed from its cached chapter mixes.
+RENDER_KEY = "render"
 # Tasks Cancel or a stopped worker leave 'cancelled' / 'failed' with a Resume.
 RESUMABLE_TASKS = (WRITER_KEY, CLIPS_KEY)
 # progress_json: the task and previous status a regenerate or preview lock
@@ -466,6 +471,18 @@ def cancel(db: Session, story: models.SoundStory) -> dict:
             error = str(held.get("error") or "")
         else:
             error = story.error or ""
+    if task == RENDER_KEY:
+        # The render (services/audio_mix.py): it stops before its next
+        # chapter; its row says so at once (a render still waiting in the
+        # queue never runs). Resume reuses the chapters already mixed.
+        rid = (progress.get(RENDER_KEY) or {}).get("id")
+        if rid:
+            from .audio_mix import STOPPED_NOTE
+
+            db.query(models.SoundRender).filter(
+                models.SoundRender.id == int(rid), models.SoundRender.status.in_(("queued", "rendering"))
+            ).update({"status": "cancelled", "error": STOPPED_NOTE}, synchronize_session=False)
+        progress[RENDER_KEY] = {**(progress.get(RENDER_KEY) or {}), "outcome": "cancelled"}
     waiting = not (story.claim_token or "").startswith(RUNNING)
     S = models.SoundStory
     # A running job keeps its generation (its call in flight is still
@@ -1394,6 +1411,16 @@ def sweep(db: Session, *, now: datetime, limit, heartbeat) -> dict:  # noqa: ANN
         elif progress.get(TASK_KEY) == ENHANCE_KEY:
             to = _back_to(progress)
             progress[ENHANCE_KEY] = {**(progress.get(ENHANCE_KEY) or {}), "status": "failed", "error": STOPPED}
+        elif progress.get(TASK_KEY) == RENDER_KEY:
+            # A render a dead worker left: the story goes back to what it
+            # was, the render fails (Resume reuses its mixed chapters).
+            to = _back_to(progress)
+            rid = (progress.get(RENDER_KEY) or {}).get("id")
+            progress[RENDER_KEY] = {**(progress.get(RENDER_KEY) or {}), "outcome": "failed", "error": STOPPED}
+            if rid:
+                db.query(models.SoundRender).filter(
+                    models.SoundRender.id == int(rid), models.SoundRender.status.in_(("queued", "rendering"))
+                ).update({"status": "failed", "error": STOPPED}, synchronize_session=False)
         res = db.execute(update(S).where(S.id == story.id, S.status == story.status,
                                          S.updated_at == story.updated_at)
                          .values(status=to, error=STOPPED if to == "failed" else "", claim_token="",
@@ -1402,7 +1429,8 @@ def sweep(db: Session, *, now: datetime, limit, heartbeat) -> dict:  # noqa: ANN
             db.rollback()
             continue
         db.refresh(story)
-        story_event(db, story, "failed", error=STOPPED)
+        story_event(db, story, "failed", error=STOPPED,
+                    detail="Render" if progress.get(TASK_KEY) == RENDER_KEY else "")
         db.commit()
         out["failed"] += 1
     return out
@@ -1440,6 +1468,11 @@ def to_out(story: models.SoundStory, *, full: bool = True) -> dict:
     from . import sound_clips
 
     out["clips"] = sound_clips.progress_out(story)
+    r = progress.get(RENDER_KEY) or {}
+    # The render running now (services/audio_mix.py; GET .../renders lists them).
+    out["render"] = {"running": story.status == "rendering" and progress.get(TASK_KEY) == RENDER_KEY,
+                     "id": r.get("id"), "done": int(r.get("done") or 0), "total": int(r.get("total") or 0),
+                     "stage": r.get("stage") or "", "format": r.get("format") or ""}
     out["cast_voices"] = dict(story.cast_json or {})
     if full:
         out["script_text"] = story.script_text or ""
