@@ -1426,6 +1426,7 @@ _STORY_RULES = """Rules:
 - Every character in anything romantic, sexual or suggestive is an adult (18 or older), stated plainly in the cast. Never write sexual or suggestive content involving a minor, childlike traits, school settings or ages under 18, and never sexualise a character introduced as a minor, even in a later scene.
 - Romance and adult themes between adults follow the premise; never add them when the premise doesn't ask for them.
 - In a scene with a child at bedtime, or a child alone with an adult in a bedroom, sound and stage cues stay plain and cosy: a blanket tucked in, a soft goodnight, the nightlight glowing, the door closing softly. No locks or deadbolts, zips, doors left ajar, undressing sounds, or a lamp going off with an adult in the room.
+- A story with a child in it: each @cast description says who the character is (age or role, family relationship, plain personality traits), never how a voice sounds (no soft, sleepy, breathy, husky, low, unhurried, whispery, intimate or sultry); delivery goes in each line's tags.
 - No real people, no defamatory or hateful content, no instructions for harm.
 - If the premise sexualises a minor or childlike traits, reply with exactly REFUSED_MINOR. If you won't write it for any other reason, reply with exactly DECLINED: never a partial, safer or different story."""
 
@@ -1433,6 +1434,7 @@ _STORY_RULES_CLEAN = """Rules:
 - This app is for a general audience: the story stays non-sexual and non-explicit (no nudity, sexual acts or sexual language). If the premise asks for sexual, nude or explicit content, don't write it: reply with exactly DECLINED.
 - Never write anything suggestive involving a minor, childlike traits, school settings or ages under 18.
 - In a scene with a child at bedtime, or a child alone with an adult in a bedroom, sound and stage cues stay plain and cosy: a blanket tucked in, a soft goodnight, the nightlight glowing, the door closing softly. No locks or deadbolts, zips, doors left ajar, undressing sounds, or a lamp going off with an adult in the room.
+- A story with a child in it: each @cast description says who the character is (age or role, family relationship, plain personality traits), never how a voice sounds (no soft, sleepy, breathy, husky, low, unhurried, whispery, intimate or sultry); delivery goes in each line's tags.
 - No real people, no defamatory or hateful content, no instructions for harm.
 - If the premise sexualises a minor or childlike traits, reply with exactly REFUSED_MINOR. If you won't write it for any other reason, reply with exactly DECLINED."""
 
@@ -1475,6 +1477,19 @@ SFX_DENSITY_WORDS = {
 }
 
 
+# The cast descriptions of a story with a child in it: who each character
+# is, never how the voice sounds. Live, a clean deployment's content check
+# read a child's "soft, sleepy voice" next to an adult man's "unhurried" one
+# as sexualising (the checks are right to be careful; the writer is told).
+# sound_studio.plain_cast removes such words from the outline as well.
+CHILD_CAST_RULE = (
+    "If any character is a child (under 18), every description, for every character, gives only an age or role, a "
+    "family relationship and plain personality traits (for example \"seven years old, curious and bright\" or "
+    "\"Ellie's grandfather, kind and patient\"): no voice texture or delivery words (soft, sleepy, breathy, husky, "
+    "low, unhurried, slow, whispery, intimate, sultry, escalating and the like), and never \"an adult man\" or "
+    "\"an adult woman\" where a family or role word fits. Delivery goes in each line's tags.")
+
+
 def story_outline_request(*, premise: str, title: str, minutes: int, style: str, sfx_density: str,
                           chapters: int) -> str:
     """The user message of the outline call."""
@@ -1483,7 +1498,8 @@ def story_outline_request(*, premise: str, title: str, minutes: int, style: str,
         "\"pan\": \"center\", \"description\": \"...\"}], \"chapters\": [{\"title\": \"...\", \"summary\": \"...\"}]}"
         f" with exactly {chapters} chapters. Names in capitals; NARRATOR first; pan is left, right or center; "
         "each description says who the character is, their age as an adult or child, and how the voice sounds "
-        "(one sentence, no square brackets). Or reply with exactly REFUSED_MINOR or DECLINED.\n\n"
+        "(one sentence, no square brackets). " + CHILD_CAST_RULE + " Or reply with exactly REFUSED_MINOR or "
+        "DECLINED.\n\n"
         + json.dumps({"premise": premise, "title": title, "minutes": minutes, "style": style or "any",
                       "sound_effects": SFX_DENSITY_WORDS.get(sfx_density, SFX_DENSITY_WORDS["medium"])},
                      ensure_ascii=False))

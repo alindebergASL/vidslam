@@ -707,6 +707,61 @@ def outline_refusal(data: object, text: str = "") -> Optional[str]:
 _NAME_OK = re.compile(r"^[A-Z][A-Z0-9 .'\-]{0,39}$")
 
 
+# Voice texture and delivery words: kept out of the cast descriptions of a
+# story with a child in it (openrouter_chat.CHILD_CAST_RULE); delivery goes
+# in each line's tags.
+_VOICE_WORD_RE = re.compile(
+    r"\b(?:soft(?:ly)?|sleepy|drowsy|breathy|breathless|husky|low|deep|unhurried|slow(?:ly)?|whisper(?:y|ing|ed)?|"
+    r"intimate|sultry|sensual|seductive|escalating|hushed|murmur(?:ing|ed)?|silky|velvety|smoky|throaty|purring|"
+    r"gentle|gently|warm|tender|lilting|dreamy|languid)\b", re.I)
+# The voice wording inside a phrase: "whose voice is bright and clear",
+# "who speaks slowly", "speaks in a hush", "soft-spoken", "voice", "tone".
+_VOICE_PHRASE_RE = re.compile(
+    r"\b(?:whose|with\s+(?:an?|her|his|their))\s+(?:voice|tone|delivery)\b.*$"
+    r"|\b(?:who\s+)?(?:speaks|speaking|talks|talking|sounds?)\b.*$"
+    r"|\b[\w]+-spoken\b|\b(?:voice|voiced|tone|delivery)\b", re.I)
+
+
+def _cast_has_child(cast: list[dict], premise: str = "") -> bool:
+    from .minor_check import minor_hint
+
+    parts = [premise] + [f"{c.get('name')}: {c.get('description') or ''}" for c in cast]
+    return any(minor_hint(p) for p in parts if (p or "").strip())
+
+
+def plain_cast(desc: str) -> str:
+    """A cast description with what a voice sounds like taken out: the
+    voice wording ("with a soft, sleepy voice", "whose voice is bright",
+    "speaks slowly", "soft-spoken") and any delivery word are removed, and
+    everything else in the same phrase stays ("a soft-spoken seven-year-old
+    girl" -> "a seven-year-old girl"). Who the character is (age, role,
+    relationship, traits) is never lost: if the result no longer says a
+    child is there and the original did, the original is kept with only its
+    voice wording and delivery words taken out. A description only about
+    the voice becomes empty."""
+    from .minor_check import minor_hint
+
+    text = " ".join(str(desc or "").split())
+    if not text:
+        return text
+    # "with a soft, sleepy voice" spans a comma: taken out whole first.
+    rest = re.sub(r"\s*\b(?:with|has|in)\s+(?:an?|her|his|their)\s+[^;.]*?\b(?:voice|tone)\b", "", text,
+                  flags=re.I).strip(" ,;")
+    out = []
+    for c in re.split(r"\s*[,;]\s*", rest):
+        c = _VOICE_PHRASE_RE.sub(" ", c)
+        c = " ".join(_VOICE_WORD_RE.sub(" ", c).split())
+        c = re.sub(r"^(?:and|but|with)\b\s*", "", c, flags=re.I)
+        c = re.sub(r"(?:\s+\b(?:and|but|with|who|whose|is|an?|the))+$", "", c, flags=re.I).strip(" ,;.-")
+        if c and not re.fullmatch(r"(?:an?|the|and|with|who|is)", c, re.I):
+            out.append(c)
+    plain = ", ".join(out).rstrip(".")
+    if minor_hint(text) and not minor_hint(plain):
+        kept = _VOICE_WORD_RE.sub(" ", re.sub(r"\b[\w]+-spoken\b|\b(?:voice|tone)\b", " ", text, flags=re.I))
+        plain = " ".join(kept.split()).strip(" ,;.-")
+    return plain
+
+
 def read_outline(reply: str, chapters: int, *, text: str = "", model: str = "") -> dict:
     """The writer's outline, checked and trimmed: a title, a cast of at most
     12 (NARRATOR first), exactly `chapters` chapters. A refusal wrapped in
@@ -739,6 +794,9 @@ def read_outline(reply: str, chapters: int, *, text: str = "", model: str = "") 
     if story_script.NARRATOR not in seen:
         cast.insert(0, {"name": story_script.NARRATOR, "pan": "center", "description": "calm adult narrator"})
     cast = cast[:12]
+    if _cast_has_child(cast, text):
+        for c in cast:
+            c["description"] = plain_cast(c["description"])
     raw = [c for c in data.get("chapters") or [] if isinstance(c, dict)]
     out_ch = []
     for i in range(chapters):
