@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/Toaster";
-import { usd } from "@/components/sound/shared";
+import { isBusy, usd } from "@/components/sound/shared";
 import {
   api,
   errorText,
@@ -192,7 +192,7 @@ export function ClipsPanel({
   const hasScript = story.parsed.voiced_chars > 0 || story.parsed.sfx > 0;
   const missing = remaining?.missing ?? 0;
   const stale = remaining?.stale ?? 0;
-  const locked = generating || scripting || story.status === "rendering" || !!busy;
+  const locked = isBusy(story.status) || !!busy;
   const chapters = data?.chapters ?? [];
   const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
 
@@ -370,8 +370,9 @@ function CueBlock({
   const flagged = b.state === "flagged";
   return (
     <li
+      id={`clip-${b.key}`}
       className={clsx(
-        "rounded-lg border p-2 text-sm",
+        "rounded-lg border p-2 text-sm scroll-mt-4",
         flagged ? "border-amber-500/50 bg-amber-500/5" : "border-ink-700 bg-ink-900/40"
       )}
     >

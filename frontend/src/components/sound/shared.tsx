@@ -41,6 +41,12 @@ export function fmtMinutes(seconds: number): string {
   return `${m < 10 ? m.toFixed(1) : Math.round(m)} min`;
 }
 
+/** A job holds the story (writing or Enhance, the clips, the render): no
+ *  edit, no other job, no delete. */
+export function isBusy(status: string | null | undefined): boolean {
+  return status === "scripting" || status === "generating" || status === "rendering";
+}
+
 export function storyStatusLabel(status: string, task?: string | null): string {
   if (status === "scripting") return task === "enhance" ? "Enhancing" : "Writing";
   if (status === "generating")

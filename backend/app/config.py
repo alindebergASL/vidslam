@@ -160,11 +160,18 @@ class Settings(BaseSettings):
     elevenlabs_story_model_id: str = "eleven_v4"
     # Longest audio story (minutes) the Sound Studio writes and voices.
     sound_story_max_minutes: int = 90
-    # The master of a rendered story (services/audio_mix.py), by style:
-    # [integrated loudness LUFS, true peak dBTP]; "default" for every other
-    # style. Quieter for listening in bed.
-    sound_master_targets: dict[str, list[float]] = {
-        "asmr": [-28.0, -3.0], "sleep": [-26.0, -2.0], "default": [-20.0, -1.5]}
+    # The master of a rendered story (services/audio_mix.py), by profile:
+    # integrated loudness I (LUFS), true peak TP (dBTP), and the silence
+    # before the first sound (lead_in) and after the last (tail), seconds.
+    # A style not listed uses sound_master_profile_of, else "default".
+    sound_master_profiles: dict[str, dict[str, float]] = {
+        "asmr": {"I": -28.0, "TP": -3.0, "lead_in": 3.0, "tail": 10.0},
+        "sleep": {"I": -26.0, "TP": -2.0, "lead_in": 3.0, "tail": 15.0},
+        "default": {"I": -20.0, "TP": -1.5, "lead_in": 0.5, "tail": 2.0}}
+    sound_master_profile_of: dict[str, str] = {"whisper": "asmr", "meditation": "sleep"}
+    # Where a [left] / [right] voice sits (left gain, right gain of a mono
+    # voice; constant power, as the centre's -3 dB per channel). Every style.
+    sound_pan_gains: dict[str, list[float]] = {"left": [0.894, 0.447], "right": [0.447, 0.894]}
     elevenlabs_base_url: str = "https://api.elevenlabs.io/v1"
 
     # S3-backed object storage (optional, for production deploys). When

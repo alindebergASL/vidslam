@@ -111,7 +111,9 @@ if [[ -d "$DATA_DIR" ]]; then
   log "mirroring $DATA_DIR"
   excludes=(--exclude '.readyz-*' --exclude '*.partial' --exclude 'tmp/')
   if $is_s3; then
-    aws s3 sync --only-show-errors --delete "${excludes[@]}" "$DATA_DIR/" "$TARGET/data/"
+    # S3 excludes match the whole key: a render's scratch folder deep in a
+    # story's folder (sound/stories/<id>/tmp/) is skipped too.
+    aws s3 sync --only-show-errors --delete "${excludes[@]}" --exclude '*/tmp/*' "$DATA_DIR/" "$TARGET/data/"
   else
     # -rt, not -a: object-backed file systems may not keep owners/permissions,
     # and restoring sets them anyway.

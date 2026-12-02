@@ -375,8 +375,10 @@ def active(db: Session, *, studio_limit: int = 5) -> dict:
             stage = "Making a preview" if task == "preview" else "Regenerating a clip"
         elif st.status == "rendering" and task == "render":
             r = (st.progress_json or {}).get("render") or {}
-            stage = (f"Rendering ({int(r.get('done') or 0)} of {int(r['total'])} chapters)"
-                     if r.get("total") else "Rendering")
+            step = str(r.get("step") or "")
+            stage = (f"Rendering (part {int(r.get('blocks_done') or 0) + 1} of {int(r['blocks_total'])})"
+                     if step == "mixing" and r.get("blocks_total") else
+                     f"Rendering ({step})" if step and step not in ("queued", "planning") else "Rendering")
         elif st.status != "scripting":
             stage = st.status.capitalize()
         elif task == "enhance":

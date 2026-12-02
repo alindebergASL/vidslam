@@ -126,17 +126,17 @@ class WriteIn(BaseModel):
 
 
 class ResumeIn(BaseModel):
-    # Which stopped task to resume: the writer, the clips run or the render
-    # (its chapters already mixed are reused). Left out, the one that can be
-    # resumed (a 422 when the writer and the clips both can).
-    task: Optional[Literal["writer", "clips", "render"]] = None
+    # Which stopped task to resume: the writer or the clips run. Left out,
+    # the one that can be resumed (a 422 when both can).
+    task: Optional[Literal["writer", "clips"]] = None
 
 
 class RenderIn(BaseModel):
-    """A render of the whole story (free: the clips already made, mixed)."""
+    """A render of the whole story (free: the clips already made, mixed).
+    M4A and MP3 are always made."""
 
-    format: Literal["m4a", "mp3", "wav"] = "m4a"
-    # One file per chapter too.
+    wav: bool = False
+    # One file per chapter too (M4A and MP3).
     per_chapter: bool = False
 
 

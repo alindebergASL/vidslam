@@ -387,10 +387,12 @@ def story_enhance_job(story_id: int, claim_token: str = "") -> None:
         db.close()
 
 
-def story_render_job(story_id: int, claim_token: str = "") -> None:
+def story_render_job(story_id: int, wav: bool = False, per_chapter: bool = False, claim_token: str = "") -> None:
     """Sound Studio: mix, master and export a story (queued by POST
     /api/sound/stories/{id}/render with the story claimed 'rendering'). No
-    paid call is made. Cancelled or replaced while queued: does nothing."""
+    paid call, no check. Its SoundRender row is made once the claim is
+    taken: cancelled or replaced while queued, it does nothing and leaves
+    no row."""
     from ..services import audio_mix, sound_studio
 
     db = SessionLocal()
@@ -399,7 +401,8 @@ def story_render_job(story_id: int, claim_token: str = "") -> None:
             db.rollback()
             return
         db.commit()
-        audio_mix.render_story(db, story_id, sound_studio.running_token(claim_token))
+        audio_mix.render_story(db, story_id, sound_studio.running_token(claim_token), wav=bool(wav),
+                               per_chapter=bool(per_chapter))
     finally:
         db.close()
 

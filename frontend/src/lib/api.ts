@@ -1852,7 +1852,7 @@ export type SoundStorySummary = {
   /** The voices and sounds (a clips run): progress, and whether its Resume applies. */
   clips: StoryClipsProgress;
   /** The render running now, if any. */
-  render?: { running: boolean; id: number | null; done: number; total: number; stage: string; format: string };
+  render?: StoryRenderProgress;
   /** How each character is voiced (NAME → its own choice). */
   cast_voices: Record<string, CastVoice>;
   created_at: string | null;
@@ -2001,63 +2001,84 @@ export type StoryEstimate = {
   minutes: number;
 };
 
-/** A finished render's file: the whole story, a chapter, or chapters.txt (WAV). */
+/** A finished render's file: the whole story (chapter null) or one chapter. */
 export type StoryRenderFile = {
-  name: string;
-  kind: "main" | "chapter" | "chapters";
+  format: "m4a" | "mp3" | "wav";
   chapter: number | null;
-  size: number;
-  media_type: string;
+  index?: number;
+  title?: string;
+  bytes: number | null;
+  /** Seconds. */
+  duration: number | null;
+  /** Stream it; add &download=1 to save it. */
   url: string;
 };
 
-export type StoryRenderFormat = "m4a" | "mp3" | "wav";
-
-/** One render of a story (free: the clips already made, mixed, mastered and exported). */
+/** One render of a story (free: the clips already made, mixed, mastered, exported). */
 export type StoryRender = {
   id: number;
-  /** queued | rendering | completed | failed | cancelled */
+  /** rendering | completed | failed | cancelled */
   status: string;
-  format: StoryRenderFormat | "";
-  per_chapter: boolean;
-  script_version: number;
-  /** Rendered from the script as it is now. */
-  current?: boolean;
   error: string;
-  /** Seconds. */
+  script_version: number;
+  /** Made from other takes, timing or settings than the story has now (render again). */
+  outdated?: boolean;
   duration: number | null;
-  /** Bytes of the whole-story file. */
-  size: number | null;
+  /** M4A and MP3 always; WAV on request. */
   files: StoryRenderFile[];
+  /** One file per chapter and format, on request. */
+  chapter_files: StoryRenderFile[];
+  chapters_txt: { url: string; bytes: number | null } | null;
   chapters: { index: number; title: string; start: number; end: number }[];
-  loudness: { I: number | null; TP: number | null; LRA: number | null; target_I: number; target_TP: number; preset: string } | null;
-  /** The whole-story file (stream it; add ?download=1 to save it). */
-  url: string | null;
-  mixed?: number | null;
-  reused?: number | null;
-  master_reused?: boolean;
+  loudness: {
+    profile: string;
+    target_I: number;
+    target_TP: number;
+    in: { I: number | null; LRA: number | null; TP: number | null };
+    out: { I: number | null; LRA: number | null; TP: number | null };
+    gain_db: number;
+    sample_rate: number;
+    passes: number;
+  } | null;
+  wav: boolean;
+  per_chapter: boolean;
   created_at: string | null;
   updated_at: string | null;
 };
 
+export type StoryRenderProgress = {
+  running: boolean;
+  render_id: number | null;
+  /** planning | mixing | mastering | measuring | checking | encoding M4A ... */
+  step: string;
+  blocks_done: number;
+  blocks_total: number;
+  /** The chapter being mixed (1-based). */
+  chapter: number;
+};
+
 export type StoryRenders = {
-  renders: StoryRender[];
-  progress: { running: boolean; id: number | null; done: number; total: number; stage: string; format: string };
-  can_resume: boolean;
-  formats: StoryRenderFormat[];
+  /** The newest finished render, if any. */
+  render: StoryRender | null;
+  /** The newest render whatever its outcome (a failed or cancelled one says why). */
+  last: StoryRender | null;
+  progress: StoryRenderProgress;
 };
 
 /** What a render costs ($0) and what would block it now. */
 export type StoryRenderEstimate = CostEstimate & {
-  blockers: { key: string; kind: string; state: string; chapter: number; lines: number[] }[];
+  blockers: { key: string; kind: string; chapter: number; lines: number[]; speaker: string; text: string; reason: string }[];
   /** Why it can't render now ("" when it can). */
   blocked: string;
   can_render: boolean;
-  chapters: number;
+  /** Takes marked to check that are used as they are. */
+  flagged_used: number;
+  warnings: string[];
   duration: number;
-  chapters_mixed: number;
-  reuses_master: boolean;
-  flagged: number;
+  chapters: number;
+  profile: string;
+  sizes: { m4a: number; mp3: number; wav: number; per_chapter: number };
+  disk: { free: number; needed: number; ok: boolean };
 };
 
 export type StoryEnhanceResult =
@@ -2977,8 +2998,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ replace }),
     }),
-  /** Resume one stopped task: the writer, the clips run, or the render. */
-  resumeStory: (id: number, task: "writer" | "clips" | "render") =>
+  /** Resume one stopped task: the writer, or the clips run. */
+  resumeStory: (id: number, task: "writer" | "clips") =>
     req<{ story_id: number; job_id: string; status: string; price: CallPrice }>(`/api/sound/stories/${id}/resume`, {
       method: "POST",
       body: JSON.stringify({ task }),
@@ -3023,16 +3044,18 @@ export const api = {
     `${API_BASE}/api/sound/stories/${id}/preview/audio${v ? `?v=${encodeURIComponent(v)}` : ""}`,
 
   // Sound Studio: the render of a story (free)
-  storyRenderEstimate: (id: number, format: StoryRenderFormat) =>
-    req<StoryRenderEstimate>(`/api/sound/stories/${id}/render/estimate?format=${encodeURIComponent(format)}`),
-  renderStory: (id: number, body: { format: StoryRenderFormat; per_chapter: boolean }) =>
-    req<{ story_id: number; job_id: string; status: string; render: StoryRender }>(`/api/sound/stories/${id}/render`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
+  storyRenderEstimate: (id: number, opts: { wav: boolean; per_chapter: boolean }) =>
+    req<StoryRenderEstimate>(
+      `/api/sound/stories/${id}/render/estimate?wav=${opts.wav ? "true" : "false"}&per_chapter=${opts.per_chapter ? "true" : "false"}`
+    ),
+  renderStory: (id: number, body: { wav: boolean; per_chapter: boolean }) =>
+    req<{ story_id: number; job_id: string; status: string; price: { currency: string; total: number } }>(
+      `/api/sound/stories/${id}/render`,
+      { method: "POST", body: JSON.stringify(body) }
+    ),
   storyRenders: (id: number) => req<StoryRenders>(`/api/sound/stories/${id}/renders`),
-  /** A render file's URL (from the API), made absolute; `download` saves it. */
-  renderFileUrl: (path: string, download = false) => `${API_BASE}${path}${download ? "?download=1" : ""}`,
+  /** A render file's URL (from the API), made absolute. */
+  renderFileUrl: (path: string) => `${API_BASE}${path}`,
 
   // Sound Studio: the effects tool and the library
   effectsEstimate: (body: EffectsRequest) =>

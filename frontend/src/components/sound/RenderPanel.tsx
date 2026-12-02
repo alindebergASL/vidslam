@@ -1,45 +1,64 @@
 "use client";
-import clsx from "clsx";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/Toaster";
-import { fmtMinutes } from "@/components/sound/shared";
+import { fmtMinutes, isBusy } from "@/components/sound/shared";
+import { downloadFile } from "@/lib/download";
 import {
   api,
   errorText,
   type SoundStory,
-  type StoryRender,
   type StoryRenderEstimate,
-  type StoryRenderFormat,
+  type StoryRenderFile,
   type StoryRenders,
 } from "@/lib/api";
-
-const FORMATS: { id: StoryRenderFormat; label: string; hint: string }[] = [
-  { id: "m4a", label: "M4A", hint: "AAC 192k, with chapter markers (podcast and audiobook apps)" },
-  { id: "mp3", label: "MP3", hint: "192k, with chapter markers" },
-  { id: "wav", label: "WAV", hint: "24-bit, large; chapter times in chapters.txt" },
-];
 
 export function fmtBytes(n: number | null | undefined): string {
   if (!n) return "";
   if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
-  return `${(n / (1024 * 1024)).toFixed(n < 100 * 1024 * 1024 ? 1 : 0)} MB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(n < 100 * 1024 * 1024 ? 1 : 0)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
-export function fmtClock(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
+export function fmtClock(seconds: number | null | undefined): string {
+  const s = Math.max(0, Math.round(seconds ?? 0));
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   const ss = String(s % 60).padStart(2, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
+const STEP_LABEL: Record<string, string> = {
+  queued: "Waiting to start…",
+  planning: "Getting ready…",
+  measuring: "Measuring the loudness…",
+  mastering: "Mastering…",
+  checking: "Checking the master…",
+  "encoding M4A": "Making the M4A…",
+  "encoding MP3": "Making the MP3…",
+  "encoding WAV": "Making the WAV…",
+};
+
+function stepLabel(step: string, chapter: number): string {
+  if (step === "mixing") return chapter ? `Mixing chapter ${chapter}…` : "Mixing…";
+  if (step.startsWith("encoding chapter")) return "Making the chapter files…";
+  return STEP_LABEL[step] ?? "Rendering…";
+}
+
+/** The file's name when saved: "<story>.<ext>" or "<story> - chapter N.<ext>". */
+function saveName(title: string, f: StoryRenderFile): string {
+  const base = (title || "story").replace(/[\\/:*?"<>|\n\r\t]+/g, " ").trim().slice(0, 80) || "story";
+  return f.chapter ? `${base} - chapter ${f.chapter}` : base;
+}
+
 /**
- * The finished story: Render mixes the clips already made (free), masters
- * them to the style's loudness and exports M4A, MP3 or WAV with chapter
- * markers. Shows what blocks a render (clips not made yet), the progress
- * chapter by chapter with Cancel / Resume, then a player with the chapters
- * to seek to and the downloads.
+ * The finished story: Render mixes the clips already made, evens the volume
+ * out for the style and exports M4A and MP3 with chapter markers (WAV and a
+ * file per chapter on request). Free: no voice or sound is made again. Shows
+ * what blocks a render (each linked to its clip), warnings and the disk it
+ * needs, then the progress with Cancel, then a player with the chapters to
+ * seek to and the downloads. A render made from other takes than the story
+ * has now is marked out of date.
  */
 export function RenderPanel({
   story,
@@ -52,35 +71,39 @@ export function RenderPanel({
   onChanged: () => void;
 }) {
   const toast = useToast();
-  const [format, setFormat] = useState<StoryRenderFormat>("m4a");
+  const [wav, setWav] = useState(false);
   const [perChapter, setPerChapter] = useState(false);
   const [est, setEst] = useState<StoryRenderEstimate | null>(null);
   const [data, setData] = useState<StoryRenders | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
-  const [shown, setShown] = useState<number | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
 
   const rendering = story.status === "rendering" && story.task === "render";
-  const otherJob = (story.status === "scripting" || story.status === "generating") && !rendering;
+  const storyBusy = isBusy(story.status);
+  const locked = storyBusy || !!busy;
   const live = story.render;
 
   const loadSeq = useRef(0);
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     try {
-      const [e, r] = await Promise.all([api.storyRenderEstimate(story.id, format), api.storyRenders(story.id)]);
+      // While a job holds the story nothing can render: the estimate waits.
+      const [e, r] = await Promise.all([
+        storyBusy ? Promise.resolve(null) : api.storyRenderEstimate(story.id, { wav, per_chapter: perChapter }),
+        api.storyRenders(story.id),
+      ]);
       if (seq !== loadSeq.current) return;
-      setEst(e);
+      if (e) setEst(e);
       setData(r);
     } catch {
       /* the editor shows its own errors */
     }
-  }, [story.id, format]);
+  }, [story.id, wav, perChapter, storyBusy]);
 
   useEffect(() => {
     load();
-  }, [load, story.script_version, story.status, story.updated_at, live?.done, story.clips.done]);
+  }, [load, story.script_version, story.status, story.updated_at, live?.step]);
 
   const run = async (key: string, fn: () => Promise<unknown>, ok?: string) => {
     setBusy(key);
@@ -106,18 +129,15 @@ export function RenderPanel({
 
   const go = () => {
     setConfirm(false);
-    run("render", () => api.renderStory(story.id, { format, per_chapter: perChapter }));
+    run("render", () => api.renderStory(story.id, { wav, per_chapter: perChapter }));
   };
 
   const cancel = () => run("cancel", () => api.cancelStory(story.id), "Cancelled");
-  const resume = () => run("resume", () => api.resumeStory(story.id, "render"));
 
-  const done = (data?.renders ?? []).filter((r) => r.status === "completed");
-  const current: StoryRender | null = done.find((r) => r.id === shown) ?? done[0] ?? null;
-  const last = data?.renders[0] ?? null;
-  const stopped = last && (last.status === "failed" || last.status === "cancelled") ? last : null;
-  const pct = live && live.total ? Math.round((live.done / live.total) * 100) : 0;
-  const locked = rendering || otherJob || !!busy;
+  const save = async (f: StoryRenderFile) => {
+    const ok = await downloadFile(api.renderFileUrl(f.url), saveName(story.title, f), f.format);
+    if (!ok) toast.error("Couldn't download the file; allow pop-ups and try again.");
+  };
 
   const seek = (t: number) => {
     const el = audio.current;
@@ -125,6 +145,19 @@ export function RenderPanel({
     el.currentTime = t;
     void el.play().catch(() => {});
   };
+
+  const goToClip = (key: string) => {
+    const el = document.getElementById(`clip-${key}`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    else toast.info("Show every chapter in the clip list to see this clip.");
+  };
+
+  const done = data?.render ?? null;
+  const last = data?.last ?? null;
+  const stopped = last && last.id !== done?.id && (last.status === "failed" || last.status === "cancelled") ? last : null;
+  const m4a = done?.files.find((f) => f.format === "m4a") ?? null;
+  const pct = live && live.blocks_total ? Math.round((live.blocks_done / live.blocks_total) * 100) : 0;
+  const pctShown = live?.step === "mixing" ? Math.max(pct, 3) : live?.step && live.step !== "planning" ? 100 : 3;
 
   return (
     <section className="card p-3 mb-4" aria-labelledby="render-h">
@@ -134,87 +167,101 @@ export function RenderPanel({
             Render
           </h2>
           <p className="text-xs text-ink-400">
-            Mixes the clips already made, evens out the volume for the style and exports the story. Free.
+            Mixes the clips already made, evens the volume out for the style and makes M4A and MP3 files with chapters.
+            Free.
           </p>
         </div>
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="text-xs flex flex-col gap-1">
-            <span className="text-ink-400">Format</span>
-            <select
-              className="input text-xs"
-              value={format}
-              disabled={locked}
-              onChange={(e) => setFormat(e.target.value as StoryRenderFormat)}
-            >
-              {FORMATS.map((f) => (
-                <option key={f.id} value={f.id} title={f.hint}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="text-xs inline-flex items-center gap-1">
+            <input type="checkbox" checked={wav} disabled={locked} onChange={(e) => setWav(e.target.checked)} />
+            WAV too
           </label>
-          <label className="text-xs inline-flex items-center gap-1 pb-2">
-            <input type="checkbox" checked={perChapter} disabled={locked} onChange={(e) => setPerChapter(e.target.checked)} />
-            A file per chapter too
+          <label className="text-xs inline-flex items-center gap-1">
+            <input
+              type="checkbox"
+              checked={perChapter}
+              disabled={locked}
+              onChange={(e) => setPerChapter(e.target.checked)}
+            />
+            A file per chapter
           </label>
           {rendering ? (
             <button type="button" className="btn-ghost" disabled={busy === "cancel"} onClick={cancel}>
               Cancel
             </button>
           ) : (
-            <>
-              {data?.can_resume && stopped && (
-                <button type="button" className="btn-ghost" disabled={locked} onClick={resume}>
-                  Resume render
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={locked || !est || !est.can_render}
-                onClick={askRender}
-                title={est?.blocked || undefined}
-              >
-                {busy === "render" ? "Starting…" : "Render ($0)"}
-              </button>
-            </>
+            <button
+              type="button"
+              className={done && !done.outdated ? "btn-ghost" : "btn-primary"}
+              disabled={locked || !est || !est.can_render}
+              onClick={askRender}
+              title={est?.blocked || undefined}
+            >
+              {busy === "render" ? "Starting…" : done ? "Render again ($0)" : "Render ($0)"}
+            </button>
           )}
         </div>
       </div>
 
-      {est && !est.can_render && !rendering && (
-        <p className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-          {est.blocked}
-        </p>
-      )}
-      {est && est.can_render && (
-        <p className="mt-2 text-xs text-ink-400">
-          {est.chapters} chapter{est.chapters === 1 ? "" : "s"} · about {fmtMinutes(est.duration)}
-          {est.reuses_master
-            ? " · already mixed: only the export is made"
-            : est.chapters_mixed
-              ? ` · ${est.chapters_mixed} chapter${est.chapters_mixed === 1 ? "" : "s"} already mixed`
-              : ""}
-          {est.flagged ? ` · ${est.flagged} flagged clip${est.flagged === 1 ? "" : "s"} used as they are` : ""}
-        </p>
+      {est && !rendering && (
+        <div className="mt-2 flex flex-col gap-1 text-xs">
+          {est.blockers.length > 0 && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-200">
+              <p>
+                {est.blockers.length} clip{est.blockers.length === 1 ? " isn't" : "s aren't"} ready to render:
+              </p>
+              <ul className="mt-1 flex flex-col gap-0.5">
+                {est.blockers.slice(0, 8).map((b) => (
+                  <li key={b.key}>
+                    <button type="button" className="underline text-left" onClick={() => goToClip(b.key)}>
+                      line {b.lines[0] ?? "?"}
+                      {b.speaker ? ` (${b.speaker})` : b.kind === "sfx" ? " (sound effect)" : ""}
+                    </button>
+                    : {b.reason}
+                  </li>
+                ))}
+                {est.blockers.length > 8 && <li>…and {est.blockers.length - 8} more</li>}
+              </ul>
+            </div>
+          )}
+          {est.blockers.length === 0 && est.blocked && (
+            <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-200">
+              {est.blocked}
+            </p>
+          )}
+          {est.warnings.map((w) => (
+            <p key={w} className="text-sky-300">
+              {w}
+            </p>
+          ))}
+          {est.flagged_used > 0 && (
+            <p className="text-amber-300">
+              {est.flagged_used} clip{est.flagged_used === 1 ? "" : "s"} marked to check will be used as{" "}
+              {est.flagged_used === 1 ? "it is" : "they are"}.
+            </p>
+          )}
+          {est.duration > 0 && (
+            <p className="text-ink-400">
+              About {fmtMinutes(est.duration)}, {est.chapters} chapter{est.chapters === 1 ? "" : "s"} · M4A about{" "}
+              {fmtBytes(est.sizes.m4a)}, MP3 about {fmtBytes(est.sizes.mp3)}
+              {wav ? `, WAV about ${fmtBytes(est.sizes.wav)}` : ""}
+              {perChapter ? `, chapter files about ${fmtBytes(est.sizes.per_chapter)}` : ""}
+              {!est.disk.ok
+                ? ` · not enough disk space (about ${fmtBytes(est.disk.needed)} needed, ${fmtBytes(est.disk.free)} free)`
+                : ""}
+            </p>
+          )}
+        </div>
       )}
 
       {rendering && (
         <div className="mt-3" aria-live="polite">
           <div className="flex justify-between text-xs text-ink-300">
-            <span>
-              {live?.stage === "mastering"
-                ? "Mastering…"
-                : live?.stage === "exporting"
-                  ? "Exporting…"
-                  : live?.total
-                    ? `Mixing chapter ${Math.min(live.done + 1, live.total)} of ${live.total}`
-                    : "Starting…"}
-            </span>
-            <span className="text-ink-400">Chapters already mixed are kept if you cancel.</span>
+            <span>{stepLabel(live?.step ?? "", live?.chapter ?? 0)}</span>
+            <span className="text-ink-400">Cancel stops it at once; rendering again is free.</span>
           </div>
           <div className="mt-1 h-2 rounded bg-ink-800 overflow-hidden">
-            <div className="h-full bg-violet-500 transition-all" style={{ width: `${Math.max(pct, 3)}%` }} />
+            <div className="h-full bg-violet-500 transition-all" style={{ width: `${pctShown}%` }} />
           </div>
         </div>
       )}
@@ -226,89 +273,85 @@ export function RenderPanel({
         </p>
       )}
 
-      {current && current.url && (
+      {done && m4a && (
         <div className="mt-3 border-t border-ink-800 pt-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-ink-300">
-            {done.length > 1 && (
-              <select
-                className="input text-xs"
-                aria-label="Render"
-                value={current.id}
-                onChange={(e) => setShown(Number(e.target.value))}
-              >
-                {done.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.format.toUpperCase()} · {r.created_at ? new Date(r.created_at + "Z").toLocaleString() : `#${r.id}`}
-                  </option>
-                ))}
-              </select>
-            )}
-            <span className="font-semibold text-ink-100">{current.format.toUpperCase()}</span>
-            {current.duration ? <span>{fmtClock(current.duration)}</span> : null}
-            {current.size ? <span>{fmtBytes(current.size)}</span> : null}
-            {current.loudness?.I != null && (
-              <span title={`Target ${current.loudness.target_I} LUFS, peaks under ${current.loudness.target_TP} dBTP`}>
-                {current.loudness.I.toFixed(1)} LUFS
+          {done.outdated && (
+            <p className="mb-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+              Out of date: the clips or settings changed since this render. Render again to hear them.
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-3 text-xs text-ink-300">
+            <span>{fmtClock(done.duration)}</span>
+            {done.loudness?.out?.I != null && (
+              <span title={`Target ${done.loudness.target_I} LUFS, peaks under ${done.loudness.target_TP} dBTP`}>
+                {done.loudness.out.I.toFixed(1)} LUFS
               </span>
             )}
-            {current.current === false && <span className="text-sky-300">from an older version of the script</span>}
-            <a className="btn-ghost text-xs" href={api.renderFileUrl(current.url, true)}>
-              Download
-            </a>
+            {done.created_at && <span>Made {new Date(done.created_at + "Z").toLocaleString()}</span>}
           </div>
-          {current.format !== "wav" || (current.size ?? 0) < 400 * 1024 * 1024 ? (
-            <audio
-              ref={audio}
-              key={current.id}
-              controls
-              preload="metadata"
-              className="mt-2 w-full"
-              src={api.renderFileUrl(current.url)}
-            />
-          ) : (
-            <p className="mt-2 text-xs text-ink-400">This WAV is too large to play here; download it instead.</p>
-          )}
-          {current.chapters.length > 0 && (
+          <audio ref={audio} key={done.id} controls preload="metadata" className="mt-2 w-full" src={api.renderFileUrl(m4a.url)} />
+          {done.chapters.length > 0 && (
             <ol className="mt-2 flex flex-col gap-1 text-xs">
-              {current.chapters.map((c) => {
-                const file = current.files.find((f) => f.kind === "chapter" && f.chapter === c.index);
-                return (
-                  <li key={c.index} className="flex flex-wrap items-center gap-2">
-                    <button type="button" className="underline text-ink-200" onClick={() => seek(c.start)}>
-                      {fmtClock(c.start)}
-                    </button>
-                    <span className={clsx("text-ink-300")}>{c.title}</span>
-                    <span className="text-ink-500">{fmtClock(c.end - c.start)}</span>
-                    {file && (
-                      <a className="underline text-ink-400" href={api.renderFileUrl(file.url, true)}>
-                        {file.name} ({fmtBytes(file.size)})
-                      </a>
-                    )}
-                  </li>
-                );
-              })}
+              {done.chapters.map((c) => (
+                <li key={`${c.index}-${c.start}`} className="flex flex-wrap items-center gap-2">
+                  <button type="button" className="underline text-ink-200 tabular-nums" onClick={() => seek(c.start)}>
+                    {fmtClock(c.start)}
+                  </button>
+                  <span className="text-ink-300">{c.title}</span>
+                  <span className="text-ink-500">{fmtClock(c.end - c.start)}</span>
+                </li>
+              ))}
             </ol>
           )}
-          {current.files
-            .filter((f) => f.kind === "chapters")
-            .map((f) => (
-              <a key={f.name} className="mt-1 inline-block text-xs underline text-ink-400" href={api.renderFileUrl(f.url, true)}>
-                {f.name}
-              </a>
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+            {done.files.map((f) => (
+              <button key={f.format} type="button" className="btn-ghost text-xs" onClick={() => save(f)}>
+                {f.format.toUpperCase()} · {fmtBytes(f.bytes)} · {fmtClock(f.duration)}
+              </button>
             ))}
+            {done.chapters_txt && (
+              <a className="underline text-ink-400" href={api.renderFileUrl(done.chapters_txt.url)} target="_blank" rel="noreferrer">
+                chapters.txt
+              </a>
+            )}
+          </div>
+          {done.chapter_files.length > 0 && (
+            <details className="mt-2 text-xs">
+              <summary className="cursor-pointer text-ink-300">Chapter files</summary>
+              <ul className="mt-1 flex flex-col gap-1">
+                {done.chapter_files.map((f) => (
+                  <li key={`${f.format}-${f.chapter}`} className="flex flex-wrap items-center gap-2">
+                    <button type="button" className="underline text-ink-200" onClick={() => save(f)}>
+                      {f.chapter}. {f.title} ({f.format.toUpperCase()})
+                    </button>
+                    <span className="text-ink-500">
+                      {fmtBytes(f.bytes)} · {fmtClock(f.duration)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </div>
       )}
 
       {confirm && est && (
         <Dialog onClose={() => setConfirm(false)} title="Render the story?">
           <p className="text-sm text-ink-300">
-            The clips already made are mixed chapter by chapter, evened out to the style&apos;s loudness and exported as{" "}
-            {format.toUpperCase()}
+            The clips already made are mixed, evened out to the style&apos;s loudness and exported as M4A and MP3
+            {wav ? ", WAV" : ""}
             {perChapter ? ", with a file per chapter" : ""}. Nothing is paid for: no voice or sound is made again.
+            {done ? " This replaces the render you have now." : ""}
           </p>
+          {est.flagged_used > 0 && (
+            <p className="text-sm mt-2 text-amber-300">
+              {est.flagged_used} clip{est.flagged_used === 1 ? "" : "s"} marked to check will be used as{" "}
+              {est.flagged_used === 1 ? "it is" : "they are"}.
+            </p>
+          )}
           <p className="text-sm mt-3">
-            Price: <strong className="text-ink-100">$0.00</strong> · {est.chapters} chapter{est.chapters === 1 ? "" : "s"},
-            about {fmtMinutes(est.duration)}.
+            Price: <strong className="text-ink-100">$0.00</strong> · about {fmtMinutes(est.duration)}, {est.chapters}{" "}
+            chapter{est.chapters === 1 ? "" : "s"}.
           </p>
           <div className="mt-4 flex justify-end gap-2">
             <button type="button" className="btn-ghost" onClick={() => setConfirm(false)}>
