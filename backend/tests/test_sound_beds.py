@@ -214,12 +214,14 @@ def test_the_plan_has_one_bed_clip_per_prompt_the_preset_and_the_music():
     assert len(rain.occurrences) == 2 and len(rain.lines) == 2
     assert rain.length == sound_clips.BED_UNIT_SECONDS == 30.0 and not rain.music
     assert rain.asset_key == sound_clips.sfx_key(rain.sent_prompt, 30.0, True, sound_clips.sound_model())
-    assert rain.fingerprint == sound_estimate.cue_fingerprint(
-        Item(kind="bed", action="start", layer="ambience", prompt="rain on a cabin roof"))
+    rain_cue = Item(kind="bed", action="start", layer="ambience", prompt="rain on a cabin roof")
+    assert rain.fingerprint == sound_clips.bed_fingerprint(rain_cue) != sound_estimate.cue_fingerprint(rain_cue)
+    # How it is made is in it: another sound model is another take.
+    assert sound_clips.bed_fingerprint(rain_cue, "other/model") != rain.fingerprint
     assert rain.cost == pytest.approx(0.10)
     score = [c for c in clips if c.kind == "music"]
     assert len(score) == 1 and score[0].key == sound_clips.MUSIC_KEY and score[0].sent_prompt == MUSIC
-    assert score[0].fingerprint == sound_estimate.music_fingerprint(MUSIC) and score[0].parts == [60.0]
+    assert score[0].fingerprint == sound_clips.music_clip_fingerprint(MUSIC) and score[0].parts == [60.0]
     # Beds and music aren't on the clock.
     from app.services import audio_mix
 
@@ -580,6 +582,60 @@ def test_the_budget_stops_the_music_part_way_and_resume_pays_only_the_rest(auth_
     assert row.cost_usd == pytest.approx(4 * 0.05) and abs(row.duration_seconds - 60.0) < 1.0
     _render(auth_client, sid)
     assert _renders(auth_client, sid)["render"]["status"] == "completed" and len(_spend("music")) == 4
+
+
+def test_shared_music_parts_are_priced_once(auth_client, calls, music, monkeypatch):  # noqa: F811
+    # A music bed and the story's music with the same prompt send the same
+    # parts: priced (and paid) once, so a budget for one set is enough.
+    from app.services import spend
+
+    text = QUIET.replace("# One\n", f"# One\n@bed music \"{MUSIC}\"\n")
+    s = _new(auth_client, script_text=text, settings={"style": "cozy", "music_prompt": MUSIC})
+    est = auth_client.post("/api/sound/estimate", json={"story_id": s["id"]}).json()
+    gen = [line for line in est["generate"]["lines"] if line["item"].startswith("Music")]
+    assert [(line["qty"], line["cost"]) for line in gen] == [(1, 0.05)]
+    # One set of parts in the total (the voices aside); the budget below
+    # covers that, not two sets.
+    voices = sum(line["cost"] for line in est["generate"]["lines"] if line["unit"] == "char")
+    assert est["generate"]["total"] == pytest.approx(voices + 0.05) and voices + 0.10 > 0.06
+    full = [line for line in est["full"]["lines"] if line["item"].startswith("Music")]
+    assert [line["qty"] for line in full] == [1]
+    monkeypatch.setattr(spend, "_all_mocked", lambda: False)
+    assert auth_client.put("/api/spend/budget", json={"monthly_usd": 0.06, "hard_stop": True,
+                                                      "alert_pcts": []}).status_code == 200
+    _generate(auth_client, s["id"])
+    assert _story(auth_client, s["id"])["status"] == "ready" and len(music["calls"]) == 1
+
+
+@pytest.mark.parametrize("change", ["model", "seconds"])
+def test_a_new_music_model_or_length_makes_the_music_again(auth_client, calls, music, monkeypatch,  # noqa: F811
+                                                          change):
+    from app.config import get_settings
+    from app.services import sound_clips
+
+    s = _made(auth_client, BEDS, music_prompt=MUSIC)
+    sid = s["id"]
+    assert auth_client.get(f"/api/sound/stories/{sid}/render/estimate").json()["can_render"]
+    if change == "model":
+        # Another music model (as from the mock to a real provider).
+        monkeypatch.setattr(sound_clips, "music_model", lambda: "elevenlabs/another-music-model")
+        # The ambience beds' sound model too.
+        monkeypatch.setattr(sound_clips, "sound_model", lambda: "another-sound-model")
+    else:
+        monkeypatch.setattr(get_settings(), "sound_music_seconds", 40.0)
+    est = auth_client.post("/api/sound/estimate", json={"story_id": sid}).json()["generate"]
+    assert any(line["item"].startswith("Music") for line in est["lines"]), est
+    if change == "model":
+        assert any(line["item"].startswith("Ambience beds (2") for line in est["lines"]), est
+    r = auth_client.post(f"/api/sound/stories/{sid}/render", json={})
+    assert r.status_code == 409 and "the story's music: changed since it was made: Generate" in r.json()["detail"]
+    calls_before = len(music["calls"])
+    _generate(auth_client, sid)
+    assert _story(auth_client, sid)["status"] == "ready" and len(music["calls"]) == calls_before + 1
+    if change == "seconds":
+        assert music["calls"][-1]["seconds"] == 40.0
+    _render(auth_client, sid)
+    assert _renders(auth_client, sid)["render"]["status"] == "completed"
 
 
 # ---------- 4. what blocks a render ----------

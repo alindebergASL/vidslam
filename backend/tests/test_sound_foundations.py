@@ -527,13 +527,14 @@ def test_estimate_matches_a_hand_calculation():
 
 
 def test_estimate_counts_generated_clips_as_free():
-    from app.services import sound_estimate, story_script
+    from app.services import sound_clips, sound_estimate, story_script
 
     doc = story_script.parse(_STORY, clean=False, max_minutes=90)
     fp = sound_estimate.cue_fingerprint
     hello = fp(doc.speech()[0], _CAST, {})
     door = fp(doc.sfx()[0], _CAST, {})
-    rain = fp(next(i for i in doc.items if i.kind == "bed"), _CAST, {})
+    # A bed's clip fingerprint carries how it is made too (PR4b).
+    rain = sound_clips.bed_fingerprint(next(i for i in doc.items if i.kind == "bed"))
     full = sound_estimate.estimate(doc, {}, cast=_CAST)
     est = sound_estimate.estimate(doc, {}, cast=_CAST, done_fingerprints={hello, door, rain})
     by = _by_unit(est)

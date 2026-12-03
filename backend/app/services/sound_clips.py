@@ -318,6 +318,34 @@ def bed_key(layer: str, sent_prompt: str) -> str:
     return "b" + hashlib.sha1(f"{layer}\0{_norm_prompt(sent_prompt)}".encode("utf-8")).hexdigest()[:23]
 
 
+def _made_with(base: str, model: str, seconds: float, loop: bool, parts: list[float]) -> str:
+    """A bed's or the music's fingerprint: what it says (`base`) and how it
+    is made (the model and its route, the length, loop and the parts), so
+    a take made another way (another model, a mock take on a real
+    provider, another length) is made again, as a sound effect's is."""
+    return sound_estimate._digest(base, "made-with", str(model or ""), round(float(seconds), 2), bool(loop),
+                                  [round(float(p), 1) for p in parts])
+
+
+def bed_fingerprint(item: Item, model: Optional[str] = None) -> str:
+    """The fingerprint of a bed clip (`item`: its @bed cue with the prompt
+    as sent): the bed's own (sound_estimate.cue_fingerprint) and how it is
+    made: an ambience bed's sound model and BED_UNIT_SECONDS loop, a music
+    bed's music model, length and parts."""
+    base = sound_estimate.cue_fingerprint(item)
+    if item.layer == "music":
+        secs = music_seconds()
+        return _made_with(base, music_model(), secs, True, music_parts(secs))
+    return _made_with(base, sound_model() if model is None else model, BED_UNIT_SECONDS, True, [])
+
+
+def music_clip_fingerprint(prompt: str) -> str:
+    """The fingerprint of the story's music: its prompt
+    (sound_estimate.music_fingerprint), the music model, length and parts."""
+    secs = music_seconds()
+    return _made_with(sound_estimate.music_fingerprint(prompt), music_model(), secs, True, music_parts(secs))
+
+
 def last_heard(doc: StoryDoc) -> int:
     """The index of the story's last item that is heard (a line with words
     or a sound cue), -1 for none: a bed cue after it is never mixed."""
@@ -625,7 +653,7 @@ def build(doc: StoryDoc, cast: Optional[dict] = None, settings: Optional[dict] =
         parts = music_parts(secs)
         clip = Clip(key=MUSIC_KEY, kind="music", chapter=0, seq=10 ** 9 + 1, item=item, item_keys=[], lines=[],
                     model=music_model(), sent_prompt=prompt, layer="music", length=secs, parts=parts,
-                    fingerprint=sound_estimate.music_fingerprint(prompt),
+                    fingerprint=music_clip_fingerprint(prompt),
                     cost=len(parts) * float(get_settings().cost_music_per_generation))
         clips.append(clip)
     return clips
@@ -635,12 +663,11 @@ def _bed_clip(key: str, it: Item, sent: str, seq: int, model: str) -> Clip:
     """A bed clip: an ambience bed is one BED_UNIT_SECONDS seamless loop
     from the sound provider (cached like a sound effect), a music bed a
     piece from the music provider (in parts, as the story's music). The
-    fingerprint is the bed's (sound_estimate.cue_fingerprint) for the
-    prompt as sent."""
+    fingerprint: bed_fingerprint of the prompt as sent."""
     s = get_settings()
     clip = Clip(key=key, kind="bed", chapter=it.chapter, seq=seq, item=it, item_keys=[it.key], lines=[it.line],
                 sent_prompt=sent, layer=it.layer, occurrences=[it],
-                fingerprint=sound_estimate.cue_fingerprint(dataclasses.replace(it, prompt=sent)))
+                fingerprint=bed_fingerprint(dataclasses.replace(it, prompt=sent), model))
     if it.layer == "music":
         clip.model = music_model()
         clip.length = music_seconds()
@@ -951,6 +978,10 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
     beds_n = 0
     music_tracks = 0
     music_parts_n = 0
+    # Music parts are cached by what each part sends: two clips that send
+    # the same parts (a music bed and the story's music with one prompt)
+    # pay for them once.
+    priced_parts: set[str] = set()
     skipped = 0
     stale = 0
     seen: set[str] = set()
@@ -982,13 +1013,14 @@ def estimate(db: Session, story: models.SoundStory, *, clips: Optional[list[Clip
             # (Resume after the budget stopped the music part-way).
             keys_ = music_part_keys(c)
             have = {} if regenerate else _cached_assets(db, keys_)
-            missing = sum(1 for k in keys_ if k not in have)
+            missing = [k for k in keys_ if k not in have and k not in priced_parts]
             if c.fingerprint in made or not missing:
                 skipped += 1
                 continue
             made.add(c.fingerprint)
+            priced_parts.update(missing)
             music_tracks += 1
-            music_parts_n += missing
+            music_parts_n += len(missing)
             continue
         if c.kind == "bed":
             if c.asset_key in seen:

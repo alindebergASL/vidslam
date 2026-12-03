@@ -262,16 +262,18 @@ def estimate(story: Union[StoryDoc, object], settings: Optional[dict] = None, *,
         if not (beds_on and it.kind == "bed" and it.action == "start" and it.prompt and n < heard):
             continue
         sent = dataclasses.replace(it, prompt=sound_clips.soft_prompt(it.prompt, style))
-        if not is_done(sent):
-            (ambience if it.layer == "ambience" else music).add(sent.prompt.lower())
+        if sound_clips.bed_fingerprint(sent) not in done_fps:
+            # By the prompt as sent: the same prompt is the same parts
+            # (made, and priced, once).
+            (ambience if it.layer == "ambience" else music).add(" ".join(sent.prompt.lower().split()))
     preset = sound_clips.bed_preset(settings, style)
     if preset and not any(it.kind == "bed" and it.action == "start" for it in doc.items):
         it = Item(kind="bed", action="start", layer="ambience", prompt=sound_clips.preset_prompt(preset))
-        if not is_done(it):
+        if sound_clips.bed_fingerprint(it) not in done_fps:
             ambience.add(it.prompt.lower())
     extra = str(settings.get("music_prompt") or "").strip()
-    if extra and music_fingerprint(extra) not in done_fps:
-        music.add(extra.lower())
+    if extra and sound_clips.music_clip_fingerprint(extra) not in done_fps:
+        music.add(" ".join(extra.lower().split()))
     if ambience:
         lines.append(_line(f"Ambience beds ({len(ambience)} × 30 s loop)", len(ambience), "sound",
                            s.cost_sound_per_generation))
