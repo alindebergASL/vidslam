@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/Toaster";
 import { cueKindLabel, isBusy, usd } from "@/components/sound/shared";
+import { playsThroughout, shownInPanel } from "@/lib/clipFilter";
 import {
   api,
   errorText,
@@ -206,9 +207,7 @@ export function ClipsPanel({
 
   const blocks = useMemo(() => {
     const all = data?.clips ?? [];
-    return all.filter(
-      (b) => (chapter === "all" || b.chapter === chapter) && (!onlyFlagged || b.state === "flagged")
-    );
+    return all.filter((b) => shownInPanel(b, chapter, onlyFlagged));
   }, [data, chapter, onlyFlagged]);
 
   const hasScript = story.parsed.voiced_chars > 0 || story.parsed.sfx > 0;
@@ -410,7 +409,7 @@ function CueBlock({
               </span>
             )}
             {b.tags && b.tags.length > 0 && <span className="text-violet-300">{b.tags.map((t) => `[${t}]`).join("")}</span>}
-            {b.lines.length > 0 ? (
+            {!playsThroughout(b) ? (
               <span className="text-ink-500">
                 line{b.lines.length > 1 ? "s" : ""} {b.lines.length > 1 ? `${b.lines[0]}–${b.lines[b.lines.length - 1]}` : b.lines[0]}
               </span>

@@ -347,11 +347,17 @@ def music_clip_fingerprint(prompt: str) -> str:
 
 
 def last_heard(doc: StoryDoc) -> int:
-    """The index of the story's last item that is heard (a line with words
-    or a sound cue), -1 for none: a bed cue after it is never mixed."""
-    return max((n for n, it in enumerate(doc.items)
-                if it.kind == "sfx" or (it.kind == "speech" and story_script.silence_seconds(it) is None)),
-               default=-1)
+    """The index of the story's last line with words (a story with none:
+    its last sound cue), -1 for none: a bed cue after it is never heard, so
+    it isn't made or paid for. The same rule as the bus's fade-out
+    (audio_mix.plan_bus fades out from the last line's end, or the last
+    sound's in a story with no lines): a bed cued after the last line, even
+    before a closing sound, would start as the bus fades out or after."""
+    lines = [n for n, it in enumerate(doc.items)
+             if it.kind == "speech" and story_script.silence_seconds(it) is None]
+    if lines:
+        return lines[-1]
+    return max((n for n, it in enumerate(doc.items) if it.kind == "sfx"), default=-1)
 
 
 def preset_prompt(name: str) -> str:
@@ -522,8 +528,8 @@ def build(doc: StoryDoc, cast: Optional[dict] = None, settings: Optional[dict] =
     clips: list[Clip] = []
     run: list[tuple[int, Item]] = []
     # Script beds (settings beds): one clip per layer and prompt as sent,
-    # for the cues that start before the last line or sound (a bed after
-    # it would never be heard: it isn't made or paid for).
+    # for the cues that start before the last line (last_heard: a bed after
+    # it would never be heard, so it isn't made or paid for).
     beds_on = settings.get("beds") is not False
     beds: dict[str, Clip] = {}
     heard = last_heard(doc)
@@ -1896,6 +1902,11 @@ def generate_story(db: Session, story_id: int, gen: str) -> None:
     except (Stopped, sound_studio._Superseded):
         db.rollback()
         log.info("sound story %s: clips stopped (cancelled or claimed again)", story_id)
+        # Cancelled: what it paid up to here (a music part made before the
+        # stop included) shows in its cost; a newer claim owns the story.
+        sound_studio._held(db.query(models.SoundStory), story_id, gen).update(
+            {"actual_cost": _actual(db, story_id)}, synchronize_session=False)
+        db.commit()
     except BudgetReached:
         db.rollback()
         finish("failed", BUDGET_REACHED)
@@ -1909,11 +1920,24 @@ def generate_story(db: Session, story_id: int, gen: str) -> None:
 
 
 def _actual(db: Session, story_id: int) -> float:
+    """What the story has paid: its takes' costs, and the music parts it
+    paid for that no take counts yet (a Cancel or the budget stopped the
+    music part-way: the parts made are cached and paid, but there is no
+    take until Resume, or ever when the prompt is edited instead). Once a
+    take counts a part (its paid_asset_ids), it is counted there only."""
     from sqlalchemy import func
 
-    total = db.query(func.coalesce(func.sum(models.SoundClip.cost_usd), 0.0)).filter(
-        models.SoundClip.story_id == story_id).scalar()
-    return round(float(total or 0.0), 4)
+    total = float(db.query(func.coalesce(func.sum(models.SoundClip.cost_usd), 0.0)).filter(
+        models.SoundClip.story_id == story_id).scalar() or 0.0)
+    parts = (db.query(models.SoundAsset.id, models.SoundAsset.cost_usd)
+             .filter(models.SoundAsset.story_id == story_id, models.SoundAsset.kind == "music",
+                     models.SoundAsset.cost_usd > 0).all())
+    if parts:
+        claimed = {int(x) for (pj,) in db.query(models.SoundClip.params_json)
+                   .filter(models.SoundClip.story_id == story_id).all()
+                   for x in ((pj or {}).get("paid_asset_ids") or [])}
+        total += sum(float(c or 0.0) for i, c in parts if i not in claimed)
+    return round(total, 4)
 
 
 def can_resume(story: models.SoundStory) -> bool:

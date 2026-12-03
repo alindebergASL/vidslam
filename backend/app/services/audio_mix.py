@@ -680,6 +680,9 @@ def plan_bus(doc: StoryDoc, clips: list, rows: dict, style: str, tl: Timeline, *
     if not extra or not tl.events:
         return None
     voices = [e for e in tl.events if e.kind == "voice"]
+    # The fade-out starts at the last line's end (no lines: the last
+    # sound's), the rule sound_clips.last_heard keeps: a bed cued after the
+    # last line is never made, as it would start as the bus fades out.
     last = max(e.end for e in (voices or tl.events))
     fade = fade_out_seconds(style)
     end = max(tl.length, last + fade + float(tail))
