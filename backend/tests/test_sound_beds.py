@@ -420,34 +420,38 @@ def test_a_bed_after_the_last_line_is_not_made_or_paid(auth_client, calls):  # n
     assert _renders(auth_client, s["id"])["render"]["status"] == "completed"
 
 
-def test_a_bed_cued_after_the_last_line_before_a_closing_sound_is_not_made_or_paid(auth_client, calls):  # noqa: F811
-    # The bus fades out from the last line's end, so a bed cued after it
-    # (here past a pause, before a closing sound) would start once the
-    # fade-out is over: silent. It is neither made nor priced.
+@pytest.mark.parametrize("gap", ["", "(pause 5)\n"])
+def test_a_bed_cued_after_the_last_line_before_a_closing_sound_is_made_and_heard(tmp_path, gap):
+    # The bus fades out once the last line or sound has ended (the rule
+    # last_heard keeps): a bed cued before a closing sound effect, right
+    # after the last line or past a pause, starts before the fade-out, so it
+    # is made and heard under that sound.
+    from app.services import sound_clips
+
+    text = QUIET + gap + "@bed ambience \"wind\"\n[sfx: door closes | 2s]\n"
+    doc, clips, _, tl = _fixture(tmp_path, text, "cozy", voice_secs=4.0)
+    bed = next(n for n, it in enumerate(doc.items) if it.kind == "bed")
+    assert sound_clips.last_heard(doc) > bed and [c for c in clips if c.kind == "bed"]
+    door = next(e for e in tl.events if e.kind == "sfx")
+    span = next(sp for sp in tl.bus.spans if sp.kind == "bed")
+    assert tl.bus.fade_from == pytest.approx(door.end)
+    assert span.start <= door.start < tl.bus.fade_from and span.end >= tl.bus.fade_from
+    last_line = max(e.end for e in tl.events if e.kind == "voice")
+    assert tl.bus.fade_from > last_line
+
+
+def test_a_bed_cued_after_the_closing_sound_is_not_made_or_paid(auth_client, calls):  # noqa: F811
     from app.services import sound_clips, story_script
 
-    text = QUIET + "(pause 5)\n@bed ambience \"wind\"\n[sfx: door closes | 2s]\n"
+    text = QUIET + "[sfx: door closes | 2s]\n(pause 2)\n@bed ambience \"wind\"\n"
     doc = story_script.parse(text, style="cozy", max_minutes=90)
-    bed = next(n for n, it in enumerate(doc.items) if it.kind == "bed")
-    assert sound_clips.last_heard(doc) < bed
-    clips = sound_clips.build(doc, {}, {"style": "cozy"})
-    assert [c for c in clips if c.kind == "sfx"] and not [c for c in clips if c.kind == "bed"]
+    assert not [c for c in sound_clips.build(doc, {}, {"style": "cozy"}) if c.kind == "bed"]
     s = _new(auth_client, script_text=text, settings={"style": "cozy"})
     est = auth_client.post("/api/sound/estimate", json={"story_id": s["id"]}).json()
     assert not any("Ambience" in line["item"] for line in est["generate"]["lines"] + est["full"]["lines"])
     _generate(auth_client, s["id"])
     assert _story(auth_client, s["id"])["status"] == "ready"
     assert not [c for c in calls["sfx"] if c["loop"]] and [c for c in calls["sfx"] if not c["loop"]]
-    _render(auth_client, s["id"])
-    assert _renders(auth_client, s["id"])["render"]["status"] == "completed"
-
-
-def test_a_bed_cued_before_the_last_line_is_still_made():
-    from app.services import sound_clips, story_script
-
-    text = QUIET.replace("The clock ticked", "@bed ambience \"wind\"\nThe clock ticked") + "[sfx: door closes | 2s]\n"
-    doc = story_script.parse(text, style="cozy", max_minutes=90)
-    assert [c for c in sound_clips.build(doc, {}, {"style": "cozy"}) if c.kind == "bed"]
 
 
 def test_a_music_part_is_counted_once_in_the_actual_cost(auth_client, calls, music):  # noqa: F811

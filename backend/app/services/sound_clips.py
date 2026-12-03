@@ -347,17 +347,14 @@ def music_clip_fingerprint(prompt: str) -> str:
 
 
 def last_heard(doc: StoryDoc) -> int:
-    """The index of the story's last line with words (a story with none:
-    its last sound cue), -1 for none: a bed cue after it is never heard, so
-    it isn't made or paid for. The same rule as the bus's fade-out
-    (audio_mix.plan_bus fades out from the last line's end, or the last
-    sound's in a story with no lines): a bed cued after the last line, even
-    before a closing sound, would start as the bus fades out or after."""
-    lines = [n for n, it in enumerate(doc.items)
-             if it.kind == "speech" and story_script.silence_seconds(it) is None]
-    if lines:
-        return lines[-1]
-    return max((n for n, it in enumerate(doc.items) if it.kind == "sfx"), default=-1)
+    """The index of the story's last item that is heard (a line with words
+    or a sound cue), -1 for none: a bed cue after it is never heard, so it
+    isn't made or paid for. The same rule as the bus's fade-out
+    (audio_mix.plan_bus fades out from the end of the last line or sound):
+    a bed cued before the last heard item plays until the bus fades out."""
+    return max((n for n, it in enumerate(doc.items)
+                if it.kind == "sfx" or (it.kind == "speech" and story_script.silence_seconds(it) is None)),
+               default=-1)
 
 
 def preset_prompt(name: str) -> str:
@@ -528,8 +525,8 @@ def build(doc: StoryDoc, cast: Optional[dict] = None, settings: Optional[dict] =
     clips: list[Clip] = []
     run: list[tuple[int, Item]] = []
     # Script beds (settings beds): one clip per layer and prompt as sent,
-    # for the cues that start before the last line (last_heard: a bed after
-    # it would never be heard, so it isn't made or paid for).
+    # for the cues that start before the last line or sound (last_heard: a
+    # bed after it would never be heard, so it isn't made or paid for).
     beds_on = settings.get("beds") is not False
     beds: dict[str, Clip] = {}
     heard = last_heard(doc)

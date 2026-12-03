@@ -45,7 +45,7 @@ the work grows with the story's length, not with how often beds change. The bus 
 below the voices (config sound_bed_levels), is ducked 8 dB around every
 line (a fixed envelope from the timeline, written by Python as a 1 kHz
 control track and applied with amultiply: no sidechain pumping on
-whispers), fades in over the lead-in and out after the last line
+whispers), fades in over the lead-in and out after the last line or sound
 (sound_bed_fade_out), and the tail silence follows. ASMR voices sit wider
 (sound_pan_gains_by_style) and the narrator drifts slowly between the ears
 (sound_drift: apulsator, its phase from the absolute start so it runs on
@@ -187,7 +187,8 @@ def bed_under_voice_lu(style: str) -> float:
 
 
 def fade_out_seconds(style: str) -> float:
-    """How long the bus fades out after the last line, by master profile."""
+    """How long the bus fades out after the last line or sound, by master
+    profile."""
     table = get_settings().sound_bed_fade_out or {}
     name = profile_for(style)[0]
     return float(table.get(name, table.get("default", 3.0)))
@@ -674,16 +675,17 @@ def plan_bus(doc: StoryDoc, clips: list, rows: dict, style: str, tl: Timeline, *
     music clips with a take. A script bed plays from its @bed cue to its
     stop cue, the next bed of its layer (a crossfade) or the story end; a
     preset bed and the story's music play throughout. When there is a bus
-    the story lasts until it has faded out after the last line, then the
-    tail: `tl` grows to that (its last chapter with it)."""
+    the story lasts until it has faded out after the last line or sound,
+    then the tail: `tl` grows to that (its last chapter with it)."""
     extra = [c for c in clips if c.kind in ("bed", "music") and rows.get(c.key) is not None]
     if not extra or not tl.events:
         return None
     voices = [e for e in tl.events if e.kind == "voice"]
-    # The fade-out starts at the last line's end (no lines: the last
-    # sound's), the rule sound_clips.last_heard keeps: a bed cued after the
-    # last line is never made, as it would start as the bus fades out.
-    last = max(e.end for e in (voices or tl.events))
+    # The fade-out starts once the last line or sound has ended, the rule
+    # sound_clips.last_heard keeps: a bed cued before the last line or
+    # sound (one before a closing sound effect too) is heard; one after it
+    # is never made.
+    last = max(e.end for e in tl.events)
     fade = fade_out_seconds(style)
     end = max(tl.length, last + fade + float(tail))
     marked = sorted(tl.marks)
@@ -756,7 +758,8 @@ def envelope(bus: Bus, seconds: float) -> array.array:
     """The bus's gain at ENV_RATE Hz over `seconds` (and a second more):
     -DUCK_DB from DUCK_BEFORE before each line to DUCK_AFTER after it, with
     DUCK_RAMP ramps (linear in dB), times an equal-power fade in over the
-    lead-in and out from the last line over its fade-out, silent after."""
+    lead-in and out from the last line or sound over its fade-out, silent
+    after."""
     rate = ENV_RATE
     n = int(math.ceil(seconds * rate)) + rate
     env = array.array("f", [1.0]) * n
