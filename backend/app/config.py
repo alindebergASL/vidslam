@@ -172,6 +172,24 @@ class Settings(BaseSettings):
     # Where a [left] / [right] voice sits (left gain, right gain of a mono
     # voice; constant power, as the centre's -3 dB per channel). Every style.
     sound_pan_gains: dict[str, list[float]] = {"left": [0.894, 0.447], "right": [0.447, 0.894]}
+    # Wider placement for a style (still constant power), over sound_pan_gains.
+    sound_pan_gains_by_style: dict[str, dict[str, list[float]]] = {
+        "asmr": {"left": [0.97, 0.24], "right": [0.24, 0.97]}}
+    # Background beds and music under a rendered story: how far (LU) each
+    # sits below the voices, by master profile (whisper: asmr; meditation:
+    # sleep).
+    sound_bed_levels: dict[str, dict[str, float]] = {
+        "asmr": {"bed": 22.0, "music": 30.0}, "sleep": {"bed": 22.0, "music": 30.0},
+        "default": {"bed": 14.0, "music": 18.0}}
+    # How the beds fade out after the last line (seconds), by master profile.
+    sound_bed_fade_out: dict[str, float] = {"asmr": 15.0, "sleep": 20.0, "default": 3.0}
+    # The ASMR narrator's slow drift between the ears: one sway every
+    # `period` seconds, `depth` the apulsator amount.
+    sound_drift: dict[str, float] = {"period": 40.0, "depth": 0.3}
+    # A story's music (settings music_prompt): one seamless piece this long,
+    # looped under the whole story (made in parts when the provider's
+    # longest call is shorter).
+    sound_music_seconds: float = 60.0
     elevenlabs_base_url: str = "https://api.elevenlabs.io/v1"
 
     # S3-backed object storage (optional, for production deploys). When

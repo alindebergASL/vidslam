@@ -1798,12 +1798,18 @@ export type SfxDensity = "none" | "low" | "medium" | "high";
 export type StoryEnhanceAction = "tighten" | "lengthen" | "asmr" | "sfx" | "sleep" | "reduce_sfx" | "slower";
 export type StoryEnhanceScope = "selection" | "chapter" | "story";
 
+/** A rain or fire bed under an ASMR or sleep story with no @bed cue ("": none). */
+export type BedPreset = "" | "rain" | "fire";
+
 export type StorySettings = {
   style: SoundStyle | string;
   sfx_density: SfxDensity;
+  /** The script's @bed cues are made and mixed (default on). */
   beds?: boolean;
+  bed_preset?: BedPreset;
   voice_provider?: string;
   voice_model?: string;
+  /** Music under the whole story ("": none). */
   music_prompt?: string;
 };
 
@@ -1924,7 +1930,7 @@ export type SoundClipTake = {
 /** One cue block: a voice clip (lines merged) or a sound effect. */
 export type SoundClipBlock = {
   key: string;
-  kind: "voice" | "sfx";
+  kind: "voice" | "sfx" | "bed" | "music";
   chapter: number;
   seq: number;
   lines: number[];
@@ -1942,6 +1948,11 @@ export type SoundClipBlock = {
   seconds?: number;
   placement?: string;
   asset_id?: number | null;
+  /** A bed or the music: its layer (ambience | music), whether it is an ambient preset, how many calls make it. */
+  layer?: string;
+  preset?: boolean;
+  parts?: number;
+  loop?: boolean;
   /** missing | done | flagged | outdated (made with another voice or model) */
   state: string;
   selected: number | null;

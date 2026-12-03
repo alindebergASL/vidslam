@@ -1,7 +1,7 @@
 "use client";
 import clsx from "clsx";
 import { Fragment, type ReactNode } from "react";
-import type { CallPrice, SfxDensity, StoryEnhanceAction, StoryParse } from "@/lib/api";
+import type { BedPreset, CallPrice, SfxDensity, StoryEnhanceAction, StoryParse } from "@/lib/api";
 
 /** Story styles (reading speed and mood). "adult" ones are hidden on a clean deployment. */
 export const STORY_STYLES: { id: string; label: string; hint: string; adult?: boolean }[] = [
@@ -22,6 +22,85 @@ export const SFX_DENSITIES: { id: SfxDensity; label: string }[] = [
   { id: "medium", label: "Some" },
   { id: "high", label: "Lots" },
 ];
+
+/** Settings bed_preset: a bed under an ASMR or sleep story with no @bed cue. */
+export const BED_PRESETS: { id: BedPreset; label: string }[] = [
+  { id: "", label: "None" },
+  { id: "rain", label: "Rain" },
+  { id: "fire", label: "Crackling fire" },
+];
+export const BED_PRESET_STYLES = ["asmr", "sleep"];
+
+/** What a cue block is: a speaker, a sound effect, a background bed or the music. */
+export function cueKindLabel(kind: string): string {
+  if (kind === "bed") return "Background bed";
+  if (kind === "music") return "Music";
+  return "Sound effect";
+}
+
+/**
+ * The background of a story: beds on or off, a preset bed (ASMR and sleep),
+ * and a music prompt. Beds and music are made (and paid for) by Generate;
+ * the render mixes them for free.
+ */
+export function BackgroundFields({
+  style,
+  beds,
+  preset,
+  music,
+  disabled,
+  onChange,
+}: {
+  style: string;
+  beds: boolean;
+  preset: BedPreset;
+  music: string;
+  disabled?: boolean;
+  onChange: (patch: { beds?: boolean; bed_preset?: BedPreset; music_prompt?: string }) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2 text-sm">
+      <label className="inline-flex items-center gap-2">
+        <input type="checkbox" checked={beds} disabled={disabled} onChange={(e) => onChange({ beds: e.target.checked })} />
+        Background beds (the script&apos;s @bed cues, made by Generate)
+      </label>
+      {beds && BED_PRESET_STYLES.includes(style) && (
+        <label className="flex flex-col gap-1">
+          <span className="text-xs text-ink-400">A bed under the whole story when the script has no @bed cue</span>
+          <select
+            className="input text-sm"
+            aria-label="Bed preset"
+            value={preset}
+            disabled={disabled}
+            onChange={(e) => onChange({ bed_preset: e.target.value as BedPreset })}
+          >
+            {BED_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label className="flex flex-col gap-1">
+        <span className="text-xs text-ink-400">Music under the whole story (optional)</span>
+        <input
+          className="input text-sm"
+          aria-label="Music prompt"
+          value={music}
+          maxLength={400}
+          disabled={disabled}
+          placeholder="slow ambient piano, warm and gentle"
+          onChange={(e) => onChange({ music_prompt: e.target.value })}
+        />
+      </label>
+      <span className="text-xs text-ink-500">
+        Beds and music sit well under the voices and duck under every line. They are made and priced with the
+        voices; rendering stays free.
+      </span>
+    </div>
+  );
+}
 
 export const ENHANCE_ACTIONS: { id: StoryEnhanceAction; label: string; hint: string }[] = [
   { id: "tighten", label: "Tighten", hint: "Cut repetition and filler" },

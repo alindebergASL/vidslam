@@ -32,6 +32,25 @@ then checks the result (one corrective pass) against the style's profile
 MP3 (CBR 192k) with chapters, every time; WAV with a chapters.txt, and a
 file per chapter, on request.
 
+Background beds and music (PR4b) are made and paid for by Generate (bed
+and music clips, sound_clips.build); the render only mixes their selected
+takes, still at $0. They form one bus at story level (plan_bus), built
+after the block mix and before the master, read by both master passes from
+the same graph (no extra full-length file): each take becomes a seamless
+unit (renderer._make_seamless_audio_unit), looped and cut to its span
+([start cue, stop cue / the next bed of its layer / the story end)), with
+equal-power fades and a crossfade where a bed replaces another; the spans
+are laid end to end with their silences in a few lanes (bus_inputs), so
+the work grows with the story's length, not with how often beds change. The bus sits a fixed distance
+below the voices (config sound_bed_levels), is ducked 8 dB around every
+line (a fixed envelope from the timeline, written by Python as a 1 kHz
+control track and applied with amultiply: no sidechain pumping on
+whispers), fades in over the lead-in and out after the last line
+(sound_bed_fade_out), and the tail silence follows. ASMR voices sit wider
+(sound_pan_gains_by_style) and the narrator drifts slowly between the ears
+(sound_drift: apulsator, its phase from the absolute start so it runs on
+across clips and blocks, its level compensated).
+
 Everything is made in a scratch folder (story folder/tmp/render-<id>/),
 checked (the master's samples, every file's duration), and only then moved
 into story folder/renders/<id>/; the scratch is deleted when the render
@@ -47,6 +66,7 @@ published by one UPDATE conditioned on the claim.
 """
 from __future__ import annotations
 
+import array
 import bisect
 import hashlib
 import json
@@ -55,6 +75,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -72,7 +93,7 @@ from .story_script import StoryDoc
 log = logging.getLogger("avs.audio_mix")
 
 SR = 48000
-MIX_VERSION = "render-mix-1"
+MIX_VERSION = "render-mix-2"
 # Blocks: cut at the first safe point past these; never more inputs than
 # MAX_INPUTS in one ffmpeg call.
 BLOCK_EVENTS = 32
@@ -85,7 +106,21 @@ MEDIA_TYPES = {"m4a": "audio/mp4", "mp3": "audio/mpeg", "wav": "audio/wav"}
 # M4A + MP3 at 192k, one more 24-bit WAV, the per-chapter M4A + MP3.
 DISK_BLOCKS, DISK_MASTER, DISK_EXPORTS, DISK_WAV, DISK_PARTS = 384000, 288000, 48000, 288000, 48000
 DISK_MARGIN = 1.2
-BEDS_WARNING = "Background beds and music aren't mixed yet; they come in a later update."
+BEDS_OFF = "Background beds are switched off for this story: its @bed cues are left out of the mix."
+# The bus: ducked this many dB from DUCK_BEFORE before each line to
+# DUCK_AFTER after it, with DUCK_RAMP ramps; its envelope is a control
+# track at ENV_RATE Hz.
+DUCK_DB = 8.0
+DUCK_BEFORE = 0.25
+DUCK_AFTER = 0.4
+DUCK_RAMP = 0.05
+ENV_RATE = 1000
+# A bed that starts or stops in the story fades over BED_FADE; one that
+# replaces another of its layer crossfades over BED_XFADE.
+BED_FADE = 2.0
+BED_XFADE = 3.0
+# The crossfade that makes a take loop seamlessly, by layer.
+BED_LOOP_CROSSFADE = {"ambience": 2.0, "music": 4.0}
 CLEAN_FIRST = ("Generate on this server first: the clips of this version of the script haven't been "
                "checked here.")
 SWEPT = "Stopped unexpectedly; render again"
@@ -127,8 +162,42 @@ def profile_for(style: str) -> tuple[str, dict]:
     return name, {k: float(p[k]) for k in ("I", "TP", "lead_in", "tail")}
 
 
-def pan_gains() -> dict[str, tuple[float, float]]:
-    return {k: (float(v[0]), float(v[1])) for k, v in (get_settings().sound_pan_gains or {}).items()}
+def pan_gains(style: str = "") -> dict[str, tuple[float, float]]:
+    """{pan: (left gain, right gain)} of a mono voice: sound_pan_gains, with
+    a style's own wider placement over it (sound_pan_gains_by_style: ASMR)."""
+    s = get_settings()
+    table = dict(s.sound_pan_gains or {})
+    table.update((s.sound_pan_gains_by_style or {}).get((style or "").lower()) or {})
+    return {k: (float(v[0]), float(v[1])) for k, v in table.items()}
+
+
+def bed_levels(style: str) -> dict[str, float]:
+    """How far (LU) a bed and the music sit below the voices, by the style's
+    master profile (config sound_bed_levels)."""
+    table = get_settings().sound_bed_levels or {}
+    name = profile_for(style)[0]
+    got = {"bed": 14.0, "music": 18.0, **(table.get("default") or {}), **(table.get(name) or {})}
+    return {k: float(v) for k, v in got.items()}
+
+
+def bed_under_voice_lu(style: str) -> float:
+    """BED_UNDER_VOICE_LU: how far a bed sits below the voices (asmr and
+    sleep 22, other styles 14)."""
+    return bed_levels(style)["bed"]
+
+
+def fade_out_seconds(style: str) -> float:
+    """How long the bus fades out after the last line, by master profile."""
+    table = get_settings().sound_bed_fade_out or {}
+    name = profile_for(style)[0]
+    return float(table.get(name, table.get("default", 3.0)))
+
+
+def drift() -> tuple[float, float]:
+    """(period seconds, depth) of the ASMR narrator's drift (config
+    sound_drift); a period or depth of 0 turns it off."""
+    d = get_settings().sound_drift or {}
+    return float(d.get("period") or 0.0), float(d.get("depth") or 0.0)
 
 
 # ---------- the timeline (shared with the preview mix) ----------
@@ -163,10 +232,44 @@ class ChapterSpan:
 
 
 @dataclass
+class Span:
+    """One bed or music take on the bus: [start, end) of the story, its own
+    fades (seconds) and gain (dB)."""
+
+    cue_key: str
+    kind: str  # bed | music
+    layer: str  # ambience | music | score (the story's music)
+    path: str
+    start: float
+    end: float
+    fade_in: float = 0.0
+    fade_out: float = 0.0
+    gain_db: float = 0.0
+
+
+@dataclass
+class Bus:
+    """The beds and music under a story: their spans, the voiced spans the
+    bus ducks under, and its fades (in over `lead_in`, out from
+    `fade_from` over `fade_out`, silent after)."""
+
+    spans: list[Span]
+    voiced: list[tuple[float, float]]
+    lead_in: float
+    fade_from: float
+    fade_out: float
+    voice_lufs: float = -20.0
+
+
+@dataclass
 class Timeline:
     events: list[Event]
     chapters: list[ChapterSpan]
     length: float
+    # When each item of the selection is reached ({item index: seconds}):
+    # where a bed cue starts or stops.
+    marks: dict[int, float] = field(default_factory=dict)
+    bus: Optional[Bus] = None
 
     @property
     def samples(self) -> int:
@@ -206,6 +309,8 @@ def timeline(doc: StoryDoc, clips: list, rows: dict, style: Optional[str] = None
     clock already); the preview passes 0.0 and keeps its own spacing."""
     style = (doc.style if style is None else style or "").lower()
     soft = style in sound_clips.SFX_MIX
+    # Beds and music aren't on the clock: they are the bus (plan_bus).
+    clips = [c for c in clips if c.kind in ("voice", "sfx")]
     between = (0.0 if style == "asmr" else story_script.CHAPTER_GAP) if chapter_gap is None else chapter_gap
     items = doc.items
     if not items:
@@ -245,6 +350,7 @@ def timeline(doc: StoryDoc, clips: list, rows: dict, style: Optional[str] = None
 
     events: list[Event] = []
     raw: list[tuple[int, float, bool]] = []
+    marks: dict[int, float] = {}
     t = float(lead_in)
     any_before = False
     for ch, idxs in groups:
@@ -258,6 +364,7 @@ def timeline(doc: StoryDoc, clips: list, rows: dict, style: Optional[str] = None
         mine: list[Event] = []
         for idx in idxs:
             it = items[idx]
+            marks[idx] = t
             if it.kind == "pause":
                 t += float(it.seconds or 0.0)
                 continue
@@ -307,39 +414,68 @@ def timeline(doc: StoryDoc, clips: list, rows: dict, style: Optional[str] = None
         spans.append(ChapterSpan(index=ch, title=chapter_title(doc, ch), start=start, end=length))
     if spans:
         spans[0].start = 0.0
-    return Timeline(events, spans, round(length, 6))
+    return Timeline(events, spans, round(length, 6), marks)
 
 
-def channel_chain(e: Event) -> str:
-    """A voice at its pan (constant power), anything else the stereo upmix
-    (-3 dB a channel: the same loudness)."""
-    g = pan_gains().get(e.pan) if e.kind == "voice" else None
+def channel_chain(e: Event, style: str = "") -> str:
+    """A voice at its pan (constant power; a style's own wider placement),
+    anything else the stereo upmix (-3 dB a channel: the same loudness)."""
+    g = pan_gains(style).get(e.pan) if e.kind == "voice" else None
     if g:
         return f"aformat=channel_layouts=mono,pan=stereo|c0={g[0]:g}*c0|c1={g[1]:g}*c0"
     return "aformat=channel_layouts=stereo"
 
 
-def input_chain(i: int, start: float, e: Event, soft: Optional[tuple[float, float]]) -> str:
+def drift_chain(e: Event, style: str) -> str:
+    """The ASMR narrator's slow drift between the ears ("" for anyone and
+    anything else): apulsator in sine mode, the left and right gains in
+    opposite phase, the phase taken from the event's absolute start so the
+    drift runs on across clips and blocks, and the level made up for (the
+    mean power of 1 - d/2 + d/2 sin is (1 - d/2)^2 + d^2/8)."""
+    period, depth = drift()
+    if (style or "").lower() != "asmr" or e.kind != "voice" or e.speaker != story_script.NARRATOR \
+            or period <= 0 or not 0 < depth <= 1:
+        return ""
+    phi = (e.start / period) % 1.0
+    make_up = 1.0 / math.sqrt((1 - depth / 2) ** 2 + depth * depth / 8)
+    return (f"apulsator=mode=sine:hz={1.0 / period:.6g}:amount={depth:g}:offset_l={phi:.6f}"
+            f":offset_r={(phi + 0.5) % 1.0:.6f}:level_out={make_up:.6f},")
+
+
+def input_chain(i: int, start: float, e: Event, soft: Optional[tuple[float, float]], style: str = "", *,
+                drifts: bool = False) -> str:
     """The filter of input `i` of a mix graph: 48 kHz, placed (channel_chain),
-    a soft style's sound effect lower and limited (SFX_MIX), delayed to
+    with `drifts` the ASMR narrator's drift (drift_chain: the render), a
+    soft style's sound effect lower and limited (SFX_MIX), delayed to
     `start` (seconds into the graph)."""
     ms = max(0, int(round(start * 1000)))
     level = (f"volume={soft[0]:g}dB,alimiter=limit={soft[1]:g}:level=0:latency=1,"
              if soft and e.kind == "sfx" else "")
-    return f"[{i}:a]aresample={SR},{channel_chain(e)},{level}adelay={ms}|{ms}[a{i}]"
+    moving = drift_chain(e, style) if drifts else ""
+    return f"[{i}:a]aresample={SR},{channel_chain(e, style)},{moving}{level}adelay={ms}|{ms}[a{i}]"
 
 
-def mix_key(tl: Timeline, style: str) -> str:
+def mix_key(tl: Timeline, style: str, title: str = "") -> str:
     """What a render's audio is made of, hashed: a finished render whose key
     isn't the story's now is out of date. The length and the chapters count
     too: a trailing pause or a renamed chapter changes the files without
-    changing a take."""
+    changing a take; so do the story's title (its metadata: clean_title),
+    the beds and music (each span's take, times, fades and gain) and the
+    drift."""
     name, prof = profile_for(style)
     soft = sound_clips.SFX_MIX.get((style or "").lower())
-    parts = [MIX_VERSION, name, prof, prof["lead_in"], prof["tail"], sorted(pan_gains().items()), soft,
+    bus = tl.bus
+    parts = [MIX_VERSION, name, prof, prof["lead_in"], prof["tail"], sorted(pan_gains(style).items()), soft,
              [(e.path, int(round(e.start * 1000)), e.kind, e.pan, e.soft) for e in tl.events],
              tl.samples,
-             [(c.index, c.title, samples(c.start), samples(c.end)) for c in tl.chapters]]
+             [(c.index, c.title, samples(c.start), samples(c.end)) for c in tl.chapters],
+             clean_title(title, "Story"),
+             list(drift()) if (style or "").lower() == "asmr" else None,
+             None if bus is None else
+             [[(sp.path, sp.layer, samples(sp.start), samples(sp.end), round(sp.fade_in, 3), round(sp.fade_out, 3),
+                round(sp.gain_db, 2)) for sp in bus.spans],
+              [(samples(a), samples(b)) for a, b in bus.voiced], round(bus.lead_in, 3), samples(bus.fade_from),
+              round(bus.fade_out, 3), DUCK_DB, DUCK_BEFORE, DUCK_AFTER, DUCK_RAMP]]
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
@@ -422,8 +558,8 @@ def _graph(lines: list[str], path: Path) -> list[str]:
 
 
 def _mix_inputs(evs: list[Event], offset: float, n: int, out: Path, soft, run: Runner, step: str,  # noqa: ANN001
-                graph_path: Path) -> None:
-    lines = [input_chain(i, e.start - offset, e, soft) for i, e in enumerate(evs)]
+                graph_path: Path, style: str = "") -> None:
+    lines = [input_chain(i, e.start - offset, e, soft, style, drifts=True) for i, e in enumerate(evs)]
     lines.append("".join(f"[a{i}]" for i in range(len(evs)))
                  + f"amix=inputs={len(evs)}:normalize=0:dropout_transition=0,apad=whole_len={n},"
                    f"atrim=end_sample={n}[out]")
@@ -446,7 +582,7 @@ def mix_block(block: Block, out: Path, style: str, *, run: Runner = plain_run, s
             seconds=n / SR, step=step, out=out)
         return out
     if len(block.events) <= MAX_INPUTS:
-        _mix_inputs(block.events, block.start, n, out, soft, run, step, out.with_suffix(".graph.txt"))
+        _mix_inputs(block.events, block.start, n, out, soft, run, step, out.with_suffix(".graph.txt"), style)
         return out
     # The groups' own files come on top of what the render was sized for.
     groups = math.ceil(len(block.events) / MAX_INPUTS)
@@ -459,7 +595,7 @@ def mix_block(block: Block, out: Path, style: str, *, run: Runner = plain_run, s
     for g in range(0, len(block.events), MAX_INPUTS):
         part = out.with_name(f"{out.stem}-g{g // MAX_INPUTS}.wav")
         _mix_inputs(block.events[g:g + MAX_INPUTS], block.start, n, part, soft, run, step,
-                    part.with_suffix(".graph.txt"))
+                    part.with_suffix(".graph.txt"), style)
         parts.append(part)
     summed = [Event(start=block.start, dur=block.end - block.start, kind="mix", path=str(p)) for p in parts]
     _mix_inputs(summed, block.start, n, out, None, run, step, out.with_suffix(".graph.txt"))
@@ -487,6 +623,316 @@ def concat_list(paths: list[Path], out: Path) -> Path:
     entry from the list's own folder, so a relative data folder (./data)
     would have its prefix doubled."""
     out.write_text("".join("file '" + str(Path(p).resolve()).replace("'", "'\\''") + "'\n" for p in paths))
+    return out
+
+
+# ---------- the bed and music bus ----------
+
+
+_LUFS_CACHE: dict[str, float] = {}
+
+
+def take_lufs(row) -> float:  # noqa: ANN001 — a SoundClip (or a stand-in)
+    """The loudness of a bed or music take: the measurement made with it
+    (params_json qa lufs), else measured now (once per file)."""
+    qa_ = ((getattr(row, "params_json", None) or {}).get("qa") or {})
+    got = qa_.get("lufs")
+    if isinstance(got, (int, float)) and math.isfinite(got) and got > -69.0:
+        return float(got)
+    path = str(getattr(row, "path", "") or "")
+    if path not in _LUFS_CACHE:
+        _LUFS_CACHE[path] = float(sound_clips.measure(Path(path))["lufs"])
+    return _LUFS_CACHE[path]
+
+
+def voice_lufs(tl: Timeline, rows: dict, style: str) -> float:
+    """The loudness of the voices, from their takes (each brought to its
+    character's loudness when it was made), weighted by how long each
+    plays."""
+    whisper = (style or "").lower() in sound_clips.WHISPER_STYLES
+    default = sound_clips.WHISPER_TARGET_LUFS if whisper else sound_clips.TARGET_LUFS
+    power = 0.0
+    total = 0.0
+    for e in tl.events:
+        if e.kind != "voice" or e.dur <= 0:
+            continue
+        params = getattr(rows.get(e.cue_key), "params_json", None) or {}
+        qa_ = params.get("qa") or {}
+        level = params.get("target_lufs")
+        if isinstance(qa_.get("lufs"), (int, float)) and isinstance(qa_.get("gain_db"), (int, float)) \
+                and qa_["lufs"] > -69.0:
+            level = min(float(qa_["lufs"]) + float(qa_["gain_db"]), float(level if level is not None else 0.0))
+        level = float(level) if isinstance(level, (int, float)) and math.isfinite(level) else default
+        power += e.dur * 10 ** (level / 10.0)
+        total += e.dur
+    return 10.0 * math.log10(power / total) if total > 0 and power > 0 else default
+
+
+def plan_bus(doc: StoryDoc, clips: list, rows: dict, style: str, tl: Timeline, *, lead_in: float,
+             tail: float) -> Optional[Bus]:
+    """The beds and music under the timeline (None: none), from the bed and
+    music clips with a take. A script bed plays from its @bed cue to its
+    stop cue, the next bed of its layer (a crossfade) or the story end; a
+    preset bed and the story's music play throughout. When there is a bus
+    the story lasts until it has faded out after the last line, then the
+    tail: `tl` grows to that (its last chapter with it)."""
+    extra = [c for c in clips if c.kind in ("bed", "music") and rows.get(c.key) is not None]
+    if not extra or not tl.events:
+        return None
+    voices = [e for e in tl.events if e.kind == "voice"]
+    last = max(e.end for e in (voices or tl.events))
+    fade = fade_out_seconds(style)
+    end = max(tl.length, last + fade + float(tail))
+    marked = sorted(tl.marks)
+
+    def at(idx: Optional[int]) -> float:
+        if idx is None:
+            return end
+        if idx in tl.marks:
+            return tl.marks[idx]
+        # Before the first item heard: the start; after the last: the end.
+        return 0.0 if not marked or idx < marked[0] else end
+
+    by_item = {it.key: c for c in extra if c.kind == "bed" for it in c.occurrences}
+    levels = bed_levels(style)
+    ref = voice_lufs(tl, rows, style)
+    raw: list[Span] = []
+
+    def span(c, layer: str, a: float, z: float) -> None:  # noqa: ANN001 — a sound_clips.Clip
+        if z - a < 0.05:
+            return
+        row = rows[c.key]
+        level = levels["music"] if c.music else levels["bed"]
+        gain = max(-60.0, min(12.0, ref - level - take_lufs(row)))
+        raw.append(Span(cue_key=c.key, kind=c.kind, layer=layer, path=str(row.path), start=a, end=z, gain_db=gain))
+
+    for b in doc.beds:
+        it = doc.items[b.start_item] if 0 <= b.start_item < len(doc.items) else None
+        c = by_item.get(it.key) if it is not None else None
+        if c is not None:
+            span(c, b.layer, at(b.start_item), min(end, at(b.stop_item)))
+    for c in extra:
+        if c.kind == "music":
+            span(c, "score", 0.0, end)
+        elif c.preset:
+            span(c, "ambience", 0.0, end)
+    if not raw:
+        return None
+    # Fades: none at the story's edges (the bus fades there), BED_FADE where
+    # a bed starts or stops in the story (at most half of it), and where
+    # one replaces another of its layer an equal-power crossfade: both
+    # fades the same length d (at most BED_XFADE and half of each bed),
+    # the outgoing bed running on d past the change.
+    for layer in {sp.layer for sp in raw}:
+        mine = sorted((sp for sp in raw if sp.layer == layer), key=lambda sp: sp.start)
+        base = [sp.end - sp.start for sp in mine]
+        incoming: set[int] = set()
+        for n, sp in enumerate(mine):
+            half = base[n] / 2.0
+            if n not in incoming:
+                sp.fade_in = min(BED_FADE, half) if sp.start > 1e-6 else 0.0
+            nxt = mine[n + 1] if n + 1 < len(mine) else None
+            if nxt is not None and abs(nxt.start - sp.end) < 1e-6:
+                d = min(BED_XFADE, half, base[n + 1] / 2.0)
+                sp.end = min(end, sp.end + d)
+                sp.fade_out = sp.end - nxt.start
+                nxt.fade_in = sp.fade_out
+                incoming.add(n + 1)
+            else:
+                sp.fade_out = min(BED_FADE, half) if sp.end < end - 1e-6 else 0.0
+    raw.sort(key=lambda sp: (sp.start, sp.layer))
+    if end > tl.length:
+        tl.length = round(end, 6)
+        if tl.chapters:
+            tl.chapters[-1].end = tl.length
+    return Bus(spans=raw, voiced=[(e.start, e.end) for e in voices], lead_in=float(lead_in), fade_from=last,
+               fade_out=fade, voice_lufs=ref)
+
+
+def envelope(bus: Bus, seconds: float) -> array.array:
+    """The bus's gain at ENV_RATE Hz over `seconds` (and a second more):
+    -DUCK_DB from DUCK_BEFORE before each line to DUCK_AFTER after it, with
+    DUCK_RAMP ramps (linear in dB), times an equal-power fade in over the
+    lead-in and out from the last line over its fade-out, silent after."""
+    rate = ENV_RATE
+    n = int(math.ceil(seconds * rate)) + rate
+    env = array.array("f", [1.0]) * n
+    duck = 10 ** (-DUCK_DB / 20.0)
+    ramp = max(1, int(round(DUCK_RAMP * rate)))
+    merged: list[list[float]] = []
+    for a, b in sorted(bus.voiced):
+        a, b = a - DUCK_BEFORE, b + DUCK_AFTER
+        if merged and a <= merged[-1][1] + 2 * DUCK_RAMP:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    for a, b in merged:
+        ia, ib = max(0, int(round(a * rate))), min(n, int(round(b * rate)))
+        for k in range(ramp):
+            g = 10 ** (-DUCK_DB * (k + 1) / (ramp + 1) / 20.0)
+            down, up = ia - ramp + k, ib + ramp - 1 - k
+            if 0 <= down < n:
+                env[down] = min(env[down], g)
+            if 0 <= up < n:
+                env[up] = min(env[up], g)
+        if ib > ia:
+            env[ia:ib] = array.array("f", [duck]) * (ib - ia)
+    lead = int(round(bus.lead_in * rate))
+    for k in range(min(lead, n)):
+        env[k] *= math.sin(math.pi / 2 * k / lead)
+    start = max(0, int(round(bus.fade_from * rate)))
+    span = max(1, int(round(bus.fade_out * rate)))
+    for k in range(start, min(n, start + span)):
+        env[k] *= math.cos(math.pi / 2 * (k - start) / span)
+    if start + span < n:
+        env[start + span:] = array.array("f", [0.0]) * (n - start - span)
+    return env
+
+
+def write_envelope(bus: Bus, seconds: float, out: Path) -> Path:
+    env = envelope(bus, seconds)
+    if sys.byteorder != "little":
+        env.byteswap()
+    out.write_bytes(env.tobytes())
+    return out
+
+
+@dataclass
+class BusInputs:
+    """The bus as ffmpeg inputs and graph lines (its output label [bus], n
+    samples), to put in front of the master's own filters."""
+
+    args: list[str]
+    lines: list[str]
+    n: int
+
+
+def bus_units(bus: Bus, scratch: Path) -> dict[str, Path]:
+    """Each take of the bus as a seamless unit in `scratch` (its tail
+    crossfaded into its head: it loops with no seam)."""
+    from . import renderer
+
+    scratch.mkdir(parents=True, exist_ok=True)
+    units: dict[str, Path] = {}
+    for sp in bus.spans:
+        if sp.path in units:
+            continue
+        dst = scratch / f"unit{len(units):03d}.wav"
+        cf = BED_LOOP_CROSSFADE["ambience" if sp.layer == "ambience" else "music"]
+        try:
+            renderer._make_seamless_audio_unit(Path(sp.path), dst, crossfade=cf, loops=True)
+        except (RuntimeError, OSError) as e:
+            raise StepFailed(f"preparing the beds failed ({' '.join(str(e).split())[-300:]})") from None
+        units[sp.path] = dst
+    return units
+
+
+_GRAPH_SPECIAL = re.compile(r"([\\'\[\],;])")
+_OPTION_SPECIAL = re.compile(r"([\\':])")
+
+
+def _graph_value(text: str) -> str:
+    """`text` as a filter option value inside a graph file: escaped for the
+    option parser (\\ ' :), then for the graph parser (\\ ' [ ] , ;)."""
+    return _GRAPH_SPECIAL.sub(r"\\\1", _OPTION_SPECIAL.sub(r"\\\1", text))
+
+
+def lanes(spans: list[Span]) -> list[list[Span]]:
+    """The spans in lanes that each play one span at a time (a span joins
+    the first lane free at its start): a bed's crossfade into the next one
+    of its layer overlaps them, so they go to different lanes. A story's
+    beds need a few lanes, however many times they change."""
+    out: list[list[Span]] = []
+    ends: list[int] = []
+    for sp in sorted(spans, key=lambda sp: (samples(sp.start), sp.layer)):
+        a = samples(sp.start)
+        k = next((k for k, z in enumerate(ends) if z <= a), None)
+        if k is None:
+            out.append([])
+            ends.append(0)
+            k = len(out) - 1
+        out[k].append(sp)
+        ends[k] = samples(sp.end)
+    return out
+
+
+def bus_inputs(bus: Bus, units: dict[str, Path], env: Path, n: int, base: int) -> BusInputs:
+    """The bus graph (its one input, the envelope, numbered `base`): each
+    lane (lanes) is one sequential chain, its silences and its spans
+    joined by concat, so the work grows with the story's length, not with
+    how often the beds change. Each unit a lane uses is read once, looped
+    (amovie, a source in the graph that reads only when the chain reaches
+    it), and cut into that lane's spans of it in turn (asegment); each span
+    is faded and set to its gain. The lanes are summed, padded to `n`
+    samples, then multiplied by the envelope (write_envelope, read as 1 kHz
+    float and resampled)."""
+    fmt = f"aformat=sample_fmts=flt:sample_rates={SR}:channel_layouts=stereo"
+    lines: list[str] = []
+    labels: list[str] = []
+    for k, lane in enumerate(lanes(bus.spans)):
+        # Each unit of this lane: one looped source, cut into its spans in
+        # order. What is left after them (the loop goes on) ends the lane as
+        # one silent sample: a sink would read the endless loop.
+        cut: dict[int, str] = {}
+        rests: list[str] = []
+        for u, path in enumerate(dict.fromkeys(sp.path for sp in lane)):
+            mine = [sp for sp in lane if sp.path == path]
+            lens = [max(1, samples(sp.end) - samples(sp.start)) for sp in mine]
+            src = (f"amovie=filename={_graph_value(str(Path(units[path]).resolve()))}:loop=0,"
+                   f"asetpts=N/SR/TB,aresample={SR},{fmt}")
+            outs = [f"[c{k}_{u}_{j}]" for j in range(len(mine))]
+            if len(mine) == 1:
+                lines.append(f"{src},atrim=end_sample={lens[0]}{outs[0]}")
+            else:
+                points = "|".join(str(sum(lens[:j + 1])) for j in range(len(mine)))
+                lines.append(f"{src},asegment=samples={points}{''.join(outs)}[c{k}_{u}_rest]")
+                lines.append(f"[c{k}_{u}_rest]atrim=end_sample=1,volume=0[r{k}_{u}]")
+                rests.append(f"[r{k}_{u}]")
+            for sp, label in zip(mine, outs, strict=True):
+                cut[id(sp)] = label
+        pieces: list[str] = []
+        cursor = 0
+        for j, sp in enumerate(lane):
+            a, z = samples(sp.start), samples(sp.end)
+            if a > cursor:
+                lines.append(f"anullsrc=r={SR}:cl=stereo,{fmt},atrim=end_sample={a - cursor}[g{k}_{j}]")
+                pieces.append(f"[g{k}_{j}]")
+            chain = f"{cut[id(sp)]}asetpts=N/SR/TB"
+            if sp.fade_in > 0:
+                chain += f",afade=t=in:d={sp.fade_in:.3f}:curve=qsin"
+            if sp.fade_out > 0:
+                chain += (f",afade=t=out:st={max(0.0, (z - a) / SR - sp.fade_out):.3f}:d={sp.fade_out:.3f}"
+                          ":curve=qsin")
+            lines.append(f"{chain},volume={sp.gain_db:.2f}dB[s{k}_{j}]")
+            pieces.append(f"[s{k}_{j}]")
+            cursor = z
+        pieces += rests
+        joined = (f"{''.join(pieces)}concat=n={len(pieces)}:v=0:a=1," if len(pieces) > 1 else pieces[0])
+        lines.append(f"{joined}asetpts=N/SR/TB,{fmt}[lane{k}]")
+        labels.append(f"[lane{k}]")
+    summed = (f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:dropout_transition=0," if len(labels) > 1
+              else f"{labels[0]}")
+    lines.append(f"{summed}apad=whole_len={n},atrim=end_sample={n}[bus0]")
+    lines.append(f"[{base}:a]aresample={SR},aformat=sample_fmts=flt:channel_layouts=stereo[env]")
+    lines.append("[bus0]aformat=sample_fmts=flt:channel_layouts=stereo[bus1]")
+    lines.append(f"[bus1][env]amultiply,atrim=end_sample={n}[bus]")
+    return BusInputs(["-f", "f32le", "-ar", str(ENV_RATE), "-ac", "1", "-i", str(env)], lines, n)
+
+
+def prepare_bus(bus: Bus, scratch: Path, n: int, *, base: int = 1) -> BusInputs:
+    """The units, the envelope and the graph of a bus over `n` samples."""
+    units = bus_units(bus, scratch)
+    env = write_envelope(bus, n / SR, scratch / "bus.env.f32")
+    return bus_inputs(bus, units, env, n, base)
+
+
+def write_bus_stem(bus: Bus, scratch: Path, n: int, out: Path, *, run: Runner = plain_run) -> Path:
+    """The bus alone (ducked and faded, before the master) as a 48 kHz float
+    WAV of `n` samples: for checking it against the voices."""
+    got = prepare_bus(bus, scratch, n, base=0)
+    run([*FF, "-loglevel", "error", *got.args, *_graph(got.lines + ["[bus]anull[out]"], scratch / "stem.graph.txt"),
+         "-map", "[out]", "-c:a", "pcm_f32le", "-ar", str(SR), str(out)], seconds=n / SR, step="mixing the beds",
+        out=out)
     return out
 
 
@@ -524,13 +970,16 @@ def _clamp(x: float, lim: float) -> float:
 
 
 def master(paths: list[Path], out: Path, style: str, *, run: Runner = plain_run, seconds: Optional[float] = None,
-           on_step: Optional[Callable[[str], None]] = None) -> dict:
+           on_step: Optional[Callable[[str], None]] = None, bus: Optional[BusInputs] = None) -> dict:
     """The blocks (`paths`, read by the concat demuxer) mastered into `out`, a
     48 kHz 24-bit stereo WAV: M1 measures (ebur128); M2 applies one gain to
     the profile's loudness (at most ±20 dB) and limits the true peak
     (alimiter at 192 kHz, TP - 1 dB); M3 checks the result and, more than
     0.5 LU off, runs M2 once more with the difference (at most ±3 dB). A true
-    peak still above the target fails. Returns loudness_json."""
+    peak still above the target fails. With a `bus` (prepare_bus, its
+    inputs numbered from 1), M1 and M2 both read the voices mixed with it
+    from the same graph (no file of the mix is written). Returns
+    loudness_json."""
     name, prof = profile_for(style)
     target_i, target_tp = prof["I"], prof["TP"]
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -538,18 +987,33 @@ def master(paths: list[Path], out: Path, style: str, *, run: Runner = plain_run,
     src = ["-f", "concat", "-safe", "0", "-i", str(lst)]
     secs = float(seconds if seconds is not None else sum(probe(p).get("duration") or 0.0 for p in paths))
     step = on_step or (lambda s: None)
+
+    def graph(tail: str, path: Path) -> list[str]:
+        # The voices and the bus summed, then `tail` (the pass's own filters).
+        assert bus is not None
+        return [*bus.args, *_graph(bus.lines + [
+            "[0:a]aformat=sample_fmts=flt:channel_layouts=stereo[voice]",
+            f"[voice][bus]amix=inputs=2:normalize=0:dropout_transition=0,atrim=end_sample={bus.n},{tail}[out]"],
+            path), "-map", "[out]"]
+
     step("measuring")
-    m_in = measure(src, secs, run=run, step="measuring the loudness")
+    if bus is None:
+        m_in = measure(src, secs, run=run, step="measuring the loudness")
+    else:
+        log_ = run([*FF, "-nostats", *src, *graph("ebur128=peak=true:framelog=quiet",
+                                                  out.with_name(f"{out.stem}.m1.graph.txt")), "-f", "null", "-"],
+                   seconds=secs, step="measuring the loudness")
+        m_in = parse_ebur128(log_ or "")
     audible = m_in["I"] is not None and m_in["I"] > -69.0
     gain = _clamp(target_i - m_in["I"], 20.0) if audible else 0.0
     limit = 10 ** ((target_tp - 1.0) / 20.0)
 
     def m2(g: float) -> None:
         step("mastering")
-        run([*FF, "-loglevel", "error", *src, "-af",
-             f"volume={g:.2f}dB,aresample=192000,alimiter=limit={limit:.5f}:level=0:latency=1,aresample={SR}",
-             "-c:a", "pcm_s24le", "-ar", str(SR), "-rf64", "auto", str(out)],
-            seconds=secs, step="mastering", out=out)
+        flt = f"volume={g:.2f}dB,aresample=192000,alimiter=limit={limit:.5f}:level=0:latency=1,aresample={SR}"
+        mixed = ["-af", flt] if bus is None else graph(flt, out.with_name(f"{out.stem}.m2.graph.txt"))
+        run([*FF, "-loglevel", "error", *src, *mixed, "-c:a", "pcm_s24le", "-ar", str(SR), "-rf64", "auto",
+             str(out)], seconds=secs, step="mastering", out=out)
 
     def m3() -> dict:
         step("checking")
@@ -723,8 +1187,9 @@ def export(master_wav: Path, chapters: list[dict], scratch: Path, title: str, *,
 def render_files(tl: Timeline, scratch: Path, style: str, title: str, *, wav: bool = False,
                  per_chapter: bool = False, run: Runner = plain_run,
                  on_step: Optional[Callable[[str, dict], None]] = None) -> dict:
-    """Mix, master and export a timeline in `scratch` (nothing published).
-    Returns {files, chapters, loudness, duration, samples}."""
+    """Mix, master and export a timeline in `scratch` (nothing published):
+    the blocks, then its bus of beds and music (tl.bus) mixed in by the
+    master. Returns {files, chapters, loudness, duration, samples}."""
     report = on_step or (lambda s, info: None)
     chapters = chapter_list(tl)
     starts = [c["start"] for c in chapters]
@@ -736,8 +1201,9 @@ def render_files(tl: Timeline, scratch: Path, style: str, title: str, *, wav: bo
     paths, blocks = mix_blocks(tl, scratch, style, run=run, on_block=on_block)
     total = sum(b.n for b in blocks)
     report("mastering", {"blocks_done": len(blocks), "blocks_total": len(blocks)})
+    bus = prepare_bus(tl.bus, scratch / "bus", total) if tl.bus is not None else None
     master_wav = scratch / "master.wav"
-    loud = master(paths, master_wav, style, run=run, seconds=total / SR, on_step=lambda s: report(s, {}))
+    loud = master(paths, master_wav, style, run=run, seconds=total / SR, on_step=lambda s: report(s, {}), bus=bus)
     got = probe(master_wav)
     if int(got.get("duration_ts") or -1) != total:
         raise StepFailed(f"mastering failed (the master has {got.get('duration_ts')} samples, not {total})")
@@ -745,6 +1211,14 @@ def render_files(tl: Timeline, scratch: Path, style: str, title: str, *, wav: bo
         p.unlink(missing_ok=True)
     files = export(master_wav, chapters, scratch, title, wav=wav, per_chapter=per_chapter, run=run,
                    on_step=lambda s: report(s, {}))
+    # The M4A's own true peak after encoding (AAC can overshoot the
+    # master's): recorded, never a failure.
+    try:
+        loud["out_m4a_tp"] = measure(["-i", str(scratch / files["m4a"]["path"])], total / SR, run=run,
+                                     step="checking the M4A")["TP"]
+    except StepFailed as e:
+        log.warning("render: the M4A's true peak couldn't be measured: %s", e)
+        loud["out_m4a_tp"] = None
     return {"files": files, "chapters": [{k: c[k] for k in ("index", "title", "start", "end")} for c in chapters],
             "loudness": loud, "duration": round(total / SR, 3), "samples": total}
 
@@ -770,8 +1244,14 @@ def plan_render(db: Session, story: models.SoundStory) -> tuple[StoryDoc, list, 
 def blocked_message(bad: list[dict]) -> str:
     shown = []
     for b in bad[:5]:
-        where = f"line {b['lines'][0]}" if b.get("lines") else "a cue"
-        who = f" ({b['speaker']})" if b.get("speaker") else (" (sound effect)" if b.get("kind") == "sfx" else "")
+        what = sound_clips.KIND_LABELS.get(str(b.get("kind") or ""))
+        who = f" ({b['speaker']})" if b.get("speaker") else (f" ({what})" if what else "")
+        if b.get("lines"):
+            where = f"line {b['lines'][0]}"
+        elif what and b.get("kind") in ("bed", "music"):
+            where, who = f"the story's {what}", ""
+        else:
+            where = "a cue"
         shown.append(f"{where}{who}: {b['reason']}")
     more = f"; and {len(bad) - 5} more" if len(bad) > 5 else ""
     n = len(bad)
@@ -779,6 +1259,9 @@ def blocked_message(bad: list[dict]) -> str:
 
 
 CLEAN_PREFIX = 16
+# clean_checked keeps at most this many prefixes (beyond it, only the
+# current plan's).
+CLEAN_MAX = 2000
 
 
 def _checked_set(story: models.SoundStory) -> set[str]:
@@ -786,11 +1269,18 @@ def _checked_set(story: models.SoundStory) -> set[str]:
     return {str(x) for x in got} if isinstance(got, list) else set()
 
 
-def clean_checked(story: models.SoundStory, clips: list) -> list[str]:
-    """progress_json["clean_checked"] after a Generate on this server checked
-    `clips`: the fingerprints (their first CLEAN_PREFIX hex characters)
-    checked here so far, with these added, sorted."""
-    return sorted(_checked_set(story) | {c.fingerprint[:CLEAN_PREFIX] for c in clips})
+def clean_checked(story: models.SoundStory, clips: list, plan: Optional[list] = None) -> list[str]:
+    """progress_json["clean_checked"] after a Generate (or a Regenerate of
+    one clip) on this server checked `clips`: the fingerprints (their first
+    CLEAN_PREFIX hex characters) checked here so far, with these added,
+    sorted. Past CLEAN_MAX, only these and the ones of the current `plan`
+    (by default `clips`) are kept."""
+    new = {c.fingerprint[:CLEAN_PREFIX] for c in clips}
+    have = _checked_set(story) | new
+    if len(have) > CLEAN_MAX:
+        current = {c.fingerprint[:CLEAN_PREFIX] for c in (clips if plan is None else plan)}
+        have = new | (have & current)
+    return sorted(have)
 
 
 def clean_ok(story: models.SoundStory, clips: list) -> bool:
@@ -807,14 +1297,23 @@ def clean_ok(story: models.SoundStory, clips: list) -> bool:
 
 
 def warnings_for(doc: StoryDoc, story: models.SoundStory) -> list[str]:
-    if doc.beds or str((story.settings_json or {}).get("music_prompt") or "").strip():
-        return [BEDS_WARNING]
+    if doc.beds and (story.settings_json or {}).get("beds") is False:
+        return [BEDS_OFF]
     return []
 
 
 def render_timeline(doc: StoryDoc, clips: list, rows: dict, style: str) -> Timeline:
+    """The render's timeline (lead-in and tail) with its bus of beds and
+    music (plan_bus: the story then lasts until the bus has faded out)."""
     _, prof = profile_for(style)
-    return timeline(doc, clips, rows, style, lead_in=prof["lead_in"], tail=prof["tail"])
+    tl = timeline(doc, clips, rows, style, lead_in=prof["lead_in"], tail=prof["tail"])
+    tl.bus = plan_bus(doc, clips, rows, style, tl, lead_in=prof["lead_in"], tail=prof["tail"])
+    return tl
+
+
+def render_title(story: models.SoundStory) -> str:
+    """The title a render writes into its files (and its mix key)."""
+    return story.title or f"Story {story.id}"
 
 
 def disk_need(seconds: float, *, wav: bool, per_chapter: bool) -> int:
@@ -957,7 +1456,7 @@ def render_story(db: Session, story_id: int, gen: str, *, wav: bool = False, per
     clear_scratch(story_id)
     scratch = scratch_dir(story_id, rid)
     style = sound_studio.style_of(story)
-    title = story.title or f"Story {story_id}"
+    title = render_title(story)
     beat = {"at": time.monotonic()}
     said: dict = {"chapter": 0}
     nchapters = {"n": 0}
@@ -1031,8 +1530,14 @@ def render_story(db: Session, story_id: int, gen: str, *, wav: bool = False, per
         if not clean_ok(story, clips):
             raise RenderBlocked(CLEAN_FIRST)
         tl = render_timeline(doc, clips, rows, style)
+        # The disk again, just before mixing (it may have filled since the
+        # request was taken): short, the row fails with nothing written.
+        need = disk_need(tl.length, wav=wav, per_chapter=per_chapter)
+        free = disk_free(story_id)
+        if free < need:
+            raise RenderBlocked(disk_message(need, free))
         nchapters["n"] = len(tl.chapters)
-        key = mix_key(tl, style)
+        key = mix_key(tl, style, title)
         made = render_files(tl, scratch, style, title, wav=wav, per_chapter=per_chapter, run=run, on_step=on_step)
         if not alive():
             raise Stopped()
@@ -1216,7 +1721,7 @@ def current_key(db: Session, story: models.SoundStory) -> tuple[Optional[str], b
     if not clips:
         return None, True
     style = sound_studio.style_of(story)
-    return mix_key(render_timeline(doc, clips, rows, style), style), bool(bad)
+    return mix_key(render_timeline(doc, clips, rows, style), style, render_title(story)), bool(bad)
 
 
 def renders_out(db: Session, story: models.SoundStory) -> dict:

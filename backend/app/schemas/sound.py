@@ -21,9 +21,14 @@ class StorySettings(BaseModel):
 
     style: str = Field(default="", max_length=40)
     sfx_density: Literal["none", "low", "medium", "high"] = "medium"
+    # The script's @bed cues are made and mixed (Generate pays for them).
     beds: bool = True
+    # An ASMR or sleep story with no @bed cue: a rain or fire bed under the
+    # whole story ("": none).
+    bed_preset: Literal["", "rain", "fire"] = ""
     voice_provider: str = Field(default="", max_length=40)
     voice_model: str = Field(default="", max_length=200)
+    # Music under the whole story ("": none).
     music_prompt: str = Field(default="", max_length=400)
 
 

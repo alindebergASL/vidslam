@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/Toaster";
-import { fmtMinutes, isBusy } from "@/components/sound/shared";
+import { cueKindLabel, fmtMinutes, isBusy } from "@/components/sound/shared";
 import {
   api,
   errorText,
@@ -225,8 +225,8 @@ export function RenderPanel({
                 {est.blockers.slice(0, 8).map((b) => (
                   <li key={b.key}>
                     <button type="button" className="underline text-left" onClick={() => goToClip(b.key)}>
-                      line {b.lines[0] ?? "?"}
-                      {b.speaker ? ` (${b.speaker})` : b.kind === "sfx" ? " (sound effect)" : ""}
+                      {b.lines.length ? `line ${b.lines[0]}` : `the story's ${cueKindLabel(b.kind).toLowerCase()}`}
+                      {b.speaker ? ` (${b.speaker})` : b.lines.length ? ` (${cueKindLabel(b.kind).toLowerCase()})` : ""}
                     </button>
                     : {b.reason}
                   </li>

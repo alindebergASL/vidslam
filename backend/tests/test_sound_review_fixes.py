@@ -47,11 +47,12 @@ def test_estimate_prices_a_line_again_when_its_tags_seconds_or_voice_change():
 
 
 def test_music_from_settings_is_free_once_generated():
-    from app.services import sound_estimate
+    from app.services import sound_clips, sound_estimate
 
     doc = _parse("Hello.")
     settings = {"voice_provider": "mock", "music_prompt": "Soft  piano"}
-    done = {sound_estimate.music_fingerprint("soft piano")}
+    # The music clip's fingerprint (with how it is made: PR4b).
+    done = {sound_clips.music_clip_fingerprint("soft piano")}
     by = {line["unit"] for line in sound_estimate.estimate(doc, settings, done_fingerprints=done)["lines"]}
     assert "track" not in by
 
