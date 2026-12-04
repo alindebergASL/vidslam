@@ -1025,6 +1025,31 @@ def calm_marks(text: str) -> str:
     return _LOUD_MARKS_RE.sub(lambda m: "?" if "?" in m.group(0) else ".", text or "")
 
 
+def space_triggers(text: str, gap: int) -> tuple[str, int]:
+    """`text` with every sound cue line dropped that comes fewer than `gap`
+    spoken lines (lines a voice reads) after the cue kept before it: the
+    calm trigger rhythm of an ASMR chapter, kept whatever the writer sent.
+    The first cue stays; only lines that are a cue alone are dropped (a cue
+    inside a spoken line is counted, never cut). Returns (text, dropped)."""
+    if gap <= 0 or not text:
+        return text or "", 0
+    doc = parse(text, max_minutes=0)
+    spoken = sorted({it.line for it in doc.items if it.kind == "speech" and silence_seconds(it) is None})
+    cues = sorted({it.line for it in doc.items if it.kind == "sfx"})
+    lines = text.split("\n")
+    drop: set[int] = set()
+    last: Optional[int] = None
+    for ln in cues:
+        alone = lines[ln - 1].strip().lower().startswith("[sfx")
+        if last is not None and alone and sum(1 for s in spoken if last < s < ln) < gap:
+            drop.add(ln)
+            continue
+        last = ln
+    if not drop:
+        return text, 0
+    return "\n".join(line for n, line in enumerate(lines, start=1) if n not in drop), len(drop)
+
+
 def _key_body(item: Item) -> str:
     if item.kind == "speech":
         # A line that is only a tag ("[sighs]") is told apart by its tags.

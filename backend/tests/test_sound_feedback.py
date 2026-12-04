@@ -498,6 +498,108 @@ def test_the_mock_asmr_writer_keeps_the_trigger_rhythm(density):
     assert "bell" in mock_story_chapter(index=0, minutes=10, style="cozy", sfx_density=density)
 
 
+DENSE = """NARRATOR: The rain began softly on the glass.
+[sfx: gentle rain on glass | 4s]
+NARRATOR: A page turned somewhere in the quiet room.
+[sfx: pages turning slowly | 3s]
+(pause 2)
+NARRATOR: The lamp hummed low.
+NARRATOR: [long pause]
+[sfx: soft fingertip tapping on wood | 3s]
+// a note
+NARRATOR: Fabric shifted as she settled in.
+NARRATOR: The kettle cooled on the stove.
+@bed ambience "soft rain"
+NARRATOR: Her breathing slowed.
+[sfx: fabric rustling softly | 2s]
+NARRATOR: Outside, the wind eased.
+[sfx: a soft thud of a closed book | 2s]
+NARRATOR: The house was still.
+NARRATOR: Nothing moved.
+NARRATOR: The rain went on.
+NARRATOR: She slept.
+[sfx: rain on the roof | 4s]"""
+
+
+def _cue_gaps(text: str) -> list[int]:
+    from app.services import story_script
+
+    doc = story_script.parse(text, max_minutes=0)
+    spoken = sorted({i.line for i in doc.items if i.kind == "speech" and story_script.silence_seconds(i) is None})
+    cues = sorted({i.line for i in doc.items if i.kind == "sfx"})
+    return [sum(1 for s in spoken if a < s < b) for a, b in zip(cues, cues[1:], strict=False)]
+
+
+def test_asmr_triggers_too_close_together_are_dropped():
+    from app.providers.openrouter_chat import ASMR_TRIGGER_GAP_LINES
+    from app.services import story_script
+
+    assert min(_cue_gaps(DENSE)) < ASMR_TRIGGER_GAP_LINES
+    got, dropped = story_script.space_triggers(DENSE, ASMR_TRIGGER_GAP_LINES)
+    # Pauses, silent lines, comments and beds aren't spoken lines.
+    assert _cue_gaps(got) == [5, 5] and dropped == 3
+    kept = [ln for ln in got.splitlines() if ln.startswith("[sfx")]
+    assert kept == ["[sfx: gentle rain on glass | 4s]", "[sfx: fabric rustling softly | 2s]",
+                    "[sfx: rain on the roof | 4s]"]
+    # Everything else is kept as it was, in order.
+    assert [ln for ln in got.splitlines() if not ln.startswith("[sfx")] == \
+        [ln for ln in DENSE.splitlines() if not ln.startswith("[sfx")]
+    # Already calm: unchanged.
+    assert story_script.space_triggers(got, ASMR_TRIGGER_GAP_LINES) == (got, 0)
+    assert story_script.space_triggers(DENSE, 0) == (DENSE, 0)
+
+
+def test_the_asmr_writer_keeps_the_trigger_rhythm_whatever_the_model_sends(auth_client, monkeypatch):
+    from app.providers.mock_chat import MockChatProvider
+    from app.providers.openrouter_chat import ASMR_TRIGGER_GAP_LINES
+
+    real = MockChatProvider.story_chapter
+
+    def dense(self, **kw):  # noqa: ANN001, ANN003
+        # A cue after every spoken line: what a writer asked for "rich sound design" might send.
+        out = []
+        for ln in real(self, **kw).splitlines():
+            if ln.startswith("[sfx"):
+                continue
+            out.append(ln)
+            if ln and not ln.startswith(("(", "@", "#", "//")):
+                out.append("[sfx: soft fingertip tapping on wood | 2s]")
+        return "\n".join(out)
+
+    monkeypatch.setattr(MockChatProvider, "story_chapter", dense)
+    got = _written(auth_client, settings={"style": "asmr", "sfx_density": "high"}, target_minutes=5)
+    gaps = _cue_gaps(got["script_text"])
+    assert gaps and min(gaps) >= ASMR_TRIGGER_GAP_LINES, gaps
+    # Other styles keep what the writer sent.
+    cozy = _written(auth_client, settings={"style": "cozy", "sfx_density": "high"}, target_minutes=5)
+    assert min(_cue_gaps(cozy["script_text"])) == 1
+
+
+def test_the_asmr_writer_is_asked_for_no_more_triggers_than_the_rhythm_allows():
+    from app.providers.openrouter_chat import (
+        ASMR_TRIGGER_GAP_LINES,
+        SFX_DENSITY_WORDS,
+        sfx_density_words,
+        story_chapter_request,
+        story_outline_request,
+    )
+
+    rhythm = f"at most one every {ASMR_TRIGGER_GAP_LINES + 1} spoken lines"
+    for density in ("medium", "high"):
+        assert rhythm in sfx_density_words(density, "asmr")
+        assert "four or more a minute" not in sfx_density_words(density, "asmr")
+        assert sfx_density_words(density, "cozy") == SFX_DENSITY_WORDS[density]
+    assert "ambience bed" in sfx_density_words("high", "asmr")
+    for density in ("none", "low"):
+        assert sfx_density_words(density, "asmr") == SFX_DENSITY_WORDS[density]
+    outline = {"title": "Fog", "cast": [], "chapters": [{"title": "One", "summary": "Fog."}]}
+    chapter = story_chapter_request(premise="Fog.", outline=outline, index=0, minutes=5, style="asmr",
+                                    sfx_density="high")
+    plan = story_outline_request(premise="Fog.", title="", minutes=5, style="asmr", sfx_density="high", chapters=1)
+    assert rhythm in chapter and rhythm in plan
+    assert "thuds" in chapter and "slams" in chapter
+
+
 # ---------- 11. nothing sudden in ASMR ----------
 
 
