@@ -1518,15 +1518,23 @@ def chapter_words(minutes: float, *, style: str, sfx_density: str) -> int:
     return int(minutes * wpm * WORDS_SHARE.get(sfx_density, WORDS_SHARE["medium"]))
 
 
+# The fewest spoken lines between two ASMR trigger cues (the writer is
+# asked for it; the mock writer keeps it).
+ASMR_TRIGGER_GAP_LINES = 4
+
 # The writer's guidance for a style (the chapter call): ASMR is paced with
-# long silences and has nothing sudden in it.
+# long silences, has nothing sudden in it, and its triggers come at a calm
+# rhythm.
 STYLE_GUIDES = {
     "asmr": (
         "ASMR style: pace it with silence. Put a [short pause] or [long pause] between sentences (about 1-2 "
         "seconds), a (pause 3) to (pause 5) between paragraphs, and a longer (pause 6) or more at the end of "
         "the chapter; let the pauses grow slightly longer toward the end of the story. Nothing sudden: no "
         "exclamation marks, no raised-voice or shouting tags ([shouts], [louder], [excited]), no laughter, and "
-        "no alarms, bells, crashes, bangs or anything sharp in the sound cues: only soft, distant, gentle sounds."
+        "no alarms, bells, crashes, bangs or anything sharp in the sound cues: only soft, distant, gentle sounds. "
+        "The sound cues are gentle ASMR triggers (soft tapping, brushing, pages turning, rain on glass, fabric "
+        "rustling) at a calm, even rhythm: never two trigger cues in a row, and at least "
+        f"{ASMR_TRIGGER_GAP_LINES} spoken lines between one trigger cue and the next."
     ),
 }
 

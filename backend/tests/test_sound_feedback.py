@@ -467,6 +467,37 @@ def test_the_asmr_writer_is_asked_for_long_pauses_and_nothing_sudden():
     assert "ASMR style" not in cozy
 
 
+def test_the_asmr_writer_is_asked_for_gentle_triggers_at_a_calm_rhythm():
+    from app.providers.openrouter_chat import ASMR_TRIGGER_GAP_LINES, story_chapter_request
+
+    outline = {"title": "Fog", "cast": [], "chapters": [{"title": "One", "summary": "Fog."}]}
+    asmr = story_chapter_request(premise="Fog over a bay.", outline=outline, index=0, minutes=5, style="asmr",
+                                 sfx_density="high")
+    cozy = story_chapter_request(premise="Fog over a bay.", outline=outline, index=0, minutes=5, style="cozy",
+                                 sfx_density="high")
+    assert ASMR_TRIGGER_GAP_LINES >= 3
+    for words in ("gentle ASMR triggers", "calm, even rhythm", "never two trigger cues in a row",
+                  f"at least {ASMR_TRIGGER_GAP_LINES} spoken lines between one trigger cue and the next"):
+        assert words in asmr, words
+        assert words not in cozy, words
+
+
+@pytest.mark.parametrize("density", ["low", "medium", "high"])
+def test_the_mock_asmr_writer_keeps_the_trigger_rhythm(density):
+    from app.providers.mock_chat import mock_story_chapter
+    from app.providers.openrouter_chat import ASMR_TRIGGER_GAP_LINES
+
+    text = mock_story_chapter(index=0, minutes=10, style="asmr", sfx_density=density)
+    rows = [ln for ln in text.splitlines() if not ln.startswith(("(", "@"))]  # pauses and beds aside
+    cues = [n for n, ln in enumerate(rows) if ln.startswith("[sfx")]
+    assert len(cues) >= 2
+    # Never two in a row, and at least ASMR_TRIGGER_GAP_LINES spoken lines apart.
+    assert all(b - a - 1 >= ASMR_TRIGGER_GAP_LINES for a, b in zip(cues, cues[1:], strict=False)), cues
+    assert not any("bell" in rows[n] for n in cues)
+    # Other styles keep their cues.
+    assert "bell" in mock_story_chapter(index=0, minutes=10, style="cozy", sfx_density=density)
+
+
 # ---------- 11. nothing sudden in ASMR ----------
 
 

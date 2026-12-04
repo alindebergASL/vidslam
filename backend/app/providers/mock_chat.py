@@ -393,6 +393,9 @@ _MOCK_LINES = (
 )
 _MOCK_SFX = ("[sfx: gentle rain on glass | 4s | under]", "[sfx: wooden stairs creak | 2s]",
              "[sfx: distant buoy bell | 3s]", "[sfx: kettle clicks off | 2s]")
+# ASMR: gentle triggers only (nothing sharp, no bells).
+_MOCK_ASMR_SFX = ("[sfx: gentle rain on glass | 4s | under]", "[sfx: soft fingertip tapping on wood | 3s]",
+                  "[sfx: pages turning slowly | 3s]", "[sfx: fabric rustling softly | 2s]")
 _SFX_EVERY = {"none": 0, "low": 14, "medium": 8, "high": 5}
 
 
@@ -405,6 +408,13 @@ def mock_story_chapter(*, index: int, minutes: float, style: str, sfx_density: s
     target = max(30, int(minutes * wpm * 0.9))
     whisper = style in ("asmr", "whisper", "sleep", "meditation")
     every = _SFX_EVERY.get(sfx_density, 8)
+    sfx = _MOCK_SFX
+    if style == "asmr" and every:
+        # The calm trigger rhythm the writer is asked for: a cue every
+        # `every` lines, never fewer than ASMR_TRIGGER_GAP_LINES apart.
+        from .openrouter_chat import ASMR_TRIGGER_GAP_LINES
+
+        every, sfx = max(every, ASMR_TRIGGER_GAP_LINES), _MOCK_ASMR_SFX
     out: list[str] = []
     if every and sfx_density == "high":
         out.append('@bed ambience "soft rain over a quiet harbour"')
@@ -419,7 +429,7 @@ def mock_story_chapter(*, index: int, minutes: float, style: str, sfx_density: s
         out.append(line)
         words += len(story_script.strip_tags(line.split(":", 1)[-1]).split())
         if every and n % every == every - 1:
-            out.append(_MOCK_SFX[n % len(_MOCK_SFX)])
+            out.append(sfx[n % len(sfx)])
         if n % 10 == 9:
             out.append("(pause 2)")
         n += 1
