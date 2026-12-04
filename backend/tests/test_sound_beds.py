@@ -420,6 +420,40 @@ def test_a_bed_after_the_last_line_is_not_made_or_paid(auth_client, calls):  # n
     assert _renders(auth_client, s["id"])["render"]["status"] == "completed"
 
 
+@pytest.mark.parametrize("gap", ["", "(pause 5)\n"])
+def test_a_bed_cued_after_the_last_line_before_a_closing_sound_is_made_and_heard(tmp_path, gap):
+    # The bus fades out once the last line or sound has ended (the rule
+    # last_heard keeps): a bed cued before a closing sound effect, right
+    # after the last line or past a pause, starts before the fade-out, so it
+    # is made and heard under that sound.
+    from app.services import sound_clips
+
+    text = QUIET + gap + "@bed ambience \"wind\"\n[sfx: door closes | 2s]\n"
+    doc, clips, _, tl = _fixture(tmp_path, text, "cozy", voice_secs=4.0)
+    bed = next(n for n, it in enumerate(doc.items) if it.kind == "bed")
+    assert sound_clips.last_heard(doc) > bed and [c for c in clips if c.kind == "bed"]
+    door = next(e for e in tl.events if e.kind == "sfx")
+    span = next(sp for sp in tl.bus.spans if sp.kind == "bed")
+    assert tl.bus.fade_from == pytest.approx(door.end)
+    assert span.start <= door.start < tl.bus.fade_from and span.end >= tl.bus.fade_from
+    last_line = max(e.end for e in tl.events if e.kind == "voice")
+    assert tl.bus.fade_from > last_line
+
+
+def test_a_bed_cued_after_the_closing_sound_is_not_made_or_paid(auth_client, calls):  # noqa: F811
+    from app.services import sound_clips, story_script
+
+    text = QUIET + "[sfx: door closes | 2s]\n(pause 2)\n@bed ambience \"wind\"\n"
+    doc = story_script.parse(text, style="cozy", max_minutes=90)
+    assert not [c for c in sound_clips.build(doc, {}, {"style": "cozy"}) if c.kind == "bed"]
+    s = _new(auth_client, script_text=text, settings={"style": "cozy"})
+    est = auth_client.post("/api/sound/estimate", json={"story_id": s["id"]}).json()
+    assert not any("Ambience" in line["item"] for line in est["generate"]["lines"] + est["full"]["lines"])
+    _generate(auth_client, s["id"])
+    assert _story(auth_client, s["id"])["status"] == "ready"
+    assert not [c for c in calls["sfx"] if c["loop"]] and [c for c in calls["sfx"] if not c["loop"]]
+
+
 def test_a_music_part_is_counted_once_in_the_actual_cost(auth_client, calls, music):  # noqa: F811
     # A music bed and the story's music with the same prompt use the same
     # parts: paid once, and counted on one take only.
@@ -582,6 +616,90 @@ def test_the_budget_stops_the_music_part_way_and_resume_pays_only_the_rest(auth_
     assert row.cost_usd == pytest.approx(4 * 0.05) and abs(row.duration_seconds - 60.0) < 1.0
     _render(auth_client, sid)
     assert _renders(auth_client, sid)["render"]["status"] == "completed" and len(_spend("music")) == 4
+
+
+def _takes_cost(sid):  # noqa: ANN001
+    return sum(r.cost_usd for r in _clip_rows(sid))
+
+
+def test_music_parts_paid_before_the_budget_stop_count_in_the_actual_cost(auth_client, calls, music,  # noqa: F811
+                                                                         monkeypatch):
+    # The budget stops the music after 2 of its 4 parts: there is no music
+    # take, but the 2 parts are paid (and cached), so the story's cost shows
+    # them. They still do once the prompt is edited instead of resumed.
+    from app.services import ambient, sound_clips, spend
+
+    monkeypatch.setattr(ambient, "music_cap_seconds", lambda model=None: 20.0)
+    s = _new(auth_client, script_text=QUIET, settings={"style": "cozy", "music_prompt": MUSIC})
+    sid = s["id"]
+    monkeypatch.setattr(spend, "_all_mocked", lambda: False)
+    assert auth_client.put("/api/spend/budget", json={"monthly_usd": 100.0, "hard_stop": True,
+                                                      "alert_pcts": []}).status_code == 200
+
+    def elsewhere(n):  # noqa: ANN001
+        if n == 2:
+            db = _db()
+            try:
+                left = 100.0 - spend.month_total(db)
+            finally:
+                db.close()
+            spend.record_rate_card("mock", "tts", "elsewhere", left - 0.06, note="another job")
+
+    music["hook"] = elsewhere
+    _generate(auth_client, sid)
+    got = _story(auth_client, sid)
+    assert got["status"] == "failed" and got["error"] == sound_clips.BUDGET_REACHED, got
+    assert len(music["calls"]) == 2 and not _clip_rows(sid, "music")
+    assert got["actual_cost"] == pytest.approx(_takes_cost(sid) + 2 * 0.05, abs=1e-4)
+    assert got["actual_cost"] > _takes_cost(sid)
+    # Edited instead of resumed: the new music is made (one 4-part piece),
+    # and the 2 parts paid before still count.
+    music["hook"] = None
+    assert auth_client.put("/api/spend/budget", json={"monthly_usd": 1000.0, "hard_stop": True,
+                                                      "alert_pcts": []}).status_code == 200
+    settings = {"style": "cozy", "music_prompt": "soft strings, slow and calm"}
+    assert auth_client.patch(f"/api/sound/stories/{sid}", json={"settings": settings}).status_code == 200
+    r = auth_client.post(f"/api/sound/stories/{sid}/resume", json={"task": "clips"})
+    assert r.status_code == 202, r.text
+    got = _story(auth_client, sid)
+    assert got["status"] == "ready" and len(music["calls"]) == 6
+    assert got["actual_cost"] == pytest.approx(_takes_cost(sid) + 2 * 0.05, abs=1e-4)
+    assert _clip_rows(sid, "music")[0].cost_usd == pytest.approx(4 * 0.05)
+
+
+def test_music_parts_paid_before_a_cancel_count_once_in_the_actual_cost(auth_client, calls, music,  # noqa: F811
+                                                                       monkeypatch):
+    # Cancel after the 2nd part's call: those 2 parts show in the cost of
+    # the cancelled story; Resume makes the other 2, and the take then
+    # counts all 4, once.
+    from app import models
+    from app.services import ambient, sound_studio
+
+    monkeypatch.setattr(ambient, "music_cap_seconds", lambda model=None: 20.0)
+    s = _new(auth_client, script_text=QUIET, settings={"style": "cozy", "music_prompt": MUSIC})
+    sid = s["id"]
+
+    def cancel(n):  # noqa: ANN001
+        if n == 2:
+            db = _db()
+            try:
+                sound_studio.cancel(db, db.get(models.SoundStory, sid))
+            finally:
+                db.close()
+
+    music["hook"] = cancel
+    _generate(auth_client, sid)
+    got = _story(auth_client, sid)
+    assert got["status"] == "cancelled" and got["clips"]["can_resume"], got
+    assert len(music["calls"]) == 2 and not _clip_rows(sid, "music")
+    assert got["actual_cost"] == pytest.approx(_takes_cost(sid) + 2 * 0.05, abs=1e-4)
+    music["hook"] = None
+    r = auth_client.post(f"/api/sound/stories/{sid}/resume", json={"task": "clips"})
+    assert r.status_code == 202, r.text
+    got = _story(auth_client, sid)
+    assert got["status"] == "ready" and len(music["calls"]) == 4
+    assert _clip_rows(sid, "music")[0].cost_usd == pytest.approx(4 * 0.05)
+    assert got["actual_cost"] == pytest.approx(_takes_cost(sid), abs=1e-4)
 
 
 def test_shared_music_parts_are_priced_once(auth_client, calls, music, monkeypatch):  # noqa: F811
