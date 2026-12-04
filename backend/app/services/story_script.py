@@ -1040,7 +1040,8 @@ def space_triggers(text: str, gap: int) -> tuple[str, int]:
     drop: set[int] = set()
     last: Optional[int] = None
     for ln in cues:
-        alone = lines[ln - 1].strip().lower().startswith("[sfx")
+        # A line that is one cue and nothing else, as the parser reads it.
+        alone = _SFX_RE.fullmatch(lines[ln - 1].strip()) is not None
         if last is not None and alone and sum(1 for s in spoken if last < s < ln) < gap:
             drop.add(ln)
             continue

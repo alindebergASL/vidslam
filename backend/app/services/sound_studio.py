@@ -1007,7 +1007,10 @@ def write_story(db: Session, story_id: int, gen: str = "") -> None:
                 from ..providers.openrouter_chat import ASMR_TRIGGER_GAP_LINES
 
                 body = story_script.calm_marks(body)
-                body, _ = story_script.space_triggers(body, ASMR_TRIGGER_GAP_LINES)
+                body, dropped = story_script.space_triggers(body, ASMR_TRIGGER_GAP_LINES)
+                if dropped:
+                    log.info("sound story %s: chapter %d: %d ASMR trigger cue(s) dropped for the rhythm",
+                             story.id, i + 1, dropped)
             if not body:
                 raise WriterRefused("The writer returned an empty chapter; Resume tries again.", "unreadable")
             part = f"{chapter_heading(i, outline['chapters'][i]['title'])}\n{body}"

@@ -544,6 +544,9 @@ def test_asmr_triggers_too_close_together_are_dropped():
     # Everything else is kept as it was, in order.
     assert [ln for ln in got.splitlines() if not ln.startswith("[sfx")] == \
         [ln for ln in DENSE.splitlines() if not ln.startswith("[sfx")]
+    # A cue written with spaces inside the bracket is a cue alone too.
+    spaced = DENSE.replace("[sfx: pages turning", "[ SFX : pages turning")
+    assert story_script.space_triggers(spaced, ASMR_TRIGGER_GAP_LINES)[1] == 3
     # Already calm: unchanged.
     assert story_script.space_triggers(got, ASMR_TRIGGER_GAP_LINES) == (got, 0)
     assert story_script.space_triggers(DENSE, 0) == (DENSE, 0)
