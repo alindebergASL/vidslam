@@ -547,6 +547,19 @@ def test_asmr_triggers_too_close_together_are_dropped():
     # A cue written with spaces inside the bracket is a cue alone too.
     spaced = DENSE.replace("[sfx: pages turning", "[ SFX : pages turning")
     assert story_script.space_triggers(spaced, ASMR_TRIGGER_GAP_LINES)[1] == 3
+    # A cue on a spoken line is counted, never cut (the words stay).
+    mixed = "NARRATOR: One.\n[sfx: rain | 2s]\nNARRATOR: Two.\n[sfx: pages | 2s] The last page was blank.\n"
+    assert story_script.space_triggers(mixed, ASMR_TRIGGER_GAP_LINES) == (mixed, 0)
+    # Where chapters join: the chapter before (never changed) carries its
+    # last cue and the spoken lines after it into the next chapter's rhythm.
+    before = "# Chapter 1\nNARRATOR: One.\nNARRATOR: Two.\n[sfx: rain | 2s]\nNARRATOR: Three.\n"
+    nxt = "[sfx: pages | 2s]\nNARRATOR: Four.\nNARRATOR: Five.\nNARRATOR: Six.\n[sfx: tapping | 2s]\n"
+    got_next, n = story_script.space_triggers(nxt, ASMR_TRIGGER_GAP_LINES, before=before)
+    assert n == 1 and got_next.splitlines()[0] == "NARRATOR: Four."
+    # 1 line after chapter 1's cue + 3 here = 4: the tapping is kept.
+    assert "[sfx: tapping | 2s]" in got_next
+    # Chapter 1 had no cue: the next chapter's first cue is the story's first.
+    assert story_script.space_triggers(nxt, ASMR_TRIGGER_GAP_LINES, before="NARRATOR: Zero.\n")[1] == 1
     # Already calm: unchanged.
     assert story_script.space_triggers(got, ASMR_TRIGGER_GAP_LINES) == (got, 0)
     assert story_script.space_triggers(DENSE, 0) == (DENSE, 0)

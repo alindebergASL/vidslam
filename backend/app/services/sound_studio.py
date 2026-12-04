@@ -1007,7 +1007,8 @@ def write_story(db: Session, story_id: int, gen: str = "") -> None:
                 from ..providers.openrouter_chat import ASMR_TRIGGER_GAP_LINES
 
                 body = story_script.calm_marks(body)
-                body, dropped = story_script.space_triggers(body, ASMR_TRIGGER_GAP_LINES)
+                body, dropped = story_script.space_triggers(body, ASMR_TRIGGER_GAP_LINES,
+                                                            before="" if replacing else seen_text)
                 if dropped:
                     log.info("sound story %s: chapter %d: %d ASMR trigger cue(s) dropped for the rhythm",
                              story.id, i + 1, dropped)
