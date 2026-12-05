@@ -84,6 +84,20 @@ def _isolated_env(monkeypatch, tmp_path: Path) -> None:
     _db.reset_engine(f"sqlite:///{db}")
 
 
+@pytest.fixture
+def adult_features(monkeypatch) -> None:
+    """A deployment with adult features (ADULT_FEATURES unset), whatever
+    the suite runs with: for a test of adult-mode behaviour, so it holds
+    when the whole suite runs as a clean deployment (ADULT_FEATURES=false)."""
+    monkeypatch.delenv("ADULT_FEATURES", raising=False)
+    from app import config
+    from app.services import provider_keys
+
+    config.get_settings.cache_clear()
+    provider_keys.invalidate()
+
+
+
 @pytest.fixture(autouse=True)
 def _drain_side_jobs(_isolated_env):
     """Side jobs (clip checks) run on a background thread without Redis:

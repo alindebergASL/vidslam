@@ -349,6 +349,7 @@ def test_the_ai_check_judges_a_sound_prompt_that_mentions_a_minor(client, paid_a
     assert len(mock_chat.MINOR_CALLS) == 1
 
 
+@pytest.mark.usefixtures("adult_features")
 def test_adult_sound_prompt_is_allowed_by_default(client, paid_audio):
     from app.providers import registry
 

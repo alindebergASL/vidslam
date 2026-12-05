@@ -226,6 +226,7 @@ _TAGGED = "[whispers] Hello there.\n\n[short pause] Line two [Verse 1]."
 
 
 @respx.mock
+@pytest.mark.usefixtures("adult_features")
 def test_existing_callers_send_the_same_requests(client, monkeypatch):
     _real(monkeypatch)
     from app.providers import registry

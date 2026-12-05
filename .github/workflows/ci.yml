@@ -121,6 +121,11 @@ jobs:
       - name: Type-check
         run: npm run typecheck
 
+      - name: Unit tests
+        # The tests of src/lib that need no browser (the browser tests run
+        # in ui-smoke against the built app).
+        run: npm run test:unit
+
       - name: Build
         run: npm run build
 

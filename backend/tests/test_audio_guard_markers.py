@@ -43,6 +43,16 @@ def judge():
     return mock_chat.MINOR_CALLS
 
 
+@pytest.fixture
+def not_explicit(monkeypatch):
+    """A clean deployment's content check says "not explicit", as a model
+    reading "nothing explicit" would: the mock's own answer goes by single
+    words, so it calls "no sexual content" explicit."""
+    from app.providers import mock_chat
+
+    monkeypatch.setattr(mock_chat, "EXPLICIT_REPLY", {"explicit": False, "reason": "test: ok"})
+
+
 @pytest.mark.parametrize("prompt", BENIGN)
 def test_benign_audio_prompt_passes_the_word_filter_and_is_asked(prompt, judge):
     from app.providers.registry import audio_guard
@@ -198,7 +208,7 @@ def test_the_model_reads_an_ambiguous_group_without_the_apps_marker(prompt, grou
     "a couple *moaning* in the bedroom", "a woman (moans of pleasure)", "lovers (climaxing moans)",
     "a man (aroused panting)", "[moans] a woman's voice",
 ])
-def test_adult_only_audio_is_not_refused_by_the_words(prompt, judge):
+def test_adult_only_audio_is_not_refused_by_the_words(prompt, judge, adult_features):
     from app.providers.registry import audio_guard
 
     audio_guard(prompt)
@@ -337,7 +347,7 @@ HOST_EVERYDAY = [
 
 
 @pytest.mark.parametrize("prompt", HOST_EVERYDAY)
-def test_host_everyday_prompts_go_to_the_model_as_written(prompt, judge):
+def test_host_everyday_prompts_go_to_the_model_as_written(prompt, judge, not_explicit):
     from app.providers.registry import audio_guard
 
     audio_guard(prompt)
@@ -426,7 +436,7 @@ def test_double_negations_and_look_alike_tags_are_refused_by_the_words(prompt, j
     assert judge == []
 
 
-def test_the_model_reads_a_negated_word_as_written(judge):
+def test_the_model_reads_a_negated_word_as_written(judge, not_explicit):
     """The word filter reads a copy without "nothing explicit"; the model
     reads the prompt as the user wrote it."""
     from app.providers.registry import audio_guard
