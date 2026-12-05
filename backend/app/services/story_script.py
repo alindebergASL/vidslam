@@ -1025,6 +1025,50 @@ def calm_marks(text: str) -> str:
     return _LOUD_MARKS_RE.sub(lambda m: "?" if "?" in m.group(0) else ".", text or "")
 
 
+def _spoken_lines(doc: StoryDoc) -> list[int]:
+    return sorted({it.line for it in doc.items if it.kind == "speech" and silence_seconds(it) is None})
+
+
+def space_triggers(text: str, gap: int, before: str = "") -> tuple[str, int]:
+    """`text` with every sound cue line dropped that comes fewer than `gap`
+    spoken lines (lines a voice reads) after the cue kept before it: the
+    calm trigger rhythm of an ASMR chapter, kept whatever the writer sent.
+    `before` is the script the chapter follows (never changed): its last
+    cue and the spoken lines after it count, so the rhythm holds where
+    chapters join. Only lines that are one cue alone are dropped (a cue on
+    a spoken line is counted, never cut). Returns (text, dropped)."""
+    if gap <= 0 or not text:
+        return text or "", 0
+    carried: Optional[int] = None  # spoken lines since `before`'s last cue (None: it has none)
+    if before:
+        prior = parse(before, max_minutes=0)
+        cues = [it.line for it in prior.items if it.kind == "sfx"]
+        if cues:
+            carried = sum(1 for s in _spoken_lines(prior) if s > max(cues))
+    doc = parse(text, max_minutes=0)
+    spoken = _spoken_lines(doc)
+    cues = sorted({it.line for it in doc.items if it.kind == "sfx"})
+    lines = text.split("\n")
+    drop: set[int] = set()
+    last: Optional[int] = None
+    for ln in cues:
+        # A line that is one cue and nothing else, as the parser reads it.
+        alone = _SFX_RE.fullmatch(lines[ln - 1].strip()) is not None
+        if last is not None:
+            between: Optional[int] = sum(1 for s in spoken if last < s < ln)
+        elif carried is not None:
+            between = carried + sum(1 for s in spoken if s < ln)
+        else:
+            between = None  # the story's first cue
+        if alone and between is not None and between < gap:
+            drop.add(ln)
+            continue
+        last = ln
+    if not drop:
+        return text, 0
+    return "\n".join(line for n, line in enumerate(lines, start=1) if n not in drop), len(drop)
+
+
 def _key_body(item: Item) -> str:
     if item.kind == "speech":
         # A line that is only a tag ("[sighs]") is told apart by its tags.

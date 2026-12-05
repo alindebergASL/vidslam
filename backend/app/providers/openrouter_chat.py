@@ -1477,6 +1477,19 @@ SFX_DENSITY_WORDS = {
 }
 
 
+def sfx_density_words(sfx_density: str, style: str = "") -> str:
+    """What the writer is asked for in sound effects. ASMR is capped at its
+    trigger rhythm (never more than one cue every ASMR_TRIGGER_GAP_LINES + 1
+    spoken lines), so the density and the rhythm don't pull apart; "low" is
+    already sparser and "none" stays none."""
+    words = SFX_DENSITY_WORDS.get(sfx_density, SFX_DENSITY_WORDS["medium"])
+    if (style or "").lower() != "asmr" or sfx_density not in ("medium", "high"):
+        return words
+    capped = (f"gentle ASMR triggers only, at most one every {ASMR_TRIGGER_GAP_LINES + 1} spoken lines "
+              f"(at least {ASMR_TRIGGER_GAP_LINES} spoken lines between two)")
+    return capped + (" and an ambience bed for each scene" if sfx_density == "high" else "")
+
+
 # The cast descriptions of a story with a child in it: who each character
 # is, never how the voice sounds. Live, a clean deployment's content check
 # read a child's "soft, sleepy voice" next to an adult man's "unhurried" one
@@ -1501,7 +1514,7 @@ def story_outline_request(*, premise: str, title: str, minutes: int, style: str,
         "(one sentence, no square brackets). " + CHILD_CAST_RULE + " Or reply with exactly REFUSED_MINOR or "
         "DECLINED.\n\n"
         + json.dumps({"premise": premise, "title": title, "minutes": minutes, "style": style or "any",
-                      "sound_effects": SFX_DENSITY_WORDS.get(sfx_density, SFX_DENSITY_WORDS["medium"])},
+                      "sound_effects": sfx_density_words(sfx_density, style)},
                      ensure_ascii=False))
 
 
@@ -1531,7 +1544,8 @@ STYLE_GUIDES = {
         "seconds), a (pause 3) to (pause 5) between paragraphs, and a longer (pause 6) or more at the end of "
         "the chapter; let the pauses grow slightly longer toward the end of the story. Nothing sudden: no "
         "exclamation marks, no raised-voice or shouting tags ([shouts], [louder], [excited]), no laughter, and "
-        "no alarms, bells, crashes, bangs or anything sharp in the sound cues: only soft, distant, gentle sounds. "
+        "no alarms, bells, crashes, bangs, thuds, slams or anything sharp in the sound cues: only soft, distant, "
+        "gentle sounds. "
         "The sound cues are gentle ASMR triggers (soft tapping, brushing, pages turning, rain on glass, fabric "
         "rustling) at a calm, even rhythm: never two trigger cues in a row, and at least "
         f"{ASMR_TRIGGER_GAP_LINES} spoken lines between one trigger cue and the next."
@@ -1552,7 +1566,7 @@ def story_chapter_request(*, premise: str, outline: dict, index: int, minutes: f
         "stay at or under it). Only the script lines: no heading. Or reply with exactly REFUSED_MINOR or "
         "DECLINED.\n\n" + (f"{guide}\n\n" if guide else "")
         + json.dumps({"premise": premise, "title": outline.get("title") or "", "style": style or "any",
-                      "sound_effects": SFX_DENSITY_WORDS.get(sfx_density, SFX_DENSITY_WORDS["medium"]),
+                      "sound_effects": sfx_density_words(sfx_density, style),
                       "cast": outline.get("cast") or [], "chapters": chapters,
                       "this_chapter": this, "end_of_previous_chapter": previous[-1500:]},
                      ensure_ascii=False))
