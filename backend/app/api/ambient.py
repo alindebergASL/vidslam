@@ -218,9 +218,10 @@ def _check_scene(config) -> None:
 def _require_a_description(project: models.VideoProject, *, picture: bool) -> None:
     """/new stores a placeholder description for a picture scene with none.
     It describes nothing for a generated picture, nor for a loop once the
-    picture is gone: refuse (422) rather than pay for a picture of nothing."""
+    picture is gone, and neither does an empty one (Remove clears the
+    placeholder): refuse (422) rather than pay for a picture of nothing."""
     cfg = svc._config_of(project)
-    if (cfg.scene_preset == "custom" and cfg.scene_prompt.strip().lower() == svc.PICTURE_PLACEHOLDER_PROMPT
+    if (cfg.scene_preset == "custom" and cfg.scene_prompt.strip().lower() in ("", svc.PICTURE_PLACEHOLDER_PROMPT)
             and (picture or not cfg.picture_origin)):
         raise HTTPException(422, "Describe the scene first: there is nothing to make it from")
 

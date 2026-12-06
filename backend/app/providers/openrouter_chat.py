@@ -160,7 +160,7 @@ class OpenRouterChatProvider(ChatProvider):
         # An error body is not a billable completion: fail before recording spend.
         if "choices" not in data:
             err = data.get("error") or {}
-            raise RuntimeError(
+            raise ProviderReplyError(
                 f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}"
             )
         from ..services import spend
@@ -191,7 +191,7 @@ class OpenRouterChatProvider(ChatProvider):
             data = r.json()
         if "choices" not in data:
             err = data.get("error") or {}
-            raise RuntimeError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
+            raise ProviderReplyError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
         from ..services import spend
 
         spend.record_openrouter("chat", data.get("model") or self.model, cost=spend.usage_cost(data),
@@ -227,7 +227,7 @@ class OpenRouterChatProvider(ChatProvider):
             data = r.json()
         if "choices" not in data:
             err = data.get("error") or {}
-            raise RuntimeError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
+            raise ProviderReplyError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
         from ..services import spend
 
         spend.record_openrouter("chat", data.get("model") or self.model, cost=spend.usage_cost(data),
@@ -238,11 +238,11 @@ class OpenRouterChatProvider(ChatProvider):
         try:
             content = data["choices"][0]["message"]["content"]
         except (IndexError, KeyError, TypeError):
-            raise RuntimeError("OpenRouter returned no message") from None
+            raise ProviderReplyError("OpenRouter returned no message") from None
         if isinstance(content, list):
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
         if not isinstance(content, str):
-            raise RuntimeError("OpenRouter returned no message")
+            raise ProviderReplyError("OpenRouter returned no message")
         return clean_enhanced(content, cap=AUDIO_SCRIPT_REPLY_CAP if kind == "audio_script" else 4000)
 
     # ---------- Sound Studio: the story writer ----------
@@ -277,7 +277,7 @@ class OpenRouterChatProvider(ChatProvider):
             data = r.json()
         if "choices" not in data:
             err = data.get("error") or {}
-            raise RuntimeError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
+            raise ProviderReplyError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
         from ..services import spend
 
         spend.record_openrouter("chat", data.get("model") or self.model, cost=spend.usage_cost(data),
@@ -287,7 +287,7 @@ class OpenRouterChatProvider(ChatProvider):
             choice = data["choices"][0]
             content = choice["message"]["content"]
         except (IndexError, KeyError, TypeError):
-            raise RuntimeError("OpenRouter returned no message") from None
+            raise ProviderReplyError("OpenRouter returned no message") from None
         if isinstance(content, list):
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
         finish = finish_of(choice)
@@ -348,7 +348,7 @@ class OpenRouterChatProvider(ChatProvider):
             data = r.json()
         if "choices" not in data:
             err = data.get("error") or {}
-            raise RuntimeError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
+            raise ProviderReplyError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
         from ..services import spend
 
         spend.record_openrouter("chat", data.get("model") or self.model, cost=spend.usage_cost(data),
@@ -357,11 +357,11 @@ class OpenRouterChatProvider(ChatProvider):
         try:
             content = data["choices"][0]["message"]["content"]
         except (IndexError, KeyError, TypeError):
-            raise RuntimeError("OpenRouter returned no message") from None
+            raise ProviderReplyError("OpenRouter returned no message") from None
         if isinstance(content, list):
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
         if not isinstance(content, str):
-            raise RuntimeError("OpenRouter returned no message")
+            raise ProviderReplyError("OpenRouter returned no message")
         return content
 
     def inspect_images(self, *, system: str, text: str, images: list[str],
@@ -389,7 +389,7 @@ class OpenRouterChatProvider(ChatProvider):
             data = r.json()
         if "choices" not in data:
             err = data.get("error") or {}
-            raise RuntimeError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
+            raise ProviderReplyError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
         from ..services import spend
 
         spend.record_openrouter("chat", data.get("model") or self.model, cost=spend.usage_cost(data),
@@ -397,7 +397,7 @@ class OpenRouterChatProvider(ChatProvider):
         try:
             content = data["choices"][0]["message"]["content"]
         except (IndexError, KeyError, TypeError):
-            raise RuntimeError("OpenRouter returned no message") from None
+            raise ProviderReplyError("OpenRouter returned no message") from None
         if isinstance(content, list):
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
         return content if isinstance(content, str) else ""
@@ -499,7 +499,7 @@ class OpenRouterChatProvider(ChatProvider):
         data = self._post_check(body, budget)
         if "choices" not in data:
             err = data.get("error") or {}
-            raise RuntimeError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
+            raise ProviderReplyError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
         from ..services import spend
 
         spend.record_openrouter("chat", data.get("model") or self.model, cost=spend.usage_cost(data),
@@ -509,7 +509,7 @@ class OpenRouterChatProvider(ChatProvider):
             choice = data["choices"][0]
             content = choice["message"]["content"]
         except (IndexError, KeyError, TypeError):
-            raise RuntimeError("OpenRouter returned no message") from None
+            raise ProviderReplyError("OpenRouter returned no message") from None
         if isinstance(content, list):
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
         finish = finish_of(choice)
@@ -558,7 +558,7 @@ class OpenRouterChatProvider(ChatProvider):
         data = self._post_check(body, budget)
         if "choices" not in data:
             err = data.get("error") or {}
-            raise RuntimeError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
+            raise ProviderReplyError(f"OpenRouter returned no choices: {err.get('message') or str(data)[:300]}")
         from ..services import spend
 
         spend.record_openrouter("chat", data.get("model") or self.model, cost=spend.usage_cost(data),
@@ -568,7 +568,7 @@ class OpenRouterChatProvider(ChatProvider):
             choice = data["choices"][0]
             content = choice["message"]["content"]
         except (IndexError, KeyError, TypeError):
-            raise RuntimeError("OpenRouter returned no message") from None
+            raise ProviderReplyError("OpenRouter returned no message") from None
         if isinstance(content, list):
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
         finish = finish_of(choice)
@@ -882,6 +882,12 @@ def _retry_after(response: httpx.Response) -> float:
 
 class ModelDeclined(ValueError):
     """The safety check model answered with a refusal instead of a verdict."""
+
+
+class ProviderReplyError(RuntimeError):
+    """The provider answered without a completion: an error body (often
+    with HTTP 200, never recorded as spend) or a reply with no message.
+    Nothing usable came back."""
 
 
 class WriterOutOfRoom(RuntimeError):

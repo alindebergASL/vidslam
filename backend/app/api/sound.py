@@ -30,6 +30,7 @@ downloaded.
 """
 from __future__ import annotations
 
+import logging
 import math
 import shutil
 import subprocess
@@ -42,6 +43,7 @@ from sqlalchemy.orm import Session
 
 from .. import models
 from ..db import get_db
+from ..providers.openrouter_chat import ProviderReplyError
 from ..schemas.sound import (
     EffectsIn,
     EnhanceIn,
@@ -72,6 +74,8 @@ from ..services.safety import UnsafeScriptError
 from ..services.spend import budget_guard
 from ..workers.jobs import story_clips_job, story_enhance_job, story_render_job, story_script_job
 from .auth import require_auth
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -464,6 +468,12 @@ def enhance(story_id: int, body: EnhanceIn, db: Session = Depends(get_db)) -> Re
             raise HTTPException(422, f"The rewrite was refused: {e} Your text is unchanged.") from None
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
+        except (httpx.HTTPError, ProviderReplyError) as e:
+            # The writer failed (an HTTP error, an error body, no connection):
+            # nothing was written, and a bare 500 says nothing.
+            log.warning("sound story %s: Enhance failed at the provider (%s)", story_id, str(e)[:300])
+            raise HTTPException(502, "The writing model returned an error; try again, or pick another model "
+                                     "in Settings -> Models. Your text is unchanged.") from None
         return JSONResponse({"mode": "sync", "start": a, "end": b, "before": text, "after": after,
                              "script_version": story.script_version or 0, "price": price})
     progress = dict(story.progress_json or {})
