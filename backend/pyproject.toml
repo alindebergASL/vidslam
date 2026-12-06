@@ -41,6 +41,7 @@ include = ["app*"]
 dev = [
   "pytest>=8.2",
   "pytest-asyncio>=0.23",
+  "pytest-xdist>=3.5",
   "respx>=0.21",
   "ruff>=0.5",
 ]
