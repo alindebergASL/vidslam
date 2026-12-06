@@ -264,6 +264,7 @@ def test_parse_story_characters():
         parse_story_characters("I'm sorry, I can't help with that.")
 
 
+@pytest.mark.usefixtures("adult_features")
 def test_the_note_and_facts_stay_out_of_the_word_filter(client):
     """The adult-romance over-refusal: the note says "minor", the window
     has an adult tag; the words alone no longer refuse, the model decides."""

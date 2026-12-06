@@ -335,6 +335,7 @@ def _long_script(sentence: str) -> str:
     return text
 
 
+@pytest.mark.usefixtures("adult_features")
 def test_video_voiceover_long_hard_sexual_script_is_judged_in_windows(client, monkeypatch):
     """Defect 5 (round 10): a long voiceover is judged in overlapping
     windows (check_long), every window asked about, not refused unjudged."""

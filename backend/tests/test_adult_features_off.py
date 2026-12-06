@@ -18,6 +18,12 @@ ADULT_ONLY_SOGNI = ("sogni/seedream-5-0-pro-uncensored", "sogni/seedream-5-5-unc
 ADULT_ONLY_VIDEO = ("sogni/seedance2-5-uncensored", "sogni/seedance2-mini-uncensored", "sogni/wan3.0-spicy-video")
 
 
+@pytest.fixture(autouse=True)
+def _starts_with_adult_features(adult_features):
+    """Every test here starts from a deployment with adult features and
+    makes it clean itself (_clean), whatever the suite runs with."""
+
+
 def _reset():
     from app import config
     from app.services import provider_keys
