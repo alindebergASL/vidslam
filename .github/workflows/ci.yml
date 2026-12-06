@@ -1,8 +1,10 @@
 name: CI
 
+# A pull request's commits run once (pull_request), not twice; a push runs
+# only on main.
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
 
 jobs:
@@ -35,7 +37,17 @@ jobs:
       - name: Tests (mock providers)
         env:
           MOCK_PROVIDERS: "true"
-        run: pytest -q
+        run: pytest -q -n auto
+
+      - name: Sound Studio tests as a clean deployment
+        # The files that also hold with adult features off (conftest's
+        # holds_clean); every other file runs with adult features only.
+        env:
+          MOCK_PROVIDERS: "true"
+          ADULT_FEATURES: "false"
+        run: |
+          pytest -q -n auto $(ls tests/test_sound_*.py tests/test_hotfix_*.py | grep -v test_sound_story_round) \
+            tests/test_events.py tests/test_adult_features_off.py tests/test_audio_guard_markers.py
 
       - name: End-to-end smoke
         env:

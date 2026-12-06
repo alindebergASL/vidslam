@@ -10,9 +10,26 @@ from PIL import Image
 _PG_MIGRATED = False
 
 
+# The suite is written for a deployment with adult features (the default),
+# and a test of a clean deployment makes it clean itself. The files below
+# also hold when the whole run is a clean deployment (ADULT_FEATURES=false
+# in the environment, as CI runs them a second time); every other file
+# runs with adult features whatever the environment says.
+_HOLDS_CLEAN_PREFIXES = ("test_sound_", "test_hotfix_")
+_HOLDS_CLEAN_FILES = frozenset({"test_events.py", "test_adult_features_off.py", "test_audio_guard_markers.py"})
+
+
+def holds_clean(filename: str) -> bool:
+    if filename.startswith("test_sound_story_round"):
+        return False
+    return filename.startswith(_HOLDS_CLEAN_PREFIXES) or filename in _HOLDS_CLEAN_FILES
+
+
 @pytest.fixture(autouse=True)
-def _isolated_env(monkeypatch, tmp_path: Path) -> None:
+def _isolated_env(monkeypatch, tmp_path: Path, request) -> None:
     """Each test gets its own SQLite file + data dir, with full mock mode."""
+    if not holds_clean(request.node.path.name):
+        monkeypatch.delenv("ADULT_FEATURES", raising=False)
     db = tmp_path / "test.db"
     data = tmp_path / "data"
     data.mkdir()
@@ -95,7 +112,6 @@ def adult_features(monkeypatch) -> None:
 
     config.get_settings.cache_clear()
     provider_keys.invalidate()
-
 
 
 @pytest.fixture(autouse=True)
