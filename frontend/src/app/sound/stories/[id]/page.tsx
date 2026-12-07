@@ -53,6 +53,9 @@ function Inner() {
 
   const [story, setStory] = useState<SoundStory | null>(null);
   const [notFound, setNotFound] = useState(false);
+  // A first load that failed for another reason than 404: shown with a
+  // Retry, never an endless "Loading…".
+  const [loadError, setLoadError] = useState("");
   const [cfg, setCfg] = useState<SoundConfig | null>(null);
   const [text, setText] = useState("");
   const [editing, setEditing] = useState(false);
@@ -87,6 +90,7 @@ function Inner() {
     try {
       const s = await api.getStory(id);
       setStory(s);
+      setLoadError("");
       // Never overwrite edits in progress.
       if (!dirtyRef.current) {
         setText(s.script_text);
@@ -94,6 +98,7 @@ function Inner() {
       }
     } catch (e) {
       if (String(errorText(e, "")).startsWith("404") || (e as { status?: number })?.status === 404) setNotFound(true);
+      else setLoadError(errorText(e, "The story couldn't be loaded."));
     }
   }, [id]);
 
@@ -156,6 +161,15 @@ function Inner() {
         <Link href="/sound" className="underline">
           Back to Sound Studio
         </Link>
+      </div>
+    );
+  if (!story && loadError)
+    return (
+      <div className="p-8" role="alert">
+        {loadError}{" "}
+        <button type="button" className="underline" onClick={() => reload()}>
+          Retry
+        </button>
       </div>
     );
   if (!story) return <div className="p-8 text-ink-400">Loading…</div>;
@@ -302,6 +316,13 @@ function Inner() {
     reload();
   };
 
+  // The failed-Enhance banner shows only with no proposal, so keepMine
+  // (which forgets a job's proposal) would leave it on the server.
+  const dismissFailed = async () => {
+    await api.dismissStoryEnhance(story.id).catch(() => {});
+    reload();
+  };
+
   const doUndo = async () => {
     if (!undo) return;
     if (!(await save(undo.text, "Undone"))) return;
@@ -386,7 +407,7 @@ function Inner() {
       {story.enhance && story.enhance.status === "failed" && !proposal && (
         <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200 flex justify-between gap-3">
           <span>{story.enhance.error || "Enhance stopped."}</span>
-          <button type="button" className="underline" onClick={keepMine}>
+          <button type="button" className="underline" onClick={dismissFailed}>
             Dismiss
           </button>
         </div>

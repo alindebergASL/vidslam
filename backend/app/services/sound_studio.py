@@ -526,7 +526,7 @@ def story_event(db: Session, story: models.SoundStory, status: str, *, detail: s
 WRITER_RETRY_ROOM = 1.5
 OUT_OF_ROOM = "The writer ran out of room; Resume tries again."
 # The writer's provider answered with an HTTP error (_ask).
-PROVIDER_ERROR = ("The writer ({model}) returned an error (HTTP {status}); Resume tries again, or pick another "
+PROVIDER_ERROR = ("The writer ({model}) returned an error ({what}); Resume tries again, or pick another "
                   "model in Settings -> Models.")
 
 
@@ -580,12 +580,14 @@ def _ask(call: Callable, *, text: str = "", alive: Optional[Callable[[], bool]] 
     A reply cut off at "length" that already refused (REFUSED_MINOR, a
     leading DECLINED: writer_refusal on its partial text) is that refusal,
     not out of room. An HTTP error from the provider (a 400 for a setting
-    the model rejects, a 5xx) is not asked again of that model; in adult
-    mode the fallback model is tried, as for a refusal, and otherwise the
-    story fails with PROVIDER_ERROR (reason "provider_error")."""
+    the model rejects, a 5xx), an error body with no completion (often an
+    HTTP 200) or a request that never reached the provider is not asked
+    again of that model; in adult mode the fallback model is tried, as for
+    a refusal, and otherwise the story fails with PROVIDER_ERROR (reason
+    "provider_error")."""
     import httpx
 
-    from ..providers.openrouter_chat import WriterOutOfRoom
+    from ..providers.openrouter_chat import ProviderReplyError, WriterOutOfRoom
     from . import content_mode, model_registry, prompting
 
     adult = content_mode.adult_mode()
@@ -596,7 +598,7 @@ def _ask(call: Callable, *, text: str = "", alive: Optional[Callable[[], bool]] 
         used = getattr(chat, "model", "") or m or model_registry.active_model("chat")
         if room != 1.0:
             chat.writer_room = room
-        failed.pop("status", None)
+        failed.pop("what", None)
         try:
             return call(chat), used
         except WriterOutOfRoom as e:
@@ -607,12 +609,20 @@ def _ask(call: Callable, *, text: str = "", alive: Optional[Callable[[], bool]] 
             log.warning("story writer: %s gave no usable reply (%s)", used, e)
             return None, used
         except httpx.HTTPStatusError as e:
-            failed["status"] = e.response.status_code
+            failed["what"] = f"HTTP {e.response.status_code}"
             log.warning("story writer: %s returned HTTP %s", used, e.response.status_code)
+            return None, used
+        except ProviderReplyError as e:
+            failed["what"] = "an error reply"
+            log.warning("story writer: %s gave no completion (%s)", used, str(e)[:300])
+            return None, used
+        except httpx.RequestError as e:
+            failed["what"] = "no connection"
+            log.warning("story writer: %s could not be reached (%s)", used, type(e).__name__)
             return None, used
 
     def read(out: Optional[str]) -> Optional[str]:
-        if failed.get("status"):
+        if failed.get("what"):
             return "provider_error"
         if out is None:
             return "out_of_room"
@@ -644,7 +654,7 @@ def _ask(call: Callable, *, text: str = "", alive: Optional[Callable[[], bool]] 
             out, used = run(fallback, WRITER_RETRY_ROOM if why == "out_of_room" else 1.0)
             why = read(out)
     if why == "provider_error":
-        raise WriterRefused(PROVIDER_ERROR.format(model=used, status=failed.get("status")), "provider_error")
+        raise WriterRefused(PROVIDER_ERROR.format(model=used, what=failed.get("what")), "provider_error")
     if why == "out_of_room":
         raise WriterRefused(OUT_OF_ROOM, "out_of_room")
     if why:
