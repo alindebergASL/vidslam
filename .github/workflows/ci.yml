@@ -10,9 +10,9 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    # A ceiling well above a normal run (about 50 min on 4 workers), so a
-    # stuck job fails in minutes, not GitHub's 6 hours.
-    timeout-minutes: 90
+    # A ceiling well above a normal run (about 87 min on CI's runners in
+    # Dec 2026), so a stuck job fails in under 3 hours, not GitHub's 6.
+    timeout-minutes: 150
     defaults:
       run:
         working-directory: backend
@@ -61,7 +61,8 @@ jobs:
   # real Alembic migrations, FKs enforced, string lengths enforced.
   backend-postgres:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # About 59 min on CI's runners in Dec 2026.
+    timeout-minutes: 150
     services:
       postgres:
         image: postgres:17-alpine
