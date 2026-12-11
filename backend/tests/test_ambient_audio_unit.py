@@ -113,13 +113,14 @@ def test_the_mux_has_a_timeout_scaled_to_the_video(tmp_path, monkeypatch):
     seen: list = []
     real = renderer._run
 
-    def spy(cmd, timeout=None, should_stop=None):
+    def spy(cmd, timeout=None, should_stop=None, stall=None):
         if "-stream_loop" in cmd:
-            seen.append(timeout)
-        return real(cmd, timeout=timeout, should_stop=should_stop)
+            seen.append((timeout, stall))
+        return real(cmd, timeout=timeout, should_stop=should_stop, stall=stall)
 
     monkeypatch.setattr(renderer, "_run", spy)
     renderer._tile_and_mux([piece], tmp_path / "final.mp4", total=1.0, music_unit=unit,
                            music_volume=0.5, fade=0.0)
-    assert seen == [renderer._mux_timeout(1.0)]
+    # The total timeout, and (D2) the stall watchdog on top of it.
+    assert seen == [(renderer._mux_timeout(1.0), renderer.STALL_SECONDS)]
     assert renderer._mux_timeout(3600) == 3 * 3600 + 600
