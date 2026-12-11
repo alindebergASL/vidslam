@@ -30,6 +30,46 @@ NATIVE_RATES = (Fraction(24000, 1001), Fraction(24), Fraction(25), Fraction(3000
 NATIVE_RATE_TOLERANCE = 0.002
 
 
+# D2, the Ambient audio watchdog and loudness.
+# An ffmpeg step watched for progress (the final mux, the audio units) is
+# killed when its output time hasn't moved for this long: a stall, on top of
+# the step's total timeout.
+STALL_SECONDS = 60.0
+# A bed (music, nature sound) quieter than this has no real sound in it.
+BED_SIGNAL_FLOOR_LUFS = -60.0
+# Each bed is levelled to this before the mix (its volume setting applies after).
+BED_TARGET_LUFS = -20.0
+# The finished video's sound: integrated loudness within MIX_TOLERANCE_LU of
+# MIX_TARGET_LUFS, true peak at or below MIX_MAX_TRUE_PEAK; a miss is
+# corrected once with a gain (free: the picture is copied).
+MIX_TARGET_LUFS = -21.5
+MIX_TOLERANCE_LU = 1.5
+MIX_MAX_TRUE_PEAK = -1.0
+# The limiter on the final mix (sample peak, -2 dBFS): room for the true
+# peak after AAC encoding, on long tiled beds whose loop crossfades overlap.
+MIX_LIMIT = 0.7943
+# The finished video fails its check with silence this long or longer
+# (below SILENCE_FLOOR_DB) anywhere.
+SILENCE_SECONDS = 3.0
+SILENCE_FLOOR_DB = -50.0
+
+# A Cancel check for every ffmpeg step of the current render (asked once a
+# second): set for the length of compose_ambient.
+_STOP: ContextVar[Optional[Callable[[], bool]]] = ContextVar("render_stop", default=None)
+
+
+class RenderStalled(RuntimeError):
+    """An ffmpeg step made no progress for STALL_SECONDS."""
+
+
+class RenderStopped(RuntimeError):
+    """The render was cancelled while an ffmpeg step ran."""
+
+
+class NoAudioSignal(RuntimeError):
+    """A bed with no real sound, or a finished video with a silent stretch."""
+
+
 def _fps() -> float:
     """The current render's frame rate (FPS outside an Ambient render)."""
     return float(_RATE.get())
@@ -97,11 +137,24 @@ def textfile_arg(path: Path) -> str:
 
 
 def _run(cmd: list[str], timeout: Optional[float] = None,
-         should_stop: Optional[Callable[[], bool]] = None) -> tuple[int, str]:
+         should_stop: Optional[Callable[[], bool]] = None, stall: Optional[float] = None) -> tuple[int, str]:
     """(exit code, output). With `timeout` (seconds) a run that takes longer
     is killed and answers (-1, "timed out ..."). With `should_stop`, it is
     asked about once a second while the command runs; when it says yes the
-    command is killed and the answer is (-2, "stopped")."""
+    command is killed and the answer is (-2, "stopped"). Inside an Ambient
+    render the render's own Cancel check is used when none is given, and a
+    stop raises RenderStopped.
+    With `stall` (an ffmpeg command), the run is killed when ffmpeg's
+    output time hasn't advanced for that many seconds: (-3, "stalled ...")."""
+    if should_stop is None and _STOP.get() is not None:
+        # Inside an Ambient render: its Cancel stops any step, as a cancel
+        # (RenderStopped), never as that step's ffmpeg failure.
+        rc, log = _run(cmd, timeout, _STOP.get(), stall)
+        if rc == -2:
+            raise RenderStopped("cancelled")
+        return rc, log
+    if stall:
+        return _run_watched(cmd, timeout, should_stop, stall)
     if should_stop is None:
         rc, out, err = _run_parts(cmd, timeout)
         return rc, out + err
@@ -130,6 +183,71 @@ def _run(cmd: list[str], timeout: Optional[float] = None,
                 proc.kill()
                 proc.communicate()
                 return (-2, "stopped") if stop else (-1, f"timed out after {timeout:.0f}s")
+
+
+def _run_watched(cmd: list[str], timeout: Optional[float], should_stop: Optional[Callable[[], bool]],
+                 stall: float) -> tuple[int, str]:
+    """_run for an ffmpeg command, watching its progress (-progress on
+    stdout): killed after `stall` seconds with no advance of out_time,
+    which includes a step that never starts writing."""
+    import threading
+
+    cmd = [cmd[0], "-nostdin", "-progress", "pipe:1", "-stats_period", "1", *cmd[1:]]
+    deadline = None if timeout is None else time.monotonic() + timeout
+    state = {"t": None, "at": time.monotonic()}
+    errs: list[str] = []
+
+    def asked() -> bool:
+        try:
+            return bool(should_stop()) if should_stop is not None else False
+        except Exception:  # a failed check never stops the work
+            return False
+
+    def progress(f) -> None:  # noqa: ANN001
+        for line in f:
+            key, _, val = line.strip().partition("=")
+            if key in ("out_time_us", "out_time_ms") and val.lstrip("-").isdigit():
+                v = int(val)
+                if v > 0 and (state["t"] is None or v > state["t"]):
+                    state["t"], state["at"] = v, time.monotonic()
+
+    def stderr(f) -> None:  # noqa: ANN001
+        for line in f:
+            errs.append(line)
+            if len(errs) > 400:
+                del errs[:200]
+
+    if asked():
+        return -2, "stopped"
+    with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, errors="replace") as proc:
+        readers = [threading.Thread(target=progress, args=(proc.stdout,), daemon=True),
+                   threading.Thread(target=stderr, args=(proc.stderr,), daemon=True)]
+        for r in readers:
+            r.start()
+        answer: Optional[tuple[int, str]] = None
+        while proc.poll() is None:
+            try:
+                proc.wait(timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            now = time.monotonic()
+            if asked():
+                answer = (-2, "stopped")
+            elif deadline is not None and now > deadline:
+                answer = (-1, f"timed out after {timeout:.0f}s")
+            elif now - state["at"] > stall:
+                answer = (-3, f"stalled: no progress for {stall:.0f}s")
+            if answer is not None:
+                proc.kill()
+                break
+        proc.wait()
+        for r in readers:
+            r.join(timeout=5)
+    if answer is not None:
+        return answer[0], answer[1] + "\n" + "".join(errs[-40:])
+    return proc.returncode, "".join(errs)
 
 
 def _run_parts(cmd: list[str], timeout: Optional[float] = None) -> tuple[int, str, str]:
@@ -932,6 +1050,9 @@ class AmbientRenderInputs:
     watermark_opacity: float = 0.6
     timer: str = "none"
     timer_position: str = "top_right"
+    # Asked about once a second while each ffmpeg step runs: yes stops the
+    # render (RenderStopped), e.g. the scene's Cancel.
+    should_stop: Optional[Callable[[], bool]] = None
     # A found loop stretch of the clip (services.loop_point), in the clip's
     # own seconds: the unit loops [loop_in, loop_out) with the dissolve
     # centred on the join. `intro`: the video opens on the clip's own start
@@ -954,6 +1075,9 @@ class AmbientRenderOutputs:
     unit_seconds: float
     repeats: int
     log: str
+    # The finished video's sound (check_final_audio): lufs, true_peak, lra,
+    # corrected_db; empty with no sound.
+    audio: dict = field(default_factory=dict)
 
 
 # Shared x264 settings so every tiled piece is bit-compatible for `-c copy`.
@@ -1262,13 +1386,23 @@ def _audio_unit_ok(dst: Path, expected: float) -> float:
     return got
 
 
+def _watched_failure(rc: int, log: str, what: str) -> None:
+    """Raise for a watched run that stalled (RenderStalled) or was cancelled
+    (RenderStopped); other failures are left to the caller."""
+    if rc == -3:
+        raise RenderStalled(f"{what} stalled: ffmpeg made no progress for {STALL_SECONDS:.0f} s")
+    if rc == -2:
+        raise RenderStopped("cancelled")
+
+
 def _audio_transcode(src: Path, dst: Path, *, fade: float = 0.0, length: float = 0.0) -> str:
     """src as a PCM unit, with an optional fade at both ends."""
     cmd = ["ffmpeg", "-y", "-i", str(src), "-vn"]
     if fade > 0 and length > 2 * fade:
         cmd += ["-af", f"afade=t=in:st=0:d={fade:.3f},afade=t=out:st={length - fade:.3f}:d={fade:.3f}"]
     cmd += [*AUDIO_UNIT_CODEC, str(dst)]
-    rc, log = _run(cmd)
+    rc, log = _run(cmd, stall=STALL_SECONDS)
+    _watched_failure(rc, log, f"the audio unit from {src.name}")
     if rc != 0:
         raise RuntimeError(f"ffmpeg audio unit failed: {log[-2000:]}")
     return log
@@ -1285,7 +1419,8 @@ def _crossfade_unit(src: Path, dst: Path, cf: float) -> str:
         "-filter_complex", flt, "-map", "[a]",
         *AUDIO_UNIT_CODEC, str(dst),
     ]
-    rc, log = _run(cmd)
+    rc, log = _run(cmd, stall=STALL_SECONDS)
+    _watched_failure(rc, log, f"the audio unit from {src.name}")
     if rc != 0:
         raise RuntimeError(f"ffmpeg audio unit failed: {log[-2000:]}")
     return log
@@ -1326,15 +1461,21 @@ def _make_seamless_audio_unit(music: Path, dst: Path, *, crossfade: float,
         if got:
             return "\n".join(logs), got
     else:
-        logs.append(_crossfade_unit(music, dst, cf))
-        got = _audio_unit_ok(dst, length - cf)
+        try:
+            logs.append(_crossfade_unit(music, dst, cf))
+            got = _audio_unit_ok(dst, length - cf)
+        except RenderStalled as e:
+            # The watchdog's one retry: the crossfade again, from an MP3 copy.
+            logs.append(f"audio watchdog: {e}; retrying from an MP3 copy of the bed")
+            got = 0.0
         if got:
             return "\n".join(logs), got
         # Retry the crossfade from an MP3 copy of the bed.
         mp3 = dst.with_name(dst.stem + "_src.mp3")
         try:
             rc, log = _run(["ffmpeg", "-y", "-i", str(music), "-vn", "-c:a", "libmp3lame",
-                            "-q:a", "2", str(mp3)])
+                            "-q:a", "2", str(mp3)], stall=STALL_SECONDS)
+            _watched_failure(rc, log, f"the MP3 copy of {music.name}")
             logs.append(log)
             if rc == 0:
                 mlen = _probe_duration(mp3)
@@ -1375,7 +1516,12 @@ def _tile_and_mux(
     sound_unit: Optional[Path] = None,
     sound_volume: float = 0.6,
     video_vf: str = "",
+    music_gain_db: float = 0.0,
+    sound_gain_db: float = 0.0,
 ) -> str:
+    """The tiled video with its beds: each bed looped, levelled
+    (`*_gain_db`, from level_beds) and at its volume, mixed, limited
+    (MIX_LIMIT) and faded. Watched for stalls (RenderStalled) and Cancel."""
     # A timer changes every frame, so the tiled video is re-encoded once;
     # otherwise it is stream-copied.
     vcodec = ["-vf", video_vf, *_X264, "-r", _r()] if video_vf else ["-c:v", "copy"]
@@ -1386,7 +1532,9 @@ def _tile_and_mux(
     cmd: list[str] = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listfile)]
     # Each audio bed (music, nature sound) loops forever at its own volume;
     # with both, they're mixed. Fades apply to the mix.
-    beds = [(p, v) for p, v in ((music_unit, music_volume), (sound_unit, sound_volume)) if p is not None]
+    beds = [(p, v * 10 ** (g / 20.0)) for p, v, g in ((music_unit, max(0.0, min(1.0, music_volume)), music_gain_db),
+                                                     (sound_unit, max(0.0, min(1.0, sound_volume)), sound_gain_db))
+            if p is not None]
     for bed, _ in beds:
         # -stream_loop -1 on an empty input never reaches -t: refuse it.
         if not bed.exists() or _probe_duration(bed) < AUDIO_UNIT_EMPTY_SECONDS:
@@ -1395,12 +1543,12 @@ def _tile_and_mux(
         chains: list[str] = []
         for i, (bed, vol) in enumerate(beds, start=1):
             cmd += ["-stream_loop", "-1", "-i", str(bed)]
-            chains.append(f"[{i}:a]volume={max(0.0, min(1.0, vol)):.3f}[b{i}]")
+            chains.append(f"[{i}:a]volume={max(0.0, vol):.4f}[b{i}]")
         fades = []
         if fade > 0:
             fades = [f"afade=t=in:st=0:d={fade:.3f}",
                      f"afade=t=out:st={max(0.0, total - fade):.3f}:d={fade:.3f}"]
-        post = ",".join(fades) or "anull"
+        post = ",".join([f"alimiter=limit={MIX_LIMIT}:level=false", *fades])
         if len(beds) == 1:
             graph = ";".join(chains) + f";[b1]{post}[a]"
         else:
@@ -1414,10 +1562,107 @@ def _tile_and_mux(
     else:
         cmd += ["-map", "0:v:0", *vcodec, "-an"]
     cmd += ["-t", f"{total:.3f}", "-movflags", "+faststart", str(out)]
-    rc, log = _run(cmd, timeout=_mux_timeout(total))
+    rc, log = _run(cmd, timeout=_mux_timeout(total), stall=STALL_SECONDS)
+    _watched_failure(rc, log, "the final mix")
     if rc != 0:
         raise RuntimeError(f"ffmpeg ambient mux failed: {log[-2000:]}")
     return log
+
+
+def _loudness(src: Path, *, silence: bool = False, timeout: Optional[float] = None) -> dict:
+    """EBU R128 of a file's sound: I (LUFS), LRA (LU), TP (dBFS true peak),
+    None where it can't be measured. With `silence`, also "silences": the
+    (start, length) of each stretch of SILENCE_SECONDS or more below
+    SILENCE_FLOOR_DB."""
+    from .audio_mix import parse_ebur128
+
+    af = "ebur128=peak=true:framelog=quiet"
+    if silence:
+        af += f",silencedetect=noise={SILENCE_FLOOR_DB:g}dB:d={SILENCE_SECONDS:g}"
+    rc, log = _run(["ffmpeg", "-nostats", "-i", str(src), "-vn", "-af", af, "-f", "null", "-"],
+                   timeout=timeout, stall=STALL_SECONDS)
+    _watched_failure(rc, log, f"measuring {src.name}")
+    out = parse_ebur128(log) if rc == 0 else {"I": None, "LRA": None, "TP": None}
+    if silence:
+        starts = [float(x) for x in re.findall(r"silence_start:\s*(-?[\d.]+)", log)]
+        lengths = [float(x) for x in re.findall(r"silence_duration:\s*([\d.]+)", log)]
+        # A stretch still silent at the end has a start and no duration.
+        out["silences"] = [(st, lengths[i] if i < len(lengths) else None) for i, st in enumerate(starts)]
+    return out
+
+
+def level_beds(beds: list[tuple[str, Optional[Path]]]) -> tuple[list[float], list[str]]:
+    """The gain (dB) that brings each bed's unit to BED_TARGET_LUFS, and log
+    lines. A bed quieter than BED_SIGNAL_FLOOR_LUFS (or unmeasurable) has
+    no real sound: NoAudioSignal, before anything is mixed."""
+    gains: list[float] = []
+    logs: list[str] = []
+    for name, unit in beds:
+        if unit is None:
+            gains.append(0.0)
+            continue
+        m = _loudness(unit)
+        level = m.get("I")
+        if level is None or level < BED_SIGNAL_FLOOR_LUFS:
+            heard = "no measurable sound" if level is None else f"{level:.1f} LUFS"
+            raise NoAudioSignal(f"The {name} has no real sound in it ({heard}, below "
+                                f"{BED_SIGNAL_FLOOR_LUFS:g} LUFS); make it again or choose another. "
+                                "Nothing was rendered.")
+        gain = BED_TARGET_LUFS - level
+        gains.append(gain)
+        logs.append(f"loudness: {name} bed {level:.1f} LUFS -> {BED_TARGET_LUFS:g} LUFS ({gain:+.1f} dB)")
+    return gains, logs
+
+
+def _mix_ok(m: dict) -> bool:
+    level, peak = m.get("I"), m.get("TP")
+    return (level is not None and abs(level - MIX_TARGET_LUFS) <= MIX_TOLERANCE_LU
+            and (peak is None or peak <= MIX_MAX_TRUE_PEAK))
+
+
+def check_final_audio(final: Path, total: float) -> tuple[dict, list[str]]:
+    """The finished video's sound: no silence of SILENCE_SECONDS or more
+    (NoAudioSignal), loudness within MIX_TOLERANCE_LU of MIX_TARGET_LUFS
+    and true peak at or below MIX_MAX_TRUE_PEAK, corrected once in place by
+    a gain (the picture is copied) when not. Returns the report (I, TP, LRA,
+    corrected_db) and log lines."""
+    logs: list[str] = []
+    m = _loudness(final, silence=True, timeout=_mux_timeout(total))
+    silences = m.pop("silences", [])
+    if silences:
+        start, length = silences[0]
+        at = f"{int(start // 60)}:{int(start % 60):02d}"
+        took = f"{length:.1f} s" if length is not None else "to the end"
+        raise NoAudioSignal(f"The finished video's sound goes silent for {took} at {at} "
+                            f"({len(silences)} silent stretch(es) of {SILENCE_SECONDS:g} s or more). "
+                            "The render was not kept.")
+    report = {"lufs": m.get("I"), "true_peak": m.get("TP"), "lra": m.get("LRA"), "corrected_db": 0.0}
+    if m.get("I") is None:
+        logs.append("loudness: the final mix could not be measured; left as mixed")
+        return report, logs
+    if not _mix_ok(m):
+        # To the target; the limiter after the gain holds the peaks.
+        gain = MIX_TARGET_LUFS - float(m["I"])
+        fixed = final.with_name(final.stem + "_level" + final.suffix)
+        rc, log = _run(["ffmpeg", "-y", "-i", str(final), "-map", "0", "-c:v", "copy",
+                        "-af", f"volume={gain:.2f}dB,alimiter=limit={MIX_LIMIT}:level=false",
+                        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(fixed)],
+                       timeout=_mux_timeout(total), stall=STALL_SECONDS)
+        _watched_failure(rc, log, "the loudness correction")
+        if rc != 0:
+            raise RuntimeError(f"ffmpeg loudness correction failed: {log[-2000:]}")
+        os.replace(fixed, final)
+        before = m
+        m = _loudness(final, timeout=_mux_timeout(total))
+        report.update(lufs=m.get("I"), true_peak=m.get("TP"), lra=m.get("LRA"), corrected_db=round(gain, 2))
+        logs.append(f"loudness: final mix {before['I']:.1f} LUFS, peak {before.get('TP')} dBTP; "
+                    f"corrected by {gain:+.1f} dB")
+        if not _mix_ok(m):
+            logs.append(f"loudness: still outside the target after the correction ({m.get('I')} LUFS, "
+                        f"peak {m.get('TP')} dBTP)")
+    logs.append(f"loudness: final mix {report['lufs']} LUFS (target {MIX_TARGET_LUFS:g} "
+                f"+/-{MIX_TOLERANCE_LU:g}), true peak {report['true_peak']} dBTP, LRA {report['lra']} LU")
+    return report, logs
 
 
 def _transition_piece(a: Path, b: Path, dst: Path, *, b_len: float, dissolve: float,
@@ -1752,10 +1997,10 @@ def _build_unit(clip: Path, norm: Path, unit: Path, *, width: int, height: int, 
 
 
 def _render_log(logs: list[str], limit: int = 8000) -> str:
-    """The stored render log: decisions worth keeping (the grain check
-    lines) first, then the tail of the ffmpeg output, so a long tile/mux
+    """The stored render log: decisions worth keeping (the grain check,
+    loudness and audio watchdog lines) first, then the tail of the ffmpeg output, so a long tile/mux
     log can't push them out."""
-    summary = [line for line in logs if line.startswith("grain check")]
+    summary = [line for line in logs if line.startswith(("grain check", "loudness:", "audio watchdog:"))]
     tail = "\n".join(logs)[-limit:]
     return "\n".join(summary) + "\n...\n" + tail if summary else tail
 
@@ -1805,9 +2050,11 @@ def compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
     info = _probe_video(inputs.clip_path) if inputs.clip_path.exists() else None
     rate = native_rate(float(info.fps) if info is not None else 0.0)
     token = _RATE.set(rate)
+    stop = _STOP.set(inputs.should_stop)
     try:
         out = _compose_ambient(inputs)
     finally:
+        _STOP.reset(stop)
         _RATE.reset(token)
     stated = f"{float(info.fps):.3f}" if info is not None and info.fps else "unknown"
     out.log = f"frame rate: {_rate_text(rate)} fps (take: {stated})\n{out.log}"
@@ -1911,20 +2158,39 @@ def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
                                             loops=_probe_duration(inputs.sound_path) < total)
         logs.append(slog)
 
+    # 4c. Each bed levelled to BED_TARGET_LUFS; a bed with no real sound
+    #     stops the render here (NoAudioSignal).
+    (music_gain, sound_gain), llogs = level_beds([("music", music_unit), ("nature sound", sound_unit)])
+    logs.extend(llogs)
+
     # 5. Tile + mux. The tail piece's fade-out lands at the end of the last
     #    repeat; -t trims any overshoot past `total` (stream-copy cuts land
-    #    on packet boundaries, so expect ≤1 frame of slack).
+    #    on packet boundaries, so expect ≤1 frame of slack). A mix that
+    #    stalls is tried once more with MP3 copies of the beds.
     final = out / "final.mp4"
-    logs.append(_tile_and_mux(
-        pieces, final,
-        total=total,
-        music_unit=music_unit,
-        music_volume=inputs.music_volume,
-        fade=fade,
-        sound_unit=sound_unit,
-        sound_volume=inputs.sound_volume,
-        video_vf=timer_filter(out, inputs.timer, total=total, height=height, position=inputs.timer_position),
-    ))
+    video_vf = timer_filter(out, inputs.timer, total=total, height=height, position=inputs.timer_position)
+
+    def mux(music: Optional[Path], sound: Optional[Path]) -> str:
+        return _tile_and_mux(pieces, final, total=total, music_unit=music, music_volume=inputs.music_volume,
+                             fade=fade, sound_unit=sound, sound_volume=inputs.sound_volume, video_vf=video_vf,
+                             music_gain_db=music_gain, sound_gain_db=sound_gain)
+
+    try:
+        logs.append(mux(music_unit, sound_unit))
+    except RenderStalled as e:
+        logs.append(f"audio watchdog: {e}; retrying with MP3 copies of the beds")
+        try:
+            logs.append(mux(_mp3_bed(music_unit), _mp3_bed(sound_unit)))
+        except RenderStalled:
+            raise RenderStalled(f"The final mix stalled twice (no progress for {STALL_SECONDS:.0f} s), the "
+                                "second time with MP3 copies of the beds. Nothing was rendered.") from None
+
+    # 5b. The finished sound: no silent stretch, loudness on target.
+    audio: dict = {}
+    heard = [v for p, v in ((music_unit, inputs.music_volume), (sound_unit, inputs.sound_volume)) if p is not None]
+    if any(v > 0.0 for v in heard):
+        audio, alogs = check_final_audio(final, total)
+        logs.extend(alogs)
 
     # 6. Thumbnail — sample past the fade-in so it isn't a black frame.
     thumb = out / "thumb.jpg"
@@ -1943,7 +2209,21 @@ def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
         unit_seconds=unit_len,
         repeats=repeats,
         log=_render_log(logs),
+        audio=audio,
     )
+
+
+def _mp3_bed(unit: Optional[Path]) -> Optional[Path]:
+    """An MP3 copy of a bed unit (the watchdog's one retry of a stalled mix)."""
+    if unit is None:
+        return None
+    mp3 = unit.with_name(unit.stem + "_retry.mp3")
+    rc, log = _run(["ffmpeg", "-y", "-i", str(unit), "-vn", "-c:a", "libmp3lame", "-q:a", "2", str(mp3)],
+                   stall=STALL_SECONDS)
+    _watched_failure(rc, log, f"the MP3 copy of {unit.name}")
+    if rc != 0:
+        raise RuntimeError(f"ffmpeg MP3 copy of {unit.name} failed: {log[-2000:]}")
+    return mp3
 
 
 def extract_frame(src: Path, dst: Path, *, last: bool) -> Path:
