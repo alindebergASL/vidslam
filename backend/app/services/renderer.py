@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -17,6 +18,40 @@ from .captions import CaptionTiming, write_ass
 # Defaults for 9:16 short-form output.
 W, H = 1080, 1920
 FPS = 30
+
+# The frame rate of an Ambient render: the take's own (native_rate), set
+# for the length of compose_ambient. Everything else renders at FPS.
+_RATE: ContextVar[Fraction] = ContextVar("ambient_rate", default=Fraction(FPS))
+
+# Rates a take is kept at; a stated rate within NATIVE_RATE_TOLERANCE of one
+# of these is that rate. Anything else (unknown, variable, odd) gets FPS.
+NATIVE_RATES = (Fraction(24000, 1001), Fraction(24), Fraction(25), Fraction(30000, 1001), Fraction(30),
+                Fraction(48), Fraction(50), Fraction(60000, 1001), Fraction(60))
+NATIVE_RATE_TOLERANCE = 0.002
+
+
+def _fps() -> float:
+    """The current render's frame rate (FPS outside an Ambient render)."""
+    return float(_RATE.get())
+
+
+def _r() -> str:
+    """The current render's frame rate for ffmpeg (-r, fps=): "24", "30000/1001"."""
+    r = _RATE.get()
+    return str(r.numerator) if r.denominator == 1 else f"{r.numerator}/{r.denominator}"
+
+
+def native_rate(stated: float) -> Fraction:
+    """The rate an Ambient take is rendered at: its own stated rate when it
+    is a standard one (24, 25, 29.97, 30, 50, 60 ...), so a 24 or 25 fps take
+    is never resampled to 30 (judder: every 4th or 5th frame shown twice);
+    FPS otherwise."""
+    if stated > 0:
+        # The nearest: 24 and 23.976 are only 0.1 % apart.
+        r = min(NATIVE_RATES, key=lambda r: abs(stated - float(r)))
+        if abs(stated - float(r)) <= float(r) * NATIVE_RATE_TOLERANCE:
+            return r
+    return Fraction(FPS)
 
 
 @dataclass
@@ -1030,17 +1065,17 @@ def _encode_normalized(
     if slow_factor and abs(slow_factor - 1.0) > 1e-3:
         # Slow the clip down; fps= re-samples so the output stays constant-rate.
         vf += f",setpts={slow_factor:.4f}*PTS"
-    vf += f",fps={FPS}"
+    vf += f",fps={_r()}"
     if extra_vf:
         vf += "," + extra_vf
-    cmd = ["ffmpeg", "-y", "-i", str(src), "-vf", vf, "-an", *(x264 or _X264), "-r", str(FPS), str(dst)]
+    cmd = ["ffmpeg", "-y", "-i", str(src), "-vf", vf, "-an", *(x264 or _X264), "-r", _r(), str(dst)]
     rc, log = _run(cmd)
     if rc != 0:
         raise RuntimeError(f"ffmpeg ambient normalize failed: {log[-2000:]}")
     return log
 
 
-def _dissolve_expr(cf: float) -> str:
+def _dissolve_expr(cf: float, fps: Optional[float] = None) -> str:
     """`blend` expression for a linear A→B dissolve over `cf` seconds.
 
     - Weight hits exactly 1 on the *last* dissolve frame (divide by
@@ -1050,7 +1085,8 @@ def _dissolve_expr(cf: float) -> str:
     - +0.5 rounds: blend stores float results by truncation, which made
       every mixed frame ~0.5 luma darker than the pure frames around it.
     """
-    span = max(1.0 / FPS, cf - 1.0 / FPS)
+    frame = 1.0 / (fps or _fps())
+    span = max(frame, cf - frame)
     w = f"min(T/{span:.5f}\\,1)"
     return f"A*(1-{w})+B*{w}+0.5"
 
@@ -1071,7 +1107,7 @@ def seamless_unit_graph(*, length: float, crossfade: float, src: str = "0:v", ou
 
 
 def loop_unit_graph(*, start_frame: int, end_frame: int, half: int, src: str = "0:v", out: str = "v",
-                    fps: float = FPS) -> str:
+                    fps: Optional[float] = None) -> str:
     """filter_complex text for a loop unit cut from frames [start, end) of a
     longer clip, the dissolve centred on the join (`half` frames each side):
 
@@ -1082,6 +1118,7 @@ def loop_unit_graph(*, start_frame: int, end_frame: int, half: int, src: str = "
     starts. Frame-indexed trims, so nothing rounds onto a neighbouring
     frame. Needs s ≥ h and e + h ≤ the clip's frame count."""
     a, b, h = int(start_frame), int(end_frame), max(0, int(half))
+    fps = fps or _fps()
     if h == 0:
         return f"[{src}]trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS,format=yuv420p[{out}]"
     cf = 2 * h / fps
@@ -1090,19 +1127,20 @@ def loop_unit_graph(*, start_frame: int, end_frame: int, half: int, src: str = "
         f"[a]trim=start_frame={a + h}:end_frame={b - h},setpts=PTS-STARTPTS[mid];"
         f"[b]trim=start_frame={b - h}:end_frame={b + h},setpts=PTS-STARTPTS[tl];"
         f"[c]trim=start_frame={a - h}:end_frame={a + h},setpts=PTS-STARTPTS[hd];"
-        f"[tl][hd]blend=all_expr='{_dissolve_expr(cf)}':shortest=1[x];"
+        f"[tl][hd]blend=all_expr='{_dissolve_expr(cf, fps)}':shortest=1[x];"
         f"[mid][x]concat=n=2:v=1:a=0,format=yuv420p[{out}]"
     )
 
 
 def loop_frames(length: float, loop_in: float, loop_out: float, crossfade: float, *,
-                fps: float = FPS, usable_end: Optional[float] = None) -> Optional[tuple[int, int, int]]:
+                fps: Optional[float] = None, usable_end: Optional[float] = None) -> Optional[tuple[int, int, int]]:
     """(start, end, half) frames of a loop stretch in a clip of `length`
     seconds at `fps`, with the dissolve shrunk to the room there is either
     side (and to a quarter of the stretch); None when the stretch is
     unusable (under a second, or outside the clip). `usable_end`: no frame
     from there on is used, the dissolve's far side included (a snapping
     tail)."""
+    fps = fps or _fps()
     n = int(math.floor(length * fps + 1e-6))
     if usable_end is not None:
         n = min(n, int(math.floor(max(0.0, usable_end) * fps + 1e-6)))
@@ -1115,7 +1153,7 @@ def loop_frames(length: float, loop_in: float, loop_out: float, crossfade: float
 
 def _cut_piece(norm: Path, dst: Path, graph: str, x264: Optional[list[str]] = None) -> str:
     cmd = ["ffmpeg", "-y", "-i", str(norm), "-filter_complex", graph, "-map", "[v]", "-an",
-           *(x264 or _X264), "-r", str(FPS), str(dst)]
+           *(x264 or _X264), "-r", _r(), str(dst)]
     rc, log = _run(cmd)
     if rc != 0:
         raise RuntimeError(f"ffmpeg loop-point piece failed: {log[-2000:]}")
@@ -1137,7 +1175,7 @@ def _make_seamless_unit(norm: Path, unit: Path, *, length: float, crossfade: flo
     cmd = [
         "ffmpeg", "-y", "-i", str(norm),
         "-filter_complex", flt, "-map", "[v]", "-an",
-        *(x264 or _X264), "-r", str(FPS), str(unit),
+        *(x264 or _X264), "-r", _r(), str(unit),
     ]
     rc, log = _run(cmd)
     if rc != 0:
@@ -1155,7 +1193,7 @@ def _faded_copy(unit: Path, dst: Path, *, unit_len: float, fade_in: float, fade_
     cmd = ["ffmpeg", "-y", "-i", str(unit)]
     if parts:
         cmd += ["-vf", ",".join(parts)]
-    cmd += ["-an", *_X264, "-r", str(FPS), str(dst)]
+    cmd += ["-an", *_X264, "-r", _r(), str(dst)]
     rc, log = _run(cmd)
     if rc != 0:
         raise RuntimeError(f"ffmpeg fade piece failed: {log[-2000:]}")
@@ -1171,7 +1209,7 @@ def _end_piece(unit: Path, dst: Path, *, unit_len: float, length: float,
     flt = ("[0:v][1:v]concat=n=2:v=1:a=0," if loops == 2 else "[0:v]")
     # By frame count: a duration rounded to the millisecond (6.4667 s → 6.467)
     # let one more frame through, the faded-to-black one after the fade-out.
-    flt += f"trim=end_frame={max(1, int(round(length * FPS)))},setpts=PTS-STARTPTS"
+    flt += f"trim=end_frame={max(1, int(round(length * _fps())))},setpts=PTS-STARTPTS"
     if extra_vf:
         flt += "," + extra_vf
     if fade_in > 0:
@@ -1179,7 +1217,7 @@ def _end_piece(unit: Path, dst: Path, *, unit_len: float, length: float,
     if fade_out > 0:
         flt += f",fade=t=out:st={max(0.0, length - fade_out):.3f}:d={fade_out:.3f}"
     cmd = ["ffmpeg", "-y", "-i", str(unit)] + (["-i", str(unit)] if loops == 2 else [])
-    cmd += ["-filter_complex", flt + "[v]", "-map", "[v]", "-an", *_X264, "-r", str(FPS), str(dst)]
+    cmd += ["-filter_complex", flt + "[v]", "-map", "[v]", "-an", *_X264, "-r", _r(), str(dst)]
     rc, log = _run(cmd)
     if rc != 0:
         raise RuntimeError(f"ffmpeg end piece failed: {log[-2000:]}")
@@ -1340,7 +1378,7 @@ def _tile_and_mux(
 ) -> str:
     # A timer changes every frame, so the tiled video is re-encoded once;
     # otherwise it is stream-copied.
-    vcodec = ["-vf", video_vf, *_X264, "-r", str(FPS)] if video_vf else ["-c:v", "copy"]
+    vcodec = ["-vf", video_vf, *_X264, "-r", _r()] if video_vf else ["-c:v", "copy"]
     listfile = out.parent / "ambient_concat.txt"
     listfile.write_text(
         "\n".join(f"file '{p.as_posix()}'" for p in pieces) + "\n", encoding="utf-8"
@@ -1398,7 +1436,7 @@ def _transition_piece(a: Path, b: Path, dst: Path, *, b_len: float, dissolve: fl
         f"[a][b]blend=all_expr='{_dissolve_expr(dissolve)}':shortest=1,format=yuv420p[v]"
     )
     cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(a), "-i", str(b),
-           "-filter_complex", flt, "-map", "[v]", "-an", *_X264, "-r", str(FPS), str(dst)]
+           "-filter_complex", flt, "-map", "[v]", "-an", *_X264, "-r", _r(), str(dst)]
     rc, log = _run(cmd)
     if rc != 0:
         raise RuntimeError(f"ffmpeg ambient transition failed: {log[-2000:]}")
@@ -1412,7 +1450,7 @@ def _end_piece_from(sources: list[Path], dst: Path, *, length: float,
     flt = "".join(f"[{i}:v]" for i in range(n)) + (f"concat=n={n}:v=1:a=0," if n > 1 else "")
     # By frame count: a duration rounded to the millisecond (6.4667 s → 6.467)
     # let one more frame through, the faded-to-black one after the fade-out.
-    flt += f"trim=end_frame={max(1, int(round(length * FPS)))},setpts=PTS-STARTPTS"
+    flt += f"trim=end_frame={max(1, int(round(length * _fps())))},setpts=PTS-STARTPTS"
     if extra_vf:
         flt += "," + extra_vf
     if fade_in > 0:
@@ -1422,7 +1460,7 @@ def _end_piece_from(sources: list[Path], dst: Path, *, length: float,
     cmd = ["ffmpeg", "-y"]
     for src in sources:
         cmd += ["-i", str(src)]
-    cmd += ["-filter_complex", flt + "[v]", "-map", "[v]", "-an", *_X264, "-r", str(FPS), str(dst)]
+    cmd += ["-filter_complex", flt + "[v]", "-map", "[v]", "-an", *_X264, "-r", _r(), str(dst)]
     rc, log = _run(cmd)
     if rc != 0:
         raise RuntimeError(f"ffmpeg end piece failed: {log[-2000:]}")
@@ -1667,7 +1705,7 @@ def _build_unit(clip: Path, norm: Path, unit: Path, *, width: int, height: int, 
                 # into the unit's first frame.
                 logs.append(_cut_piece(norm, intro, f"[0:v]trim=end_frame={a + h},setpts=PTS-STARTPTS,"
                                                     "format=yuv420p[v]", x264))
-                stretch["intro_len"] = (a + h) / FPS
+                stretch["intro_len"] = (a + h) / _fps()
         elif crossfade > 0 and length > (2 * crossfade + 0.5):
             logs.append(_make_seamless_unit(norm, unit, length=length, crossfade=crossfade, x264=x264))
         else:
@@ -1761,6 +1799,26 @@ def _intro_unit_pieces(unit: Path, unit_len: float, out: Path, *, total: float, 
 
 
 def compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
+    """Render an Ambient video at its take's own frame rate (native_rate):
+    every piece, the tiling and the final encode. Extra takes (variety) are
+    resampled to the first take's rate."""
+    info = _probe_video(inputs.clip_path) if inputs.clip_path.exists() else None
+    rate = native_rate(float(info.fps) if info is not None else 0.0)
+    token = _RATE.set(rate)
+    try:
+        out = _compose_ambient(inputs)
+    finally:
+        _RATE.reset(token)
+    stated = f"{float(info.fps):.3f}" if info is not None and info.fps else "unknown"
+    out.log = f"frame rate: {_rate_text(rate)} fps (take: {stated})\n{out.log}"
+    return out
+
+
+def _rate_text(r: Fraction) -> str:
+    return str(r.numerator) if r.denominator == 1 else f"{float(r):.3f}"
+
+
+def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg binary not found on PATH")
     if inputs.total_seconds <= 0:
@@ -1796,7 +1854,7 @@ def compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
     intro_len = 0.0
     if stretch is not None and stretch.get("frames") is not None:
         a, b, _h = stretch["frames"]
-        unit_len = _probe_duration(unit) or (b - a) / FPS
+        unit_len = _probe_duration(unit) or (b - a) / _fps()
         if stretch.get("intro_len"):
             intro, intro_len = stretch["intro"], float(stretch["intro_len"])
     else:
@@ -1907,15 +1965,15 @@ def extract_frame(src: Path, dst: Path, *, last: bool) -> Path:
 
 
 def _frame_at(seconds: float) -> int:
-    """The first output frame (at FPS) whose time is not before `seconds`:
+    """The first output frame (at the render's rate) whose time is not before `seconds`:
     trimming by frame number, so a time on the frame grid (written with a
     few decimals) never keeps or drops a frame by rounding."""
-    return max(0, math.ceil(seconds * FPS - 1e-6))
+    return max(0, math.ceil(seconds * _fps() - 1e-6))
 
 
 def on_frame_grid(seconds: float) -> float:
     """`seconds` rounded to whole output frames (at least one)."""
-    return max(1, round(seconds * FPS)) / FPS
+    return max(1, round(seconds * _fps())) / _fps()
 
 
 def join_graph(lengths: list[float], *, crossfade: float, width: int, height: int,
@@ -1925,7 +1983,7 @@ def join_graph(lengths: list[float], *, crossfade: float, width: int, height: in
     dissolves of `crossfade` seconds; output label [out]. `sizes` (each
     input's width x height, if known) lets near-frame shapes fill (fit_vf);
     `colours` (each input's colour_chain) converts it to BT.709 first.
-    Trims are by output frame: a length on the FPS grid gives exactly
+    Trims are by output frame: a length on the frame grid gives exactly
     that many frames."""
     cf = crossfade
 
@@ -1947,7 +2005,7 @@ def join_graph(lengths: list[float], *, crossfade: float, width: int, height: in
         # cloned frame at the end, so the trim below always finds every
         # frame of L (its sound is cut to exactly L).
         conv = f"{colours[i]}," if colours[i] else ""
-        norm = (f"setpts=PTS-STARTPTS,{conv}{fit_vf(width, height, sizes[i])},setsar=1,fps={FPS},"
+        norm = (f"setpts=PTS-STARTPTS,{conv}{fit_vf(width, height, sizes[i])},setsar=1,fps={_r()},"
                 f"tpad=stop_mode=clone:stop=1,format=yuv420p")
         parts.append(f"[{i}:v]{norm},split={len(outs)}{labels}" if len(outs) > 1 else f"[{i}:v]{norm}[b{i}]")
         parts[-1] = parts[-1].replace(f"[b{i}]", f"[bb{i}]")
@@ -1983,9 +2041,23 @@ def join_segments(
     joins are near-continuous; the brief xfade only absorbs the small colour
     / motion jump image-to-video models introduce on their first frames.
     Segments are normalized inside the graph (size/fps/SAR/pix_fmt) because
-    xfade requires identical streams. Returns (path, duration)."""
+    xfade requires identical streams. Returns (path, duration).
+
+    At the first segment's own frame rate (native_rate), as compose_ambient
+    renders: a chain of 24 fps takes is never resampled to 30."""
     if not segments:
         raise ValueError("no segments to join")
+    info = _probe_video(segments[0]) if segments[0].exists() else None
+    token = _RATE.set(native_rate(float(info.fps) if info is not None else 0.0))
+    try:
+        return _join_segments(segments, dst, aspect_ratio=aspect_ratio, crossfade=crossfade,
+                              resolution=resolution)
+    finally:
+        _RATE.reset(token)
+
+
+def _join_segments(segments: list[Path], dst: Path, *, aspect_ratio: str, crossfade: float,
+                   resolution: str) -> tuple[Path, float]:
     # At the scene's output size: a 4K scene keeps a 2K source's detail.
     width, height = _dims_for_aspect(aspect_ratio, resolution)
     if len(segments) == 1:
@@ -2003,7 +2075,7 @@ def join_segments(
     for p in segments:
         cmd += ["-i", str(p)]
     cmd += ["-filter_complex", graph, "-map", f"[{prev}]", "-an",
-            *_X264, "-r", str(FPS), str(dst)]
+            *_X264, "-r", _r(), str(dst)]
     rc, log = _run(cmd)
     if rc != 0:
         raise RuntimeError(f"ffmpeg segment join failed: {log[-2000:]}")
