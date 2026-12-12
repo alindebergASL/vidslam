@@ -2160,7 +2160,10 @@ def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
 
     # 4c. Each bed levelled to BED_TARGET_LUFS; a bed with no real sound
     #     stops the render here (NoAudioSignal).
-    (music_gain, sound_gain), llogs = level_beds([("music", music_unit), ("nature sound", sound_unit)])
+    #     A muted bed (volume 0) is neither checked nor levelled.
+    (music_gain, sound_gain), llogs = level_beds([
+        ("music", music_unit if inputs.music_volume > 0 else None),
+        ("nature sound", sound_unit if inputs.sound_volume > 0 else None)])
     logs.extend(llogs)
 
     # 5. Tile + mux. The tail piece's fade-out lands at the end of the last

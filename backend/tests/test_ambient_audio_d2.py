@@ -157,6 +157,16 @@ def test_a_bed_with_a_long_gap_fails_the_final_check(tmp_path):
                                          sound_path=_gapped(tmp_path / "s.wav", tmp_path)))
 
 
+def test_a_muted_silent_bed_is_not_checked(tmp_path):
+    from app.services import renderer
+
+    # A silent bed at volume 0 next to a real one: neither refused nor levelled.
+    out = renderer.compose_ambient(_inputs(tmp_path, music_path=_silence(tmp_path / "m.wav", 6.0), music_volume=0.0,
+                                           sound_path=_tone(tmp_path / "s.wav", 5.0), sound_volume=0.8))
+    assert out.final_video_path.exists() and out.audio
+    assert "loudness: music bed" not in out.log and "loudness: nature sound bed" in out.log
+
+
 def test_a_muted_bed_is_not_a_silence_failure(tmp_path):
     from app.services import renderer
 
