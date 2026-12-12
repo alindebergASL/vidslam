@@ -53,6 +53,7 @@ from .provider_keys import ProviderUnavailable as _ProviderUnavailable
 from .renderer import (
     MUSIC_JOIN_CROSSFADE,
     AmbientRenderInputs,
+    RenderStopped,
     _dims_for_aspect,
     best_frame,
     compose_ambient,
@@ -3133,6 +3134,18 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
     and asks when the join can't be measured at all (SEAM_UNMEASURED_MESSAGE)."""
     from .pipeline import RenderCancelled, _check_cancel, _music_path_if_any
 
+    def _cancel_requested(render_id: int) -> bool:
+        # Asked once a second while each ffmpeg step runs (the Cancel
+        # button writes status "cancelled" from another request).
+        from ..db import SessionLocal
+
+        probe = SessionLocal()
+        try:
+            fresh = probe.get(models.Render, render_id)
+            return bool(fresh is not None and fresh.status == "cancelled")
+        finally:
+            probe.close()
+
     project = db.get(models.VideoProject, project_id)
     if project is None or project.mode != AMBIENT_MODE:
         raise ValueError(f"ambient scene {project_id} not found")
@@ -3224,6 +3237,7 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
                 loop_out=float(lp["out"]) if lp else None,
                 loop_usable_end=(float(lp["usable_end"]) if lp and lp.get("usable_end") is not None else None),
                 intro=bool(lp and lp.get("intro", True)),
+                should_stop=lambda: _cancel_requested(render.id),
             )
         )
         _check_cancel(db, render)
@@ -3244,6 +3258,8 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
             f"res={cfg.output_resolution} overlays={overlay_summary(cfg) or 'none'} "
             f"seam={treatment['verdict'] or ('drift' if treatment['basis'] == 'drift' else 'unmeasured')} "
             f"blend={seam:g}s" + (f" loop={float(lp['in']):g}-{float(lp['out']):g}s" if lp else "")
+            + (f" audio={outputs.audio['lufs']}LUFS tp={outputs.audio['true_peak']}dBTP "
+               f"lra={outputs.audio['lra']}LU" if outputs.audio else "")
             + "\n" + outputs.log[-7000:]
         )
         render.actual_cost = 0.0
@@ -3253,7 +3269,7 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
         db.commit()
         render_files.prune(db, project.id)
         return render
-    except RenderCancelled:
+    except (RenderCancelled, RenderStopped):
         render.status = "cancelled"
         render.error = ""
         project.status = "cancelled"
