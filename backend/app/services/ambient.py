@@ -3136,7 +3136,10 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
 
     def _cancel_requested(render_id: int) -> bool:
         # Asked once a second while each ffmpeg step runs (the Cancel
-        # button writes status "cancelled" from another request).
+        # button writes status "cancelled" from another request). A
+        # short-lived session from the pool and one primary-key read: cheap
+        # next to the ffmpeg step, and the render's own session isn't
+        # shared with the watcher thread.
         from ..db import SessionLocal
 
         probe = SessionLocal()

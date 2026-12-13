@@ -37,8 +37,16 @@ NATIVE_RATE_TOLERANCE = 0.002
 STALL_SECONDS = 60.0
 # A bed (music, nature sound) quieter than this has no real sound in it.
 BED_SIGNAL_FLOOR_LUFS = -60.0
-# Each bed is levelled to this before the mix (its volume setting applies after).
+# Each bed is levelled to this before the mix, never raised by more than
+# BED_MAX_GAIN_DB (a quiet bed of rare loud snaps stays quieter, not
+# pumped), and limited at BED_LIMIT_DB on its own so its peaks don't drive
+# the mix limiter under the other bed.
 BED_TARGET_LUFS = -20.0
+BED_MAX_GAIN_DB = 12.0
+BED_LIMIT_DB = -6.0
+# The volume settings set the balance between the beds; the mix as a whole
+# is then aimed at MIX_TARGET_LUFS (by at most MIX_MAX_MAKEUP_DB).
+MIX_MAX_MAKEUP_DB = 12.0
 # The finished video's sound: integrated loudness within MIX_TOLERANCE_LU of
 # MIX_TARGET_LUFS, true peak at or below MIX_MAX_TRUE_PEAK; a miss is
 # corrected once with a gain (free: the picture is copied).
@@ -1522,10 +1530,13 @@ def _tile_and_mux(
     video_vf: str = "",
     music_gain_db: float = 0.0,
     sound_gain_db: float = 0.0,
+    mix_gain_db: float = 0.0,
 ) -> str:
     """The tiled video with its beds: each bed looped, levelled
-    (`*_gain_db`, from level_beds) and at its volume, mixed, limited
-    (MIX_LIMIT) and faded. Watched for stalls (RenderStalled) and Cancel."""
+    (`*_gain_db`, from level_beds), limited on its own (BED_LIMIT_DB), at
+    its volume and the mix's make-up gain (`mix_gain_db`, from aim_mix),
+    mixed, limited (MIX_LIMIT) and faded. Watched for stalls
+    (RenderStalled) and Cancel."""
     # A timer changes every frame, so the tiled video is re-encoded once;
     # otherwise it is stream-copied.
     vcodec = ["-vf", video_vf, *_X264, "-r", _r()] if video_vf else ["-c:v", "copy"]
@@ -1536,18 +1547,21 @@ def _tile_and_mux(
     cmd: list[str] = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listfile)]
     # Each audio bed (music, nature sound) loops forever at its own volume;
     # with both, they're mixed. Fades apply to the mix.
-    beds = [(p, v * 10 ** (g / 20.0)) for p, v, g in ((music_unit, max(0.0, min(1.0, music_volume)), music_gain_db),
-                                                     (sound_unit, max(0.0, min(1.0, sound_volume)), sound_gain_db))
+    beds = [(p, g, v * 10 ** (mix_gain_db / 20.0))
+            for p, v, g in ((music_unit, max(0.0, min(1.0, music_volume)), music_gain_db),
+                            (sound_unit, max(0.0, min(1.0, sound_volume)), sound_gain_db))
             if p is not None]
-    for bed, _ in beds:
+    bed_limit = 10 ** (BED_LIMIT_DB / 20.0)
+    for bed, _, _ in beds:
         # -stream_loop -1 on an empty input never reaches -t: refuse it.
         if not bed.exists() or _probe_duration(bed) < AUDIO_UNIT_EMPTY_SECONDS:
             raise EmptyAudioUnit(f"audio bed {bed.name} is empty; refusing to loop it")
     if beds:
         chains: list[str] = []
-        for i, (bed, vol) in enumerate(beds, start=1):
+        for i, (bed, gain, vol) in enumerate(beds, start=1):
             cmd += ["-stream_loop", "-1", "-i", str(bed)]
-            chains.append(f"[{i}:a]volume={max(0.0, vol):.4f}[b{i}]")
+            chains.append(f"[{i}:a]volume={gain:.2f}dB,alimiter=limit={bed_limit:.4f}:level=false,"
+                          f"volume={max(0.0, vol):.4f}[b{i}]")
         fades = []
         if fade > 0:
             fades = [f"afade=t=in:st=0:d={fade:.3f}",
@@ -1597,15 +1611,19 @@ def _loudness(src: Path, *, silence: bool = False, timeout: Optional[float] = No
     return out
 
 
-def level_beds(beds: list[tuple[str, Optional[Path]]]) -> tuple[list[float], list[str]]:
-    """The gain (dB) that brings each bed's unit to BED_TARGET_LUFS, and log
-    lines. A bed quieter than BED_SIGNAL_FLOOR_LUFS (or unmeasurable) has
-    no real sound: NoAudioSignal, before anything is mixed."""
+def level_beds(beds: list[tuple[str, Optional[Path]]]) -> tuple[list[float], list[Optional[float]], list[str]]:
+    """The gain (dB) that brings each bed's unit to BED_TARGET_LUFS (raised
+    by at most BED_MAX_GAIN_DB), each bed's level after it (None for a bed
+    not given), and log lines. A bed quieter than BED_SIGNAL_FLOOR_LUFS (or
+    unmeasurable) has no real sound: NoAudioSignal, before anything is
+    mixed."""
     gains: list[float] = []
+    levels: list[Optional[float]] = []
     logs: list[str] = []
     for name, unit in beds:
         if unit is None:
             gains.append(0.0)
+            levels.append(None)
             continue
         m = _loudness(unit)
         level = m.get("I")
@@ -1614,10 +1632,46 @@ def level_beds(beds: list[tuple[str, Optional[Path]]]) -> tuple[list[float], lis
             raise NoAudioSignal(f"The {name} has no real sound in it ({heard}, below "
                                 f"{BED_SIGNAL_FLOOR_LUFS:g} LUFS); make it again or choose another. "
                                 "Nothing was rendered.")
-        gain = BED_TARGET_LUFS - level
+        gain = min(BED_TARGET_LUFS - level, BED_MAX_GAIN_DB)
         gains.append(gain)
-        logs.append(f"loudness: {name} bed {level:.1f} LUFS -> {BED_TARGET_LUFS:g} LUFS ({gain:+.1f} dB)")
-    return gains, logs
+        levels.append(level + gain)
+        capped = f", capped at +{BED_MAX_GAIN_DB:g} dB" if gain < BED_TARGET_LUFS - level else ""
+        logs.append(f"loudness: {name} bed {level:.1f} LUFS -> {level + gain:.1f} LUFS ({gain:+.1f} dB{capped})")
+    return gains, levels, logs
+
+
+def aim_mix(beds: list[tuple[Optional[float], float]]) -> tuple[float, Optional[str]]:
+    """The make-up gain (dB, at most MIX_MAX_MAKEUP_DB) that brings the mix
+    of the levelled beds, each (level after levelling, volume setting), to
+    MIX_TARGET_LUFS: the volume settings set the balance, not the loudness.
+    The beds are taken as unrelated sounds (their powers add). 0 with no
+    bed heard."""
+    power = sum(10 ** ((level + 20 * math.log10(vol)) / 10.0)
+                for level, vol in beds if level is not None and vol > 0)
+    if power <= 0:
+        return 0.0, None
+    expected = 10 * math.log10(power)
+    gain = min(MIX_TARGET_LUFS - expected, MIX_MAX_MAKEUP_DB)
+    return gain, f"loudness: the beds at their volumes mix to about {expected:.1f} LUFS; {gain:+.1f} dB to the target"
+
+
+def _silence_message(what: str, silences: list, outcome: str) -> str:
+    start, length = silences[0]
+    at = f"{int(start // 60)}:{int(start % 60):02d}"
+    took = f"{length:.1f} s" if length is not None else "to the end"
+    return (f"{what} goes silent for {took} at {at} ({len(silences)} silent stretch(es) of "
+            f"{SILENCE_SECONDS:g} s or more). {outcome}")
+
+
+def check_bed_gaps(name: str, unit: Path, gain_db: float) -> None:
+    """A bed heard on its own, at `gain_db` (its levelling, volume and the
+    mix's make-up together): a silent stretch in it is one in the finished
+    video, so it fails here (NoAudioSignal), before the long final mix."""
+    m = _loudness(unit, silence=True, pre=f"volume={gain_db:.2f}dB")
+    silences = m.get("silences") or []
+    if silences:
+        raise NoAudioSignal(_silence_message(f"The {name} bed", silences,
+                                             "Make it again or choose another. Nothing was rendered."))
 
 
 def _mix_ok(m: dict) -> bool:
@@ -1653,12 +1707,7 @@ def check_final_audio(final: Path, total: float) -> tuple[dict, list[str]]:
     m = _loudness(final, silence=True, timeout=_mux_timeout(total))
     silences = m.pop("silences", [])
     if silences:
-        start, length = silences[0]
-        at = f"{int(start // 60)}:{int(start % 60):02d}"
-        took = f"{length:.1f} s" if length is not None else "to the end"
-        raise NoAudioSignal(f"The finished video's sound goes silent for {took} at {at} "
-                            f"({len(silences)} silent stretch(es) of {SILENCE_SECONDS:g} s or more). "
-                            "The render was not kept.")
+        raise NoAudioSignal(_silence_message("The finished video's sound", silences, "The render was not kept."))
     report = {"lufs": m.get("I"), "true_peak": m.get("TP"), "lra": m.get("LRA"), "corrected_db": 0.0}
     if m.get("I") is None:
         logs.append("loudness: the final mix could not be measured; left as mixed")
@@ -2192,10 +2241,23 @@ def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
     # 4c. Each bed levelled to BED_TARGET_LUFS; a bed with no real sound
     #     stops the render here (NoAudioSignal).
     #     A muted bed (volume 0) is neither checked nor levelled.
-    (music_gain, sound_gain), llogs = level_beds([
+    #     The volume settings then set the balance; the mix is aimed at
+    #     MIX_TARGET_LUFS as a whole.
+    (music_gain, sound_gain), (music_level, sound_level), llogs = level_beds([
         ("music", music_unit if inputs.music_volume > 0 else None),
         ("nature sound", sound_unit if inputs.sound_volume > 0 else None)])
     logs.extend(llogs)
+    mix_gain, mlog = aim_mix([(music_level, inputs.music_volume), (sound_level, inputs.sound_volume)])
+    if mlog:
+        logs.append(mlog)
+    # A bed heard on its own: a gap in it fails now, not after the mix.
+    #  (With two, the other bed may fill it; the finished sound is checked.)
+    alone = [(n, u, g, v) for n, u, g, v in (("music", music_unit, music_gain, inputs.music_volume),
+                                             ("nature sound", sound_unit, sound_gain, inputs.sound_volume))
+             if u is not None and v > 0]
+    if len(alone) == 1:
+        n, u, g, v = alone[0]
+        check_bed_gaps(n, u, g + 20 * math.log10(min(1.0, v)) + mix_gain)
 
     # 5. Tile + mux. The tail piece's fade-out lands at the end of the last
     #    repeat; -t trims any overshoot past `total` (stream-copy cuts land
@@ -2207,7 +2269,7 @@ def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
     def mux(music: Optional[Path], sound: Optional[Path]) -> str:
         return _tile_and_mux(pieces, final, total=total, music_unit=music, music_volume=inputs.music_volume,
                              fade=fade, sound_unit=sound, sound_volume=inputs.sound_volume, video_vf=video_vf,
-                             music_gain_db=music_gain, sound_gain_db=sound_gain)
+                             music_gain_db=music_gain, sound_gain_db=sound_gain, mix_gain_db=mix_gain)
 
     try:
         logs.append(mux(music_unit, sound_unit))

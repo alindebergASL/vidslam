@@ -6,12 +6,15 @@
 - Cancel stops a running step (RenderStopped), and the render ends cancelled.
 - A bed with no real sound (below -60 LUFS) is refused before the mix; a
   finished video with a silent stretch of 3 s or more fails its check.
-- Each bed is levelled to -20 LUFS; the finished mix lands at -21.5 +/-1.5
+- Each bed is levelled to -20 LUFS (raised by at most +12 dB) and limited
+  on its own; the volumes set the balance and the mix is aimed at the
+  target as a whole. The finished mix lands at -21.5 +/-1.5
   LUFS with a true peak at or below -1 dBTP (corrected once when not: a
   gain to the loudness target, and a limiter set low enough for the peak).
 """
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import time
@@ -165,13 +168,35 @@ def test_a_silent_bed_is_refused_before_the_mix(tmp_path):
     assert not (tmp_path / "out" / "final.mp4").exists()
 
 
-def test_a_bed_with_a_long_gap_fails_the_final_check(tmp_path):
+def test_a_bed_heard_alone_with_a_long_gap_fails_before_the_mix(tmp_path, monkeypatch):
     from app.services import renderer
 
+    def no_mix(*a, **kw):  # noqa: ANN002, ANN003
+        raise AssertionError("mixed a bed with a gap")
+
+    monkeypatch.setattr(renderer, "_tile_and_mux", no_mix)
     # As long as the video: never looped, so the 6 s gap plays as is.
-    with pytest.raises(renderer.NoAudioSignal, match="goes silent"):
+    with pytest.raises(renderer.NoAudioSignal, match="nature sound bed goes silent for 6"):
         renderer.compose_ambient(_inputs(tmp_path, total_seconds=14.0,
                                          sound_path=_gapped(tmp_path / "s.wav", tmp_path)))
+
+
+def test_a_gap_in_both_beds_fails_the_final_check(tmp_path):
+    from app.services import renderer
+
+    with pytest.raises(renderer.NoAudioSignal, match="finished video's sound goes silent"):
+        renderer.compose_ambient(_inputs(tmp_path, total_seconds=14.0, music_volume=0.7,
+                                         music_path=_gapped(tmp_path / "m.wav", tmp_path),
+                                         sound_path=_gapped(tmp_path / "s.wav", tmp_path)))
+
+
+def test_a_gap_the_other_bed_fills_is_not_a_failure(tmp_path):
+    from app.services import renderer
+
+    out = renderer.compose_ambient(_inputs(tmp_path, total_seconds=14.0, music_volume=0.7,
+                                           music_path=_tone(tmp_path / "m.wav", 14.0),
+                                           sound_path=_gapped(tmp_path / "s.wav", tmp_path)))
+    assert out.final_video_path.exists() and out.audio["lufs"] is not None
 
 
 def test_a_muted_silent_bed_is_not_checked(tmp_path):
@@ -212,10 +237,76 @@ def test_beds_are_levelled_and_the_mix_lands_on_target(tmp_path, db):
 def test_level_beds_brings_each_bed_to_the_target(tmp_path):
     from app.services import renderer
 
-    gains, logs = renderer.level_beds([("music", _tone(tmp_path / "m.wav", 6.0, db=-30.0)), ("nature sound", None)])
+    gains, levels, logs = renderer.level_beds([("music", _tone(tmp_path / "m.wav", 6.0, db=-25.0)),
+                                               ("nature sound", None)])
     level = renderer._loudness(tmp_path / "m.wav")["I"]
     assert abs(gains[0] - (renderer.BED_TARGET_LUFS - level)) < 0.01 and gains[1] == 0.0
-    assert len(logs) == 1
+    assert levels == [pytest.approx(renderer.BED_TARGET_LUFS), None]
+    assert len(logs) == 1 and "capped" not in logs[0]
+
+
+def test_a_very_quiet_bed_is_raised_by_at_most_the_cap(tmp_path):
+    from app.services import renderer
+
+    gains, levels, logs = renderer.level_beds([("nature sound", _tone(tmp_path / "s.wav", 6.0, db=-45.0))])
+    level = renderer._loudness(tmp_path / "s.wav")["I"]
+    assert level < renderer.BED_TARGET_LUFS - renderer.BED_MAX_GAIN_DB
+    assert gains == [renderer.BED_MAX_GAIN_DB]
+    assert levels[0] == pytest.approx(level + renderer.BED_MAX_GAIN_DB)
+    assert "capped at +12 dB" in logs[0]
+
+
+def test_aim_mix_takes_the_volumes_as_the_balance():
+    from app.services import renderer
+
+    # One bed at 0.7: -23.1 LUFS before the make-up, +1.6 dB to the target.
+    gain, line = renderer.aim_mix([(-20.0, 0.7), (None, 0.6)])
+    assert gain == pytest.approx(renderer.MIX_TARGET_LUFS - (-20.0 + 20 * math.log10(0.7)), abs=0.01)
+    assert "mix to about -23.1 LUFS" in line
+    # Two beds at -20 LUFS, full volume: their powers add (-17 LUFS).
+    gain, _ = renderer.aim_mix([(-20.0, 1.0), (-20.0, 1.0)])
+    assert gain == pytest.approx(renderer.MIX_TARGET_LUFS + 20 - 10 * math.log10(2), abs=0.01)
+    # Very low volumes: never more than the cap; nothing heard: nothing.
+    assert renderer.aim_mix([(-20.0, 0.01)])[0] == renderer.MIX_MAX_MAKEUP_DB
+    assert renderer.aim_mix([(None, 1.0), (-20.0, 0.0)]) == (0.0, None)
+
+
+@pytest.mark.parametrize("music_volume", [0.3, 1.0])
+def test_the_volumes_set_the_balance_and_the_first_mix_is_on_target(tmp_path, music_volume):
+    from app.services import renderer
+
+    out = renderer.compose_ambient(_inputs(tmp_path, music_path=_tone(tmp_path / "m.wav", 6.0, db=-30.0),
+                                           sound_path=_tone(tmp_path / "s.wav", 5.0, db=-12.0, freq=520),
+                                           music_volume=music_volume, sound_volume=0.4))
+    a = out.audio
+    # No correction pass: the first mix lands on the target whatever the volumes.
+    assert a["corrected_db"] == 0.0, (a, out.log)
+    assert abs(a["lufs"] - renderer.MIX_TARGET_LUFS) <= renderer.MIX_TOLERANCE_LU, a
+
+
+def test_each_bed_is_limited_on_its_own_before_the_mix(tmp_path, monkeypatch):
+    from app.services import renderer
+
+    graphs: list[str] = []
+    real = renderer._run
+
+    def spy(cmd, timeout=None, should_stop=None, stall=None):  # noqa: ANN001
+        if "-stream_loop" in cmd:
+            graphs.append(cmd[cmd.index("-filter_complex") + 1])
+        return real(cmd, timeout=timeout, should_stop=should_stop, stall=stall)
+
+    monkeypatch.setattr(renderer, "_run", spy)
+    renderer.compose_ambient(_inputs(tmp_path, music_path=_tone(tmp_path / "m.wav", 6.0, db=-30.0),
+                                     sound_path=_peaky(tmp_path / "s.wav", 6.0, tone=0.004),
+                                     music_volume=0.7, sound_volume=0.6))
+    bed_limit = f"alimiter=limit={10 ** (renderer.BED_LIMIT_DB / 20):.4f}"
+    (graph,) = graphs
+    # Levelled, limited, then at its volume: for each bed, before amix.
+    for i in (1, 2):
+        chain = graph.split(";")[i - 1]
+        assert chain.startswith(f"[{i}:a]volume=") and bed_limit in chain, chain
+        assert chain.index(bed_limit) < chain.rindex("volume=")
+    assert "amix" in graph and graph.index("amix") > graph.index(bed_limit)
 
 
 def test_a_mix_off_target_is_corrected_once(tmp_path):
