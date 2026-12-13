@@ -3263,6 +3263,7 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
             f"blend={seam:g}s" + (f" loop={float(lp['in']):g}-{float(lp['out']):g}s" if lp else "")
             + (f" audio={outputs.audio['lufs']}LUFS tp={outputs.audio['true_peak']}dBTP "
                f"lra={outputs.audio['lra']}LU" if outputs.audio else "")
+            + (f" audio_note={outputs.audio['warning']}" if outputs.audio and outputs.audio.get("warning") else "")
             + "\n" + outputs.log[-7000:]
         )
         render.actual_cost = 0.0

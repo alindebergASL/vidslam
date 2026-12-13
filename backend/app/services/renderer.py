@@ -45,7 +45,8 @@ BED_TARGET_LUFS = -20.0
 BED_MAX_GAIN_DB = 12.0
 BED_LIMIT_DB = -6.0
 # The volume settings set the balance between the beds; the mix as a whole
-# is then aimed at MIX_TARGET_LUFS (by at most MIX_MAX_MAKEUP_DB).
+# is then aimed at MIX_TARGET_LUFS, raised by at most MIX_MAX_MAKEUP_DB with
+# the final correction included.
 MIX_MAX_MAKEUP_DB = 12.0
 # The finished video's sound: integrated loudness within MIX_TOLERANCE_LU of
 # MIX_TARGET_LUFS, true peak at or below MIX_MAX_TRUE_PEAK; a miss is
@@ -1633,11 +1634,27 @@ def level_beds(beds: list[tuple[str, Optional[Path]]]) -> tuple[list[float], lis
                                 f"{BED_SIGNAL_FLOOR_LUFS:g} LUFS); make it again or choose another. "
                                 "Nothing was rendered.")
         gain = min(BED_TARGET_LUFS - level, BED_MAX_GAIN_DB)
+        # Its own limiter takes off loudness too (most of it, on a quiet bed
+        # whose loudness is in its snaps): measured after it, and made up
+        # once within the cap.
+        after = _limited_level(unit, gain)
+        if after is not None and after < BED_TARGET_LUFS - 0.5 and gain < BED_MAX_GAIN_DB:
+            gain = min(gain + BED_TARGET_LUFS - after, BED_MAX_GAIN_DB)
+            after = _limited_level(unit, gain)
+        after = level + gain if after is None else after
         gains.append(gain)
-        levels.append(level + gain)
-        capped = f", capped at +{BED_MAX_GAIN_DB:g} dB" if gain < BED_TARGET_LUFS - level else ""
-        logs.append(f"loudness: {name} bed {level:.1f} LUFS -> {level + gain:.1f} LUFS ({gain:+.1f} dB{capped})")
+        levels.append(after)
+        capped = f", capped at +{BED_MAX_GAIN_DB:g} dB" if gain >= BED_MAX_GAIN_DB and after < BED_TARGET_LUFS - 0.5 else ""
+        logs.append(f"loudness: {name} bed {level:.1f} LUFS -> {after:.1f} LUFS ({gain:+.1f} dB, "
+                    f"limited at {BED_LIMIT_DB:g} dBFS{capped})")
     return gains, levels, logs
+
+
+def _limited_level(unit: Path, gain: float) -> Optional[float]:
+    """A bed's loudness at `gain` after its own limiter (BED_LIMIT_DB), as
+    _tile_and_mux plays it."""
+    limit = 10 ** (BED_LIMIT_DB / 20.0)
+    return _loudness(unit, pre=f"volume={gain:.2f}dB,alimiter=limit={limit:.4f}:level=false").get("I")
 
 
 def aim_mix(beds: list[tuple[Optional[float], float]]) -> tuple[float, Optional[str]]:
@@ -1697,52 +1714,100 @@ def _correction(m: dict) -> tuple[float, float]:
     return gain, ceiling
 
 
-def check_final_audio(final: Path, total: float) -> tuple[dict, list[str]]:
+def check_final_audio(final: Path, total: float, *, raised_db: float = 0.0) -> tuple[dict, list[str]]:
     """The finished video's sound: no silence of SILENCE_SECONDS or more
     (NoAudioSignal), loudness within MIX_TOLERANCE_LU of MIX_TARGET_LUFS
-    and true peak at or below MIX_MAX_TRUE_PEAK, corrected once in place by
-    a gain and a limiter (the picture is copied) when not. Returns the report (I, TP, LRA,
-    corrected_db) and log lines."""
+    and true peak at or below MIX_MAX_TRUE_PEAK, corrected in place (the
+    picture is copied) when not.
+
+    The correction is a gain and a limiter. The mix was already raised by
+    `raised_db` (aim_mix's make-up); the two together raise it by at most
+    MIX_MAX_MAKEUP_DB, so a quiet, snappy bed keeps its snaps and ends under
+    the target. When the encoded peak still misses, the correction is tried
+    again (from the mix, at most CORRECTION_RETRIES more times) with the
+    limiter lowered by the measured overshoot, and then turned down until
+    the peak is in range: a peak over is never kept. A render left quieter
+    than the window gets "warning" in the report. Returns the report (I,
+    TP, LRA, corrected_db, warning) and log lines."""
     logs: list[str] = []
-    m = _loudness(final, silence=True, timeout=_mux_timeout(total))
+    timeout = _mux_timeout(total)
+    m = _loudness(final, silence=True, timeout=timeout)
     silences = m.pop("silences", [])
     if silences:
         raise NoAudioSignal(_silence_message("The finished video's sound", silences, "The render was not kept."))
-    report = {"lufs": m.get("I"), "true_peak": m.get("TP"), "lra": m.get("LRA"), "corrected_db": 0.0}
+    report = {"lufs": m.get("I"), "true_peak": m.get("TP"), "lra": m.get("LRA"), "corrected_db": 0.0,
+              "warning": None}
     if m.get("I") is None:
         logs.append("loudness: the final mix could not be measured; left as mixed")
         return report, logs
+    room = max(0.0, MIX_MAX_MAKEUP_DB - max(0.0, raised_db))
     if not _mix_ok(m):
         gain, ceiling = _correction(m)
-        limit = 10 ** (ceiling / 20.0)
-        # The limiter also takes off loudness (all of it, on a quiet mix
-        # whose loudness is in its peaks): measure the corrected sound and
-        # make that up in the gain, so the one correction lands on target.
-        probe = _loudness(final, timeout=_mux_timeout(total),
-                          pre=f"volume={gain:.2f}dB,alimiter=limit={limit:.4f}:level=false")
-        if probe.get("I") is not None and (
-                gain != 0.0 or abs(probe["I"] - MIX_TARGET_LUFS) > MIX_TOLERANCE_LU):
-            gain += MIX_TARGET_LUFS - float(probe["I"])
-        fixed = final.with_name(final.stem + "_level" + final.suffix)
-        rc, log = _run(["ffmpeg", "-y", "-i", str(final), "-map", "0", "-c:v", "copy",
-                        "-af", f"volume={gain:.2f}dB,alimiter=limit={limit:.4f}:level=false",
-                        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(fixed)],
-                       timeout=_mux_timeout(total), stall=STALL_SECONDS)
-        _watched_failure(rc, log, "the loudness correction")
-        if rc != 0:
-            raise RuntimeError(f"ffmpeg loudness correction failed: {log[-2000:]}")
-        os.replace(fixed, final)
-        before = m
-        m = _loudness(final, timeout=_mux_timeout(total))
-        report.update(lufs=m.get("I"), true_peak=m.get("TP"), lra=m.get("LRA"), corrected_db=round(gain, 2))
-        logs.append(f"loudness: final mix {before['I']:.1f} LUFS, peak {before.get('TP')} dBTP; "
-                    f"corrected by {gain:+.1f} dB, limited at {ceiling:.1f} dBFS")
-        if not _mix_ok(m):
-            logs.append(f"loudness: still outside the target after the correction ({m.get('I')} LUFS, "
-                        f"peak {m.get('TP')} dBTP)")
+        gain = min(gain, room)
+        if gain != 0.0 or ceiling != MIX_LIMIT_DB or (m.get("TP") or -99.0) > MIX_MAX_TRUE_PEAK:
+            m = _correct(final, total, m, gain, ceiling, room, logs, report)
+    level = report["lufs"]
+    if level is not None and level < MIX_TARGET_LUFS - MIX_TOLERANCE_LU:
+        report["warning"] = "quiet"
+        logs.append(f"loudness: left at {level} LUFS, under the target: raised by the most allowed "
+                    f"(+{MIX_MAX_MAKEUP_DB:g} dB for the mix) to keep the beds' character")
+    elif not _mix_ok(m):
+        report["warning"] = "peak" if (m.get("TP") or -99.0) > MIX_MAX_TRUE_PEAK else "loud"
     logs.append(f"loudness: final mix {report['lufs']} LUFS (target {MIX_TARGET_LUFS:g} "
                 f"+/-{MIX_TOLERANCE_LU:g}), true peak {report['true_peak']} dBTP, LRA {report['lra']} LU")
     return report, logs
+
+
+# The correction is tried this many more times when its encoded peak still
+# misses, each with the limiter lowered by the overshoot; then turned down.
+CORRECTION_RETRIES = 2
+
+
+def _correct(final: Path, total: float, m: dict, gain: float, ceiling: float, room: float,
+             logs: list[str], report: dict) -> dict:
+    """check_final_audio's correction of `final` in place; returns the
+    corrected file's measurement and fills `report`."""
+    timeout = _mux_timeout(total)
+    fixed = final.with_name(final.stem + "_level" + final.suffix)
+    before = m
+    cut = 0.0  # the last resort: turned down by the remaining overshoot
+    for attempt in range(CORRECTION_RETRIES + 2):
+        limit = 10 ** (ceiling / 20.0)
+        chain = f"volume={gain:.2f}dB,alimiter=limit={limit:.4f}:level=false"
+        if cut == 0.0:
+            # The limiter also takes off loudness (all of it, on a quiet mix
+            # whose loudness is in its snaps): measure the limited sound and
+            # make that up in the gain, within the room left.
+            probe = _loudness(final, timeout=timeout, pre=chain)
+            if probe.get("I") is not None and (
+                    gain != 0.0 or abs(probe["I"] - MIX_TARGET_LUFS) > MIX_TOLERANCE_LU):
+                gain = min(gain + MIX_TARGET_LUFS - float(probe["I"]), room)
+        applied = gain - cut
+        rc, log = _run(["ffmpeg", "-y", "-i", str(final), "-map", "0", "-c:v", "copy",
+                        "-af", f"volume={applied:.2f}dB,alimiter=limit={limit:.4f}:level=false",
+                        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(fixed)],
+                       timeout=timeout, stall=STALL_SECONDS)
+        _watched_failure(rc, log, "the loudness correction")
+        if rc != 0:
+            raise RuntimeError(f"ffmpeg loudness correction failed: {log[-2000:]}")
+        m = _loudness(fixed, timeout=timeout)
+        logs.append(f"loudness: final mix {before['I']:.1f} LUFS, peak {before.get('TP')} dBTP; "
+                    f"{'corrected' if attempt == 0 else 'tried again'} by {applied:+.1f} dB, "
+                    f"limited at {ceiling:.1f} dBFS -> {m.get('I')} LUFS, peak {m.get('TP')} dBTP")
+        peak = m.get("TP")
+        if peak is None or float(peak) <= MIX_MAX_TRUE_PEAK or attempt == CORRECTION_RETRIES + 1:
+            break
+        overshoot = float(peak) - ceiling
+        if attempt < CORRECTION_RETRIES and ceiling > MIX_LIMIT_FLOOR_DB:
+            ceiling = max(MIX_LIMIT_FLOOR_DB, MIX_MAX_TRUE_PEAK - overshoot - 0.5)
+        else:
+            cut += float(peak) - MIX_MAX_TRUE_PEAK + 0.5
+    os.replace(fixed, final)
+    report.update(lufs=m.get("I"), true_peak=m.get("TP"), lra=m.get("LRA"), corrected_db=round(applied, 2))
+    if not _mix_ok(m):
+        logs.append(f"loudness: still outside the target after the correction ({m.get('I')} LUFS, "
+                    f"peak {m.get('TP')} dBTP)")
+    return m
 
 
 def _transition_piece(a: Path, b: Path, dst: Path, *, b_len: float, dissolve: float,
@@ -2285,7 +2350,7 @@ def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
     audio: dict = {}
     heard = [v for p, v in ((music_unit, inputs.music_volume), (sound_unit, inputs.sound_volume)) if p is not None]
     if any(v > 0.0 for v in heard):
-        audio, alogs = check_final_audio(final, total)
+        audio, alogs = check_final_audio(final, total, raised_db=mix_gain)
         logs.extend(alogs)
 
     # 6. Thumbnail — sample past the fade-in so it isn't a black frame.

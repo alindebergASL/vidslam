@@ -309,18 +309,34 @@ def test_each_bed_is_limited_on_its_own_before_the_mix(tmp_path, monkeypatch):
     assert "amix" in graph and graph.index("amix") > graph.index(bed_limit)
 
 
+def _quiet_video(path: Path, amp: float) -> Path:
+    """A finished video with a quiet mono tone (no limiter, no levelling)."""
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=8",
+                    "-f", "lavfi", "-i", f"aevalsrc={amp}*sin(2*PI*330*t):s=48000:d=8",
+                    "-shortest", "-c:v", "libx264", "-c:a", "aac", str(path)], check=True)
+    return path
+
+
 def test_a_mix_off_target_is_corrected_once(tmp_path):
     from app.services import renderer
 
-    # A quiet finished video (no limiter, no levelling): far below the target.
-    video = tmp_path / "quiet.mp4"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=8",
-                    "-f", "lavfi", "-i", "aevalsrc=0.01*sin(2*PI*330*t):s=48000:d=8",
-                    "-shortest", "-c:v", "libx264", "-c:a", "aac", str(video)], check=True)
+    video = _quiet_video(tmp_path / "quiet.mp4", 0.06)
+    assert renderer._loudness(video)["I"] < renderer.MIX_TARGET_LUFS - 4
     report, logs = renderer.check_final_audio(video, 8.0)
-    assert report["corrected_db"] > 10
+    assert report["corrected_db"] > 4 and report["warning"] is None
     assert abs(report["lufs"] - renderer.MIX_TARGET_LUFS) <= renderer.MIX_TOLERANCE_LU, report
     assert any("corrected by" in line for line in logs)
+
+
+def test_a_very_quiet_mix_is_raised_12_db_and_kept_with_a_warning(tmp_path):
+    from app.services import renderer
+
+    video = _quiet_video(tmp_path / "quieter.mp4", 0.01)
+    before = renderer._loudness(video)["I"]
+    report, logs = renderer.check_final_audio(video, 8.0)
+    assert report["corrected_db"] == pytest.approx(renderer.MIX_MAX_MAKEUP_DB)
+    assert report["lufs"] == pytest.approx(before + renderer.MIX_MAX_MAKEUP_DB, abs=0.5)
+    assert report["warning"] == "quiet" and any("left at" in line for line in logs)
 
 
 def test_a_peak_only_miss_is_limited_not_turned_up(tmp_path):
@@ -359,6 +375,108 @@ def test_a_peaky_bed_renders_on_target_under_the_peak(tmp_path):
     a = out.audio
     assert a["true_peak"] <= renderer.MIX_MAX_TRUE_PEAK, a
     assert abs(a["lufs"] - renderer.MIX_TARGET_LUFS) <= renderer.MIX_TOLERANCE_LU, a
+
+
+def _snappy(path: Path, seconds: float) -> Path:
+    """A bed whose loudness is in rare snaps: a soft tone with a 1 ms
+    burst near full scale every 3 s (about -26 LUFS, -1 dBTP); after its
+    own limiter, far quieter (the host's nature bed: -41 LUFS)."""
+    e = "0.005*sin(2*PI*330*t)+0.9*lt(mod(t\\,3)\\,0.001)*sin(2*PI*1500*t)"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                    "-i", f"aevalsrc={e}|{e}:s=48000:d={seconds}", str(path)], check=True)
+    return path
+
+
+def test_a_snappy_bed_alone_is_raised_at_most_12_db_and_kept_with_a_warning(tmp_path):
+    from app.services import renderer
+
+    out = renderer.compose_ambient(_inputs(tmp_path, total_seconds=20.0, sound_volume=0.6,
+                                           sound_path=_snappy(tmp_path / "s.wav", 12.0)))
+    a = out.audio
+    # Under the target, kept, with its peak in range and the warning set.
+    assert a["lufs"] < renderer.MIX_TARGET_LUFS - renderer.MIX_TOLERANCE_LU, a
+    assert a["true_peak"] <= renderer.MIX_MAX_TRUE_PEAK, a
+    assert a["warning"] == "quiet"
+    # The make-up and the correction together: at most +12 dB.
+    makeup = float(out.log.split("dB to the target")[0].rsplit(";", 1)[1].strip())
+    assert makeup + a["corrected_db"] <= renderer.MIX_MAX_MAKEUP_DB + 0.01, (makeup, a)
+    assert "limited at -6 dBFS" in out.log and "left at" in out.log
+
+
+def test_level_beds_measures_a_bed_after_its_own_limiter(tmp_path):
+    from app.services import renderer
+
+    gains, levels, _ = renderer.level_beds([("nature sound", _snappy(tmp_path / "s.wav", 12.0))])
+    raw = renderer._loudness(tmp_path / "s.wav")["I"]
+    # Most of its loudness is in the snaps the limiter takes off.
+    assert levels[0] < raw + gains[0] - 3, (raw, gains, levels)
+    assert gains == [renderer.BED_MAX_GAIN_DB]
+
+
+def _fake_correction(monkeypatch, peaks: list[float]):
+    """check_final_audio with ffmpeg stood in: the mix measures -26 LUFS
+    and -2 dBTP; each correction's file measures on target with the next
+    of `peaks`. Returns the -af chains the corrections ran."""
+    from app.services import renderer
+
+    chains: list[str] = []
+    left = list(peaks)
+
+    def run(cmd, timeout=None, should_stop=None, stall=None):  # noqa: ANN001
+        chains.append(cmd[cmd.index("-af") + 1])
+        Path(cmd[-1]).write_bytes(b"x")
+        return 0, ""
+
+    def loudness(src, *, silence=False, timeout=None, pre=""):  # noqa: ANN001
+        if pre:
+            return {"I": renderer.MIX_TARGET_LUFS, "LRA": 1.0, "TP": -3.0}
+        if "_level" in Path(src).name:
+            return {"I": renderer.MIX_TARGET_LUFS, "LRA": 1.0, "TP": left.pop(0)}
+        return {"I": -26.0, "LRA": 1.0, "TP": -2.0, **({"silences": []} if silence else {})}
+
+    monkeypatch.setattr(renderer, "_run", run)
+    monkeypatch.setattr(renderer, "_loudness", loudness)
+    return chains
+
+
+def test_a_correction_that_still_misses_the_peak_is_tried_again_lower(tmp_path, monkeypatch):
+    from app.services import renderer
+
+    final = tmp_path / "final.mp4"
+    final.write_bytes(b"x")
+    chains = _fake_correction(monkeypatch, [1.8, -1.6])
+    report, logs = renderer.check_final_audio(final, 10.0)
+    assert len(chains) == 2 and report["true_peak"] == -1.6 and report["warning"] is None
+    limits = [float(c.split("limit=")[1].split(":")[0]) for c in chains]
+    # The second try's ceiling: -1 dBTP less the 4.8 dB overshoot, less 0.5.
+    assert limits[0] == pytest.approx(10 ** (renderer.MIX_LIMIT_DB / 20), abs=1e-4)
+    assert limits[1] == pytest.approx(10 ** ((renderer.MIX_MAX_TRUE_PEAK - 4.8 - 0.5) / 20), abs=1e-4)
+    assert any("tried again" in line for line in logs)
+
+
+def test_a_peak_that_still_misses_is_turned_down_never_kept(tmp_path, monkeypatch):
+    from app.services import renderer
+
+    final = tmp_path / "final.mp4"
+    final.write_bytes(b"x")
+    chains = _fake_correction(monkeypatch, [1.8, 0.5, 0.2, -1.2])
+    report, _ = renderer.check_final_audio(final, 10.0)
+    assert len(chains) == renderer.CORRECTION_RETRIES + 2
+    gains = [float(c.split("volume=")[1].split("dB")[0]) for c in chains]
+    # The last try is the same correction turned down by the overshoot.
+    assert gains[-1] == pytest.approx(gains[-2] - (0.2 - renderer.MIX_MAX_TRUE_PEAK + 0.5), abs=0.01)
+    assert report["true_peak"] <= renderer.MIX_MAX_TRUE_PEAK
+
+
+def test_the_correction_raises_by_no_more_than_the_room_left(tmp_path, monkeypatch):
+    from app.services import renderer
+
+    final = tmp_path / "final.mp4"
+    final.write_bytes(b"x")
+    chains = _fake_correction(monkeypatch, [-2.0])
+    renderer.check_final_audio(final, 10.0, raised_db=9.0)
+    (chain,) = chains
+    assert float(chain.split("volume=")[1].split("dB")[0]) == pytest.approx(3.0)
 
 
 # ---------- the scene's render ----------

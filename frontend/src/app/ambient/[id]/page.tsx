@@ -876,6 +876,11 @@ function renderSummary(log: string | undefined, fallback: string): string {
   else if (kv.seam === "snap") parts.push(`jumps at the end, blended${blend}`);
   else if (kv.seam) parts.push(`crossfaded loop${blend}`);
   if (kv.clips && Number(kv.clips) > 1) parts.push(`${kv.clips} clips`);
+  // D2: the sound was left under the loudness target (a quiet bed is
+  // raised by at most +12 dB, to keep its character), or outside it.
+  const lufs = kv.audio ? ` (${kv.audio.replace(/LUFS$/, " LUFS")})` : "";
+  if (kv.audio_note === "quiet") parts.push(`sound quieter than the usual level${lufs}`);
+  else if (kv.audio_note) parts.push(`sound level outside the usual range${lufs}`);
   return parts.join(" · ");
 }
 
