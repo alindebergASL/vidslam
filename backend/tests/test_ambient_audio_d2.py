@@ -337,6 +337,7 @@ def test_a_very_quiet_mix_is_raised_12_db_and_kept_with_a_warning(tmp_path):
     assert report["corrected_db"] == pytest.approx(renderer.MIX_MAX_MAKEUP_DB)
     assert report["lufs"] == pytest.approx(before + renderer.MIX_MAX_MAKEUP_DB, abs=0.5)
     assert report["warning"] == "quiet" and any("left at" in line for line in logs)
+    assert any("raised by +12.0 dB (at most +12)" in line for line in logs)
 
 
 def test_a_peak_only_miss_is_limited_not_turned_up(tmp_path):
@@ -466,6 +467,23 @@ def test_a_peak_that_still_misses_is_turned_down_never_kept(tmp_path, monkeypatc
     # The last try is the same correction turned down by the overshoot.
     assert gains[-1] == pytest.approx(gains[-2] - (0.2 - renderer.MIX_MAX_TRUE_PEAK + 0.5), abs=0.01)
     assert report["true_peak"] <= renderer.MIX_MAX_TRUE_PEAK
+
+
+def test_a_peak_never_brought_in_range_fails_the_render(tmp_path, monkeypatch):
+    from app.services import renderer
+
+    final = tmp_path / "final.mp4"
+    final.write_bytes(b"mix")
+    tries = renderer.CORRECTION_RETRIES + renderer.TURN_DOWN_TRIES + 1
+    chains = _fake_correction(monkeypatch, [0.5] * tries)
+    with pytest.raises(RuntimeError, match="never|not kept"):
+        renderer.check_final_audio(final, 10.0)
+    assert len(chains) == tries
+    gains = [float(c.split("volume=")[1].split("dB")[0]) for c in chains]
+    # Each turn-down goes further than the one before.
+    assert gains[-1] < gains[-2] < gains[-3]
+    # The mix is left as it was, and no corrected copy is left behind.
+    assert final.read_bytes() == b"mix" and not (tmp_path / "final_level.mp4").exists()
 
 
 def test_the_correction_raises_by_no_more_than_the_room_left(tmp_path, monkeypatch):

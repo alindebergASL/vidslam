@@ -1726,7 +1726,8 @@ def check_final_audio(final: Path, total: float, *, raised_db: float = 0.0) -> t
     the target. When the encoded peak still misses, the correction is tried
     again (from the mix, at most CORRECTION_RETRIES more times) with the
     limiter lowered by the measured overshoot, and then turned down until
-    the peak is in range: a peak over is never kept. A render left quieter
+    the peak is in range (at most TURN_DOWN_TRIES times; still over, the
+    render fails): a peak over is never kept. A render left quieter
     than the window gets "warning" in the report. Returns the report (I,
     TP, LRA, corrected_db, warning) and log lines."""
     logs: list[str] = []
@@ -1749,8 +1750,9 @@ def check_final_audio(final: Path, total: float, *, raised_db: float = 0.0) -> t
     level = report["lufs"]
     if level is not None and level < MIX_TARGET_LUFS - MIX_TOLERANCE_LU:
         report["warning"] = "quiet"
-        logs.append(f"loudness: left at {level} LUFS, under the target: raised by the most allowed "
-                    f"(+{MIX_MAX_MAKEUP_DB:g} dB for the mix) to keep the beds' character")
+        raised = max(0.0, raised_db) + max(0.0, report["corrected_db"])
+        logs.append(f"loudness: left at {level} LUFS, under the target: the mix raised by {raised:+.1f} dB "
+                    f"(at most +{MIX_MAX_MAKEUP_DB:g}) to keep the beds' character")
     elif not _mix_ok(m):
         report["warning"] = "peak" if (m.get("TP") or -99.0) > MIX_MAX_TRUE_PEAK else "loud"
     logs.append(f"loudness: final mix {report['lufs']} LUFS (target {MIX_TARGET_LUFS:g} "
@@ -1759,8 +1761,11 @@ def check_final_audio(final: Path, total: float, *, raised_db: float = 0.0) -> t
 
 
 # The correction is tried this many more times when its encoded peak still
-# misses, each with the limiter lowered by the overshoot; then turned down.
+# misses, each with the limiter lowered by the overshoot; then turned down
+# by the remaining overshoot, at most TURN_DOWN_TRIES times. A peak still
+# over after that fails the render: it is never kept.
 CORRECTION_RETRIES = 2
+TURN_DOWN_TRIES = 3
 
 
 def _correct(final: Path, total: float, m: dict, gain: float, ceiling: float, room: float,
@@ -1771,7 +1776,8 @@ def _correct(final: Path, total: float, m: dict, gain: float, ceiling: float, ro
     fixed = final.with_name(final.stem + "_level" + final.suffix)
     before = m
     cut = 0.0  # the last resort: turned down by the remaining overshoot
-    for attempt in range(CORRECTION_RETRIES + 2):
+    last = CORRECTION_RETRIES + TURN_DOWN_TRIES
+    for attempt in range(last + 1):
         limit = 10 ** (ceiling / 20.0)
         chain = f"volume={gain:.2f}dB,alimiter=limit={limit:.4f}:level=false"
         if cut == 0.0:
@@ -1795,8 +1801,12 @@ def _correct(final: Path, total: float, m: dict, gain: float, ceiling: float, ro
                     f"{'corrected' if attempt == 0 else 'tried again'} by {applied:+.1f} dB, "
                     f"limited at {ceiling:.1f} dBFS -> {m.get('I')} LUFS, peak {m.get('TP')} dBTP")
         peak = m.get("TP")
-        if peak is None or float(peak) <= MIX_MAX_TRUE_PEAK or attempt == CORRECTION_RETRIES + 1:
+        if peak is None or float(peak) <= MIX_MAX_TRUE_PEAK:
             break
+        if attempt == last:
+            fixed.unlink(missing_ok=True)
+            raise RuntimeError(f"The finished sound still peaks at {peak} dBTP, over {MIX_MAX_TRUE_PEAK:g} "
+                               f"dBTP, after {last + 1} loudness corrections. The render was not kept.")
         overshoot = float(peak) - ceiling
         if attempt < CORRECTION_RETRIES and ceiling > MIX_LIMIT_FLOOR_DB:
             ceiling = max(MIX_LIMIT_FLOOR_DB, MIX_MAX_TRUE_PEAK - overshoot - 0.5)
