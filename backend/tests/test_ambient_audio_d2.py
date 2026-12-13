@@ -7,7 +7,8 @@
 - A bed with no real sound (below -60 LUFS) is refused before the mix; a
   finished video with a silent stretch of 3 s or more fails its check.
 - Each bed is levelled to -20 LUFS; the finished mix lands at -21.5 +/-1.5
-  LUFS with a true peak at or below -1 dBTP (corrected once when not).
+  LUFS with a true peak at or below -1 dBTP (corrected once when not: a
+  gain to the loudness target, and a limiter set low enough for the peak).
 """
 from __future__ import annotations
 
@@ -41,6 +42,22 @@ def _gapped(path: Path, tmp: Path) -> Path:
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(a), "-i", str(b), "-i", str(c),
                     "-filter_complex", "[0:a][1:a][2:a]concat=n=3:v=0:a=1[o]", "-map", "[o]", str(path)],
                    check=True)
+    return path
+
+
+def _peaky(path: Path, seconds: float, *, tone: float, video: bool = False) -> Path:
+    """A quiet stereo tone (amplitude `tone`) with a 5 ms burst near full
+    scale every 2 s: its loudness is low and its peak is near 0 dBFS, like
+    a nature bed of soft wind and a snapping twig. With `video`, an
+    AAC-encoded finished video of it (as the mix is)."""
+    e = f"{tone}*sin(2*PI*330*t)+0.9*lt(mod(t\\,2)\\,0.005)*sin(2*PI*1500*t)"
+    src = ["-f", "lavfi", "-i", f"aevalsrc={e}|{e}:s=48000:d={seconds}"]
+    if video:
+        cmd = ["-f", "lavfi", "-i", f"testsrc2=s=320x180:r=24:d={seconds}", *src,
+               "-shortest", "-c:v", "libx264", "-c:a", "aac"]
+    else:
+        cmd = src
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *cmd, str(path)], check=True)
     return path
 
 
@@ -213,6 +230,44 @@ def test_a_mix_off_target_is_corrected_once(tmp_path):
     assert report["corrected_db"] > 10
     assert abs(report["lufs"] - renderer.MIX_TARGET_LUFS) <= renderer.MIX_TOLERANCE_LU, report
     assert any("corrected by" in line for line in logs)
+
+
+def test_a_peak_only_miss_is_limited_not_turned_up(tmp_path):
+    from app.services import renderer
+
+    video = _peaky(tmp_path / "peaky.mp4", 8.0, tone=0.075, video=True)
+    before = renderer._loudness(video)
+    assert before["TP"] > renderer.MIX_MAX_TRUE_PEAK
+    assert abs(before["I"] - renderer.MIX_TARGET_LUFS) <= renderer.MIX_TOLERANCE_LU, before
+    report, logs = renderer.check_final_audio(video, 8.0)
+    assert report["corrected_db"] == 0.0, report
+    assert report["true_peak"] <= renderer.MIX_MAX_TRUE_PEAK, report
+    assert abs(report["lufs"] - renderer.MIX_TARGET_LUFS) <= renderer.MIX_TOLERANCE_LU, report
+    assert any("limited at" in line for line in logs)
+
+
+def test_a_quiet_peaky_mix_is_raised_without_raising_its_peak(tmp_path):
+    from app.services import renderer
+
+    # Too quiet and already peaking: a gain to the loudness target alone
+    # pushes the peak over (the host's re-render: -0.3 dBTP).
+    video = _peaky(tmp_path / "quiet_peaky.mp4", 8.0, tone=0.03, video=True)
+    before = renderer._loudness(video)
+    assert before["I"] < renderer.MIX_TARGET_LUFS - renderer.MIX_TOLERANCE_LU, before
+    report, _ = renderer.check_final_audio(video, 8.0)
+    assert report["corrected_db"] > 3, report
+    assert report["true_peak"] <= renderer.MIX_MAX_TRUE_PEAK, report
+    assert abs(report["lufs"] - renderer.MIX_TARGET_LUFS) <= renderer.MIX_TOLERANCE_LU, report
+
+
+def test_a_peaky_bed_renders_on_target_under_the_peak(tmp_path):
+    from app.services import renderer
+
+    out = renderer.compose_ambient(_inputs(tmp_path, sound_path=_peaky(tmp_path / "s.wav", 6.0, tone=0.004),
+                                           sound_volume=1.0))
+    a = out.audio
+    assert a["true_peak"] <= renderer.MIX_MAX_TRUE_PEAK, a
+    assert abs(a["lufs"] - renderer.MIX_TARGET_LUFS) <= renderer.MIX_TOLERANCE_LU, a
 
 
 # ---------- the scene's render ----------
