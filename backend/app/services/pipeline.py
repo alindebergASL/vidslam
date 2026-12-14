@@ -7,7 +7,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -792,6 +792,7 @@ def submit_shot_clip(
                      "aspect": project.aspect_ratio or "",
                      **({"fingerprint": fingerprint} if fingerprint else {}), **(context or {})}, start=start,
             webhooks=uses_webhooks(model), model=model, on_wait=lambda text: _shot_note(db, shot, text),
+            still_wanted=_still_wanted(project.id, shot.id, render_id, purpose),
         )
     except Exception as e:  # noqa: BLE001 — submit itself failed
         shot.status = "failed"
@@ -809,6 +810,32 @@ def submit_shot_clip(
         shot.error = note  # the wait for credit is over
         db.commit()
     return job
+
+
+def _still_wanted(project_id: int, shot_id: int, render_id: Optional[int], purpose: str) -> Callable[[], bool]:
+    """Whether a clip that waited for OpenRouter credit should still be
+    sent: its render wasn't cancelled meanwhile, and an Ambient clip's
+    chain still holds it (a new Generate or a stop supersedes it). Read in
+    a fresh session, so a cancel written by a web request is seen."""
+    def wanted() -> bool:
+        probe = SessionLocal()
+        try:
+            if render_id is not None:
+                render = probe.get(models.Render, render_id)
+                if render is None or render.status == "cancelled":
+                    return False
+            if purpose == "ambient_segment":
+                from .ambient import _CHAIN_KEY
+
+                project = probe.get(models.VideoProject, project_id)
+                chain = ((project.ambient_config_json or {}).get(_CHAIN_KEY) or {}) if project else {}
+                if shot_id not in (chain.get("segment_ids") or []):
+                    return False
+            return True
+        finally:
+            probe.close()
+
+    return wanted
 
 
 def _shot_note(db: Session, shot: models.VideoShot, text: str) -> None:
@@ -1172,17 +1199,28 @@ def submit_talking_head(
     try:
         video_jobs.submit(db, purpose="avatar", ref_id=shot.id, project_id=project.id, render_id=render_id,
                           model=getattr(avatar, "model", ""), on_wait=lambda text: _shot_note(db, shot, text),
+                          still_wanted=_still_wanted(project.id, shot.id, render_id, "avatar"),
                           context={"after": after, "duration": dur, "speech_seconds": round(speech, 2),
                                    "aspect": project.aspect_ratio or "",
                                    **({"fingerprint": fingerprint} if fingerprint else {})},
                           start=start_fn)
-    except UnsafeScriptError:
+    except (UnsafeScriptError, RenderCancelled):
         # A safety refusal is never worked around with the video model: the
-        # voiceover carries the refused script. The render fails.
+        # voiceover carries the refused script. The render fails. (Cancelled
+        # while waiting for credit: nothing more is sent.)
         db.rollback()
         raise
     except Exception as e:  # noqa: BLE001 — submit failed: use the video model
         db.rollback()
+        if _credit_stop(e):
+            # Out of OpenRouter credit (or it was already waited for): the
+            # video model bills the same account, so it isn't tried. A clip
+            # too dear for the credit left may still fit as a video clip.
+            shot = db.get(models.VideoShot, shot.id)
+            shot.status = "failed"
+            shot.error = str(e)[:500]
+            db.commit()
+            raise
         if is_content_refusal(e):
             # Refused for its content by the lip-sync provider: never redone
             # on the video model (it may have no filter). The shot fails.
@@ -1199,7 +1237,23 @@ def submit_talking_head(
             raise ContentRefused(msg) from e
         log.warning("talking-head submit failed for shot %s, falling back: %s", shot.id, e)
         return f"lip-sync failed, used video model instead: {str(e)[:300]}"
+    shot = db.get(models.VideoShot, shot.id)
+    if shot.error:
+        shot.error = ""  # the wait for credit is over
+        db.commit()
     return True
+
+
+def _credit_stop(e: BaseException) -> bool:
+    """An OpenRouter credit error that no other OpenRouter model can get
+    around: all but `weight_exceeds_budget` (a cheaper clip may fit)."""
+    from ..providers.openrouter_errors import CREDIT, TOO_BIG, OpenRouterError
+
+    while e is not None:
+        if isinstance(e, OpenRouterError):
+            return e.kind == CREDIT and e.reason != TOO_BIG
+        e = e.__cause__
+    return False
 
 
 def lipsync_refused_message(error: str) -> str:
@@ -2724,13 +2778,24 @@ def regenerate_shots_bulk(
         # a very fast provider) can't recompose with the others' old clips.
         project.status = "submitting"
         db.commit()
+    from ..providers.openrouter_errors import CREDIT, kind_of
+    from . import video_jobs
+
     submitted: list[int] = []
-    for shot in targets:
-        try:
-            _submit_regen(db, project, shot, after="recompose" if recompose else "none")
-            submitted.append(shot.id)
-        except Exception:  # noqa: BLE001
-            log.exception("bulk regen failed for shot %s", shot.id)
+    # One wait for in-flight credit in the whole batch, and a credit error
+    # stops it: the remaining shots would only meet the same limit.
+    waits = video_jobs.credit_waits.set([1])
+    try:
+        for shot in targets:
+            try:
+                _submit_regen(db, project, shot, after="recompose" if recompose else "none")
+                submitted.append(shot.id)
+            except Exception as e:  # noqa: BLE001
+                log.exception("bulk regen failed for shot %s", shot.id)
+                if kind_of(e) == CREDIT:
+                    break
+    finally:
+        video_jobs.credit_waits.reset(waits)
     if recompose and targets:
         db.refresh(project)
         project.status = "regenerating"

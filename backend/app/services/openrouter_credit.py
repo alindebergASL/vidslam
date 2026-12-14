@@ -48,9 +48,10 @@ def _get(client: httpx.Client, base: str, path: str, key: str) -> Optional[dict]
         log.warning("OpenRouter %s couldn't be read (HTTP %s)", path, r.status_code)
         return None
     try:
-        data = r.json().get("data")
+        body = r.json()
     except ValueError:
         return None
+    data = body.get("data") if isinstance(body, dict) else None
     return data if isinstance(data, dict) else None
 
 
@@ -117,4 +118,6 @@ def require_headroom(estimate: float, what: str) -> None:
     """402 with shortfall()'s message when the batch can't be paid for."""
     msg = shortfall(float(estimate or 0.0), what)
     if msg:
+        # "Add credit, then try again": the next try reads the balance afresh.
+        _reset_cache()
         raise HTTPException(status_code=402, detail=msg)

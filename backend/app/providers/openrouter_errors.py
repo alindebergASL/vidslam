@@ -82,13 +82,38 @@ def plain(text: str, limit: int = 300) -> str:
     return _URL.sub("[link]", " ".join(str(text or "").split()))[:limit]
 
 
-def _error_of(r: httpx.Response) -> dict:
+def _body_of(r: httpx.Response) -> dict:
     try:
         data = r.json()
     except ValueError:
         return {}
-    err = data.get("error") if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def _error_of(r: httpx.Response) -> dict:
+    err = _body_of(r).get("error")
     return err if isinstance(err, dict) else {}
+
+
+def _refusal_evidence(r: httpx.Response, err: dict, meta: dict) -> tuple[bool, str]:
+    """Whether the body says the request was refused for its content, and
+    the text that says so. Moderation can put it in the message, the code
+    (also a top-level one with no error object), metadata.raw or
+    metadata.reasons; a flagged_input or reasons list is itself a refusal."""
+    body = _body_of(r)
+    parts = [err.get("message"), err.get("code"), body.get("code"), body.get("message") if not err else None,
+             meta.get("raw"), meta.get("reasons")]
+    texts = []
+    for part in parts:
+        if isinstance(part, (list, tuple)):
+            texts.extend(str(x) for x in part if x)
+        elif isinstance(part, dict):
+            texts.append(" ".join(f"{k} {v}" for k, v in part.items()))
+        elif part:
+            texts.append(str(part))
+    flagged = bool(meta.get("flagged_input")) or bool(meta.get("reasons"))
+    hit = next((t for t in texts if is_refusal_text(t)), "")
+    return (flagged or bool(hit)), (hit or next(iter(texts), ""))
 
 
 def from_response(r: httpx.Response, what: str = "the clip") -> OpenRouterError:
@@ -114,14 +139,18 @@ def from_response(r: httpx.Response, what: str = "the clip") -> OpenRouterError:
             text = "OpenRouter credit has run out. Add credit to keep generating."
         return OpenRouterError(text, status_code=status, kind=CREDIT, reason=reason, limit_source=source,
                                what=what)
-    if status == 400:
-        if is_refusal_text(message):
-            return OpenRouterError(f"The video model refused {what} for its content: {plain(message)}",
+    if not (status in (408, 425, 429) or status >= 500):
+        # A refusal is final whatever status carries it (400, 403, 422 ...).
+        refused, said = _refusal_evidence(r, err, meta)
+        if refused:
+            return OpenRouterError(f"The video model refused {what} for its content: "
+                                   f"{plain(said) or 'flagged by moderation'}",
                                    status_code=status, kind=REFUSED, reason=reason, what=what)
+    if status == 400:
         detail = plain(message) or "a setting it doesn't take"
         return OpenRouterError(f"The video model didn't accept a setting for {what}: {detail}",
                                status_code=status, kind=PARAM, reason=reason, param=param, what=what)
-    if status == 429 or status >= 500:
+    if status in (408, 425, 429) or status >= 500:
         return OpenRouterError(f"OpenRouter is busy or down (HTTP {status}); {what} can be tried again.",
                                status_code=status, kind=TRANSIENT, reason=reason, what=what)
     text = {401: "OpenRouter refused the API key. Check it in Settings.",
@@ -131,10 +160,14 @@ def from_response(r: httpx.Response, what: str = "the clip") -> OpenRouterError:
 
 
 def from_transport(e: Exception, what: str = "the clip") -> OpenRouterError:
-    """A timeout or a dropped connection: transient."""
-    how = "timed out" if isinstance(e, httpx.TimeoutException) else "couldn't be reached"
-    return OpenRouterError(f"OpenRouter {how}; {what} can be tried again.", status_code=0, kind=TRANSIENT,
-                           what=what)
+    """A timeout or a dropped connection: transient. Only a failed connect
+    means nothing was sent; after that OpenRouter may have taken the job."""
+    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
+        text = f"OpenRouter couldn't be reached; {what} can be tried again."
+    else:
+        how = "didn't answer in time" if isinstance(e, httpx.TimeoutException) else "dropped the connection"
+        text = f"OpenRouter {how}; {what} may have started at OpenRouter, so check before trying again."
+    return OpenRouterError(text, status_code=0, kind=TRANSIENT, what=what)
 
 
 def job_failure(state: str, error: object) -> tuple[str, str]:

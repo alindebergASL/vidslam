@@ -285,12 +285,12 @@ def complete_video_job(job_id: int, cost: float | None = None, result_url: str |
         db.close()
 
 
-def fail_video_job(job_id: int, error: str) -> None:
+def fail_video_job(job_id: int, error: str, cost: Optional[float] = None, kind: Optional[str] = None) -> None:
     from ..services import video_jobs
 
     db = SessionLocal()
     try:
-        video_jobs.fail(db, job_id, error)
+        video_jobs.fail_reported(db, job_id, error, cost=cost, kind=kind)
     finally:
         db.close()
 

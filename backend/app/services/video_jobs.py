@@ -23,6 +23,7 @@ import logging
 import os
 import threading
 import time
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Optional
@@ -93,6 +94,11 @@ def _poll_interval(job: models.VideoJob) -> int:
 # ---------- submit ----------
 
 
+# Waits for in-flight credit left in this batch (None: no batch limit; each
+# submit may wait once). A batch sets it so a second shot doesn't wait again.
+credit_waits: ContextVar[Optional[list]] = ContextVar("credit_waits", default=None)
+
+
 def submit(
     db: Session,
     *,
@@ -106,6 +112,7 @@ def submit(
     webhooks: bool = True,
     model: str = "",
     on_wait: Optional[Callable[[str], None]] = None,
+    still_wanted: Optional[Callable[[], bool]] = None,
 ) -> models.VideoJob:
     """Create the job row, call `start(callback_url)` to submit to the
     provider, and return without waiting. `start` gets the webhook URL (or
@@ -116,9 +123,10 @@ def submit(
     `model` is kept on a job whose submit failed (so failures count per
     model). On OpenRouter's in-flight-credit 402 the submit waits for the
     account's running jobs (see _wait_for_in_flight; `on_wait` gets
-    WAITING_FOR_CREDIT to show meanwhile) and is sent once more. A failed
-    submit keeps a plain message and the typed fields, never the
-    provider's body."""
+    WAITING_FOR_CREDIT to show meanwhile) and is sent once more, unless
+    `still_wanted()` says it was cancelled meanwhile: then nothing is sent
+    and RenderCancelled is raised. A failed submit keeps a plain message
+    and the typed fields, never the provider's body."""
     s = get_settings()
     job = models.VideoJob(
         purpose=purpose, ref_id=ref_id, project_id=project_id, render_id=render_id,
@@ -138,8 +146,11 @@ def submit(
         try:
             submitted = send()
         except OpenRouterError as e:
-            if not e.in_flight:
+            budget = credit_waits.get()
+            if not e.in_flight or (budget is not None and budget[0] <= 0):
                 raise
+            if budget is not None:
+                budget[0] -= 1
             log.info("video job %s: OpenRouter credit held by in-flight jobs; waiting, then sending once more",
                      job.id)
             job.context_json = {**(job.context_json or {}), "waited_for_credit": True}
@@ -148,8 +159,14 @@ def submit(
             db.commit()
             if on_wait is not None:
                 on_wait(WAITING_FOR_CREDIT)
-            _wait_for_in_flight(db)
+            _wait_for_in_flight(db, still_wanted)
+            if still_wanted is not None and not still_wanted():
+                from .pipeline import RenderCancelled
+
+                raise RenderCancelled("cancelled while waiting for OpenRouter credit") from e
             submitted = send()
+            # The clip gets its whole time from when it was actually sent.
+            job.deadline_at = _now() + timedelta(minutes=s.video_job_timeout_minutes)
     except Exception as e:
         # Never leave a "submitted" row without a provider job: the sweeper
         # would poll nothing until the deadline and block recomposes.
@@ -182,25 +199,35 @@ def submit(
     return job
 
 
-def _active_openrouter(db: Session) -> int:
-    return (db.query(models.VideoJob)
-            .filter(models.VideoJob.provider == "openrouter", models.VideoJob.status.in_(ACTIVE))
-            .count())
-
-
-def _wait_for_in_flight(db: Session) -> None:
-    """Wait until fewer of our OpenRouter jobs are running than when the
-    in-flight 402 came (one finished and gave back its reserved credit),
-    or IN_FLIGHT_WAIT_SECONDS. Runs in the worker, never a web request."""
-    start = _active_openrouter(db)
+def _one_finished_at_openrouter(db: Session) -> bool:
+    """Whether one of our running OpenRouter jobs has finished at OpenRouter
+    (and so given back the credit it held). Asks OpenRouter itself: the
+    rows here only change when this same worker, now waiting, polls them."""
+    rows = (db.query(models.VideoJob)
+            .filter(models.VideoJob.provider == "openrouter", models.VideoJob.status.in_(ACTIVE),
+                    models.VideoJob.provider_job_id != "")
+            .order_by(models.VideoJob.created_at).limit(10).all())
     db.commit()
+    for job in rows:
+        try:
+            if provider_for(job).poll(_submitted(job)).state in ("succeeded", "failed"):
+                return True
+        except Exception as e:  # noqa: BLE001 — can't tell: keep waiting
+            log.info("video job %s: status while waiting for credit: %s", job.id, e)
+    return False
+
+
+def _wait_for_in_flight(db: Session, still_wanted: Optional[Callable[[], bool]] = None) -> None:
+    """Wait until one of our OpenRouter jobs finishes at OpenRouter, the
+    send is no longer wanted (cancelled), or IN_FLIGHT_WAIT_SECONDS pass.
+    Runs in the worker, never a web request."""
     waited = 0
     while waited < IN_FLIGHT_WAIT_SECONDS:
+        if still_wanted is not None and not still_wanted():
+            return
         time.sleep(IN_FLIGHT_POLL_SECONDS)
         waited += IN_FLIGHT_POLL_SECONDS
-        now = _active_openrouter(db)
-        db.commit()
-        if now < start:
+        if _one_finished_at_openrouter(db):
             return
 
 
@@ -249,6 +276,10 @@ def check(db: Session, job_id: int) -> str:
             # its credit is gone): asking again until the deadline won't help.
             job.context_json = {**(job.context_json or {}), "error": e.fields()}
             db.commit()
+            if job.provider == "openrouter" and e.status_code != 404:
+                # The job itself may still finish, and bill: read it later.
+                return _fail_then_check_later(db, job_id, f"poll failed: {e} It is checked again later; "
+                                                          "a cost it reports is recorded.")
             return fail(db, job_id, f"poll failed: {e}")
         log.warning("video job %s poll error: %s", job_id, e)
         st = None
@@ -259,30 +290,16 @@ def check(db: Session, job_id: int) -> str:
         db.commit()
         return complete(db, job_id, cost=st.cost, result_url=st.result_url)
     if st is not None and st.state == "failed":
-        if st.kind:
-            job.context_json = {**(job.context_json or {}), "error": {"kind": st.kind}}
-        if st.cost:
-            # What ran was billed (OpenRouter charges a failed job only that).
-            job.cost_usd = st.cost
-            db.commit()
-            _record_spend(db, job)
-        db.commit()
-        return fail(db, job_id, st.error or "provider reported failure")
+        return fail_reported(db, job_id, st.error or "provider reported failure", cost=st.cost, kind=st.kind)
     if _now() > job.deadline_at:
         db.commit()
         if job.provider == "openrouter":
             # It may still finish, and bill, at OpenRouter: failed for the
             # render now, read again later (late_check).
             minutes = get_settings().video_job_timeout_minutes
-            job.context_json = {**(job.context_json or {}),
-                                "late_until": (_now() + timedelta(hours=LATE_CHECK_HOURS)).isoformat()}
-            db.commit()
-            result = fail(db, job_id, f"timed out after {minutes} min: OpenRouter hadn't finished it. "
-                                      "It is checked again later; a cost it reports is recorded.")
-            job = db.get(models.VideoJob, job_id)
-            job.next_check_at = _now() + timedelta(minutes=LATE_CHECK_MINUTES)
-            db.commit()
-            return result
+            return _fail_then_check_later(db, job_id, f"timed out after {minutes} min: OpenRouter hadn't "
+                                                      "finished it. It is checked again later; a cost it "
+                                                      "reports is recorded.")
         if job.provider == "runware":
             # Accepted by Runware, which may still finish (and bill) it after
             # we stop asking: count the estimate (ledger and monthly cap).
@@ -297,6 +314,38 @@ def check(db: Session, job_id: int) -> str:
     job.next_check_at = _now() + timedelta(seconds=_poll_interval(job))
     db.commit()
     return job.status
+
+
+def fail_reported(db: Session, job_id: int, error: str, *, cost: Optional[float] = None,
+                  kind: Optional[str] = None) -> str:
+    """A job the provider reports failed (poll or webhook): keep its typed
+    kind, record what it was billed, then fail it."""
+    job = db.get(models.VideoJob, job_id)
+    if job is None or job.status not in ACTIVE:
+        return job.status if job else "missing"
+    if kind:
+        job.context_json = {**(job.context_json or {}), "error": {"kind": kind}}
+    if cost:
+        # What ran was billed (OpenRouter charges a failed job only that).
+        job.cost_usd = cost
+        db.commit()
+        _record_spend(db, job)
+    db.commit()
+    return fail(db, job_id, error)
+
+
+def _fail_then_check_later(db: Session, job_id: int, error: str) -> str:
+    """Fail the job for its render now, and arm a late check (late_check)
+    of what OpenRouter finally does with it, and bills."""
+    job = db.get(models.VideoJob, job_id)
+    job.context_json = {**(job.context_json or {}),
+                        "late_until": (_now() + timedelta(hours=LATE_CHECK_HOURS)).isoformat()}
+    db.commit()
+    result = fail(db, job_id, error)
+    job = db.get(models.VideoJob, job_id)
+    job.next_check_at = _now() + timedelta(minutes=LATE_CHECK_MINUTES)
+    db.commit()
+    return result
 
 
 def late_check(db: Session, job_id: int) -> str:
@@ -328,8 +377,7 @@ def late_check(db: Session, job_id: int) -> str:
     if st is not None and st.state == "succeeded":
         job.cost_usd = st.cost
         db.commit()
-        if st.cost is not None:
-            _record_spend(db, job)
+        _record_spend(db, job)  # its reported cost, else the rate-card estimate (as complete() does)
         try:
             from . import storage
 
@@ -344,8 +392,9 @@ def late_check(db: Session, job_id: int) -> str:
         except Exception as e:  # noqa: BLE001
             log.warning("video job %s late check: download failed: %s", job_id, e)
             kept = "; its clip couldn't be downloaded"
-        billed = f"billed ${st.cost:.2f}" if st.cost is not None else "reported no cost"
-        return settle(f"OpenRouter finished it later and {billed} (recorded){kept}.", "finished")
+        billed = (f"billed ${st.cost:.2f} (recorded)" if st.cost is not None
+                  else "reported no cost (the rate-card estimate is recorded)")
+        return settle(f"OpenRouter finished it later and {billed}{kept}.", "finished")
     if st is not None and st.state == "failed":
         if st.cost:
             job.cost_usd = st.cost
@@ -662,7 +711,16 @@ def handle_webhook(db: Session, token: str, raw: bytes, signature: Optional[str]
         enqueue(complete_video_job, job.id, float(cost) if cost is not None else None, urls[0] if urls else None)
         return "completing"
     if kind in ("failed", "cancelled", "expired"):
-        enqueue(fail_video_job, job.id, str(data.get("error") or f"video job {kind}"))
+        if job.provider == "openrouter":
+            # As a poll reads it: the typed reason, a plain message (no raw
+            # provider text, no links) and what it was billed.
+            from ..providers.openrouter_errors import job_failure
+
+            why, msg = job_failure(kind, data.get("error"))
+            cost = (data.get("usage") or {}).get("cost")
+            enqueue(fail_video_job, job.id, msg, float(cost) if cost else None, why)
+        else:
+            enqueue(fail_video_job, job.id, str(data.get("error") or f"video job {kind}"))
         return kind
     return "ignored"
 
