@@ -196,6 +196,12 @@ def generate_previews_job(preset_ids: list[str]) -> None:
 
 
 def ambient_batch_job(project_ids: list[int], render: bool = True) -> None:
+    from ..services.video_jobs import one_credit_wait
+
+    return one_credit_wait(_ambient_batch)(project_ids, render)
+
+
+def _ambient_batch(project_ids: list[int], render: bool = True) -> None:
     """Generate (and render) a batch of scenes sequentially, so a batch never
     floods the provider with parallel jobs."""
     from ..services import ambient

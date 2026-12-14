@@ -539,9 +539,9 @@ def retry_render(project_id: int, db: Session = Depends(get_db)) -> dict:
         voiceover, voiceover_cost = "reuse", 0.0
     else:
         voiceover, voiceover_cost = plan["voiceover"], plan["voiceover_cost"]
-        provider_gate.require_project(db, project)  # only the shots it resubmits
-        require_budget_for(db, plan["total"])
         try:
+            provider_gate.require_project(db, project)  # only the shots it resubmits
+            require_budget_for(db, plan["total"])
             _require_openrouter_headroom(db, project, plan, "this video")
         except HTTPException:
             # Refused: the failed shots stay as they were (with their errors).

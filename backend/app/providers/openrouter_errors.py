@@ -120,6 +120,8 @@ def refusal_evidence(error: object, body: Optional[dict] = None) -> tuple[bool, 
         texts.append(error)
     for part in (err.get("message"), err.get("code"), err.get("detail"), meta):
         texts.extend(_texts(part))
+    if isinstance(error, (dict, list, tuple)):
+        texts.extend(t for t in _texts(error) if t not in texts)  # every other field counts too
     for key in ("code", "message", "detail"):
         if key in body and body.get(key) is not error:
             texts.extend(_texts(body.get(key)))
@@ -160,8 +162,11 @@ def from_response(r: httpx.Response, what: str = "the clip") -> OpenRouterError:
     if not (status in (408, 425, 429) or status >= 500):
         # A refusal is final whatever status carries it (400, 403, 422 ...).
         refused, said = refusal_evidence(raw_error if raw_error is not None else {}, body)
-        if not refused and is_refusal_text(plain(r.text, 1000)):
-            refused, said = True, r.text  # anywhere else in the body, as the whole text was checked before
+        if not refused:
+            # Anywhere else in the body (values only, never the keys or the raw text).
+            values = " ".join(_texts(body)) if body else r.text
+            if is_refusal_text(plain(values, 1000)):
+                refused, said = True, next((t for t in _texts(body) if is_refusal_text(t)), "")
         if refused:
             return OpenRouterError(f"The video model refused {what} for its content: "
                                    f"{plain(said) or 'flagged by moderation'}",
@@ -199,6 +204,8 @@ def job_failure(state: str, error: object) -> tuple[str, str]:
         return REFUSED, f"The video model refused the clip for its content: {plain(said) or 'flagged by moderation'}"
     if isinstance(error, dict):
         error = error.get("message") or error.get("code") or " ".join(_texts(error))
+    elif isinstance(error, (list, tuple)):
+        error = " ".join(_texts(error))  # never a list repr
     text = plain(str(error or ""))
     if state == "expired":
         return "expired", "OpenRouter expired the job before it finished" + (f" ({text})" if text else "") + "."

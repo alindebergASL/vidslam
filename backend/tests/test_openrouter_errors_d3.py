@@ -590,7 +590,8 @@ def test_the_wait_ends_as_soon_as_one_of_ours_finishes_at_openrouter(monkeypatch
     slept: list[float] = []
     monkeypatch.setattr(video_jobs, "time", type("T", (), {"sleep": staticmethod(slept.append),
                                                           "time": staticmethod(time.time)}))
-    answers = iter([set(), set(), {7}])  # before the wait, step 1, step 2
+    # (finished, running): 7 runs, then finishes at the second step.
+    answers = iter([(set(), {7}), (set(), {7}), ({7}, set())])
     monkeypatch.setattr(video_jobs, "_finished_at_openrouter", lambda db, known=frozenset(): next(answers))
     video_jobs._wait_for_in_flight(None)
     assert sum(slept) == 2 * video_jobs.IN_FLIGHT_POLL_SECONDS
@@ -604,11 +605,11 @@ def test_the_wait_asks_openrouter_not_our_rows(auth_client, live_video):  # noqa
     route = live_video.get(url__regex=rf"{re.escape(OR)}/videos/v\d+$").mock(
         return_value=httpx.Response(200, json={"status": "in_progress"}))
     with SessionLocal() as db:
-        assert video_jobs._finished_at_openrouter(db) == set()
-        assert route.called
+        done, running = video_jobs._finished_at_openrouter(db)
+        assert done == set() and running and route.called
         route.mock(return_value=httpx.Response(200, json={"status": "completed", "unsigned_urls": []}))
-        done = video_jobs._finished_at_openrouter(db)
-        assert done and video_jobs._finished_at_openrouter(db, frozenset(done)) == set()
+        done, _ = video_jobs._finished_at_openrouter(db)
+        assert done == running and video_jobs._finished_at_openrouter(db, frozenset(done)) == (set(), set())
     # Asking doesn't change our rows: the sweeper still settles them.
     assert all(j[3] == "submitted" for j in _jobs())
 
@@ -620,7 +621,7 @@ def test_a_cancel_while_waiting_for_credit_sends_nothing_more(auth_client, monke
 
     monkeypatch.setattr(video_jobs, "time", type("T", (), {"sleep": staticmethod(lambda s: None),
                                                           "time": staticmethod(time.time)}))
-    monkeypatch.setattr(video_jobs, "_finished_at_openrouter", lambda db, known=frozenset(): set())
+    monkeypatch.setattr(video_jobs, "_finished_at_openrouter", lambda db, known=frozenset(): (set(), set()))
     sent: list[int] = []
 
     def start(_cb):
@@ -988,6 +989,8 @@ def test_hook_lab_make_checks_headroom_for_a_new_shot_1(auth_client, broke):
     ("cancelled", "Generated video rejected by content moderation.", "content moderation"),
     ("expired", {"message": "stopped", "metadata": {"raw": {"detail": "NSFW content detected"}}}, "NSFW"),
     ("failed", {"message": "x", "metadata": {"reasons": ["violence"]}}, "x"),
+    ("failed", {"message": "Video generation failed", "type": "content_policy_violation"}, "content_policy"),
+    ("failed", ["upstream", "content_policy_violation"], "content_policy"),
 ])
 def test_a_refusal_anywhere_in_a_job_error_is_a_refusal(state, error, says):
     from app.providers import openrouter_errors as errors
@@ -1103,7 +1106,7 @@ def test_the_wait_counts_slow_status_reads_too(monkeypatch):
 
     def slow(db, known=frozenset()):
         clock["t"] += 60  # each status read takes a minute
-        return set()
+        return set(), set()
 
     monkeypatch.setattr(video_jobs, "time", type("T", (), {"sleep": staticmethod(sleep),
                                                           "time": staticmethod(lambda: clock["t"])}))
@@ -1153,7 +1156,7 @@ def test_a_render_cancelled_while_a_clip_waits_sends_nothing_more(auth_client, l
         with SessionLocal() as probe:
             probe.query(models.Render).filter_by(project_id=pid).update({"status": "cancelled"})
             probe.commit()
-        return set()
+        return set(), set()
 
     monkeypatch.setattr(video_jobs, "_finished_at_openrouter", cancel_then_nothing)
     sent = {"n": 0}
@@ -1258,3 +1261,69 @@ def test_a_failed_submit_is_parked(auth_client):
             video_jobs.submit(db, purpose="studio", ref_id=1, project_id=None, start=start)
         job = db.query(models.VideoJob).order_by(models.VideoJob.id.desc()).first()
         assert job.status == "failed" and job.next_check_at == job.completed_at
+
+
+def test_a_list_error_is_never_stored_as_its_repr():
+    from app.providers import openrouter_errors as errors
+
+    kind, msg = errors.job_failure("failed", ["upstream", "crashed"])
+    assert kind == "failed" and msg.endswith("upstream crashed") and "[" not in msg
+
+
+def test_a_refusal_word_in_a_key_is_not_a_refusal_and_the_raw_body_is_never_kept():
+    from app.providers import openrouter_errors as errors
+
+    resp = httpx.Response(400, json={"error": {"message": "duration not supported"}, "metadata": {"nsfw": False}},
+                          request=httpx.Request("POST", f"{OR}/videos"))
+    e = errors.from_response(resp)
+    assert e.kind == "param" and "{" not in str(e)
+
+
+def test_a_job_seen_finished_first_never_ends_the_wait_however_many_run(monkeypatch):
+    """13 running jobs: the 11th to 13th are first read in a later round,
+    already finished. Only a job seen running, then finished, ends it."""
+    from app.services import video_jobs
+
+    slept: list[float] = []
+    monkeypatch.setattr(video_jobs, "time", type("T", (), {"sleep": staticmethod(slept.append),
+                                                          "time": staticmethod(time.time)}))
+    # Job 1 (in the first read) and 11 to 13 (first read later) had already finished.
+    states = {1: "finished"} | {i: "running" for i in range(2, 11)} | {i: "finished" for i in range(11, 14)}
+
+    def read(db, known=frozenset()):
+        ids = [i for i in sorted(states) if i not in known][:10]
+        return ({i for i in ids if states[i] == "finished"}, {i for i in ids if states[i] == "running"})
+
+    monkeypatch.setattr(video_jobs, "_finished_at_openrouter", read)
+    video_jobs._wait_for_in_flight(None)
+    assert sum(slept) == video_jobs.IN_FLIGHT_WAIT_SECONDS
+
+
+def test_a_hook_lab_make_stops_at_a_credit_error(auth_client, monkeypatch):
+    from app import models
+    from app.db import SessionLocal
+    from app.providers import openrouter_errors as errors
+    from app.services import hook_lab
+
+    from .test_hook_lab import _base, _create
+
+    pid, base_id = _base(auth_client)
+    made = _create(auth_client, pid, base_id, [{"hook_text": "Why stop now?", "style": "question"},
+                                                {"hook_text": "Stop. Read this.", "style": "bold_claim"}])
+    ids = [v["id"] for v in made["variants"]]
+    tried: list[int] = []
+
+    def make_one(db, variant):
+        tried.append(variant.id)
+        resp = SEEN[2][0]
+        resp.request = httpx.Request("POST", f"{OR}/videos")
+        raise errors.from_response(resp)
+
+    monkeypatch.setattr(hook_lab, "_make_one", make_one)
+    with SessionLocal() as db:
+        for vid in ids:
+            db.get(models.HookVariant, vid).status = "making"
+        db.commit()
+        hook_lab.make_variants(db, pid, ids)
+        statuses = [db.get(models.HookVariant, vid).status for vid in ids]
+    assert tried == ids[:1] and statuses == ["failed", "failed"]

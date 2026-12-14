@@ -201,9 +201,9 @@ def submit(
         job.uses_webhook = False  # nothing will call back: poll at the normal cadence
     job.model = submitted.model or ""
     sent = (submitted.raw or {}).get("duration") if isinstance(submitted.raw, dict) else None
-    if job.provider in NO_WEBHOOK_PROVIDERS and sent:
-        # The length actually requested (Sogni and Runware snap it): poll()
-        # and the spend estimate use it when the result doesn't report one.
+    if sent:
+        # The length actually requested (providers snap it to one they take):
+        # poll() and the spend estimate use it when no cost is reported.
         job.context_json = {**(job.context_json or {}), "duration": sent}
     job.provider_job_id = submitted.job_id
     job.polling_url = submitted.polling_url or ""
@@ -216,11 +216,11 @@ def submit(
     return job
 
 
-def _finished_at_openrouter(db: Session, known: frozenset = frozenset()) -> set:
-    """Ids of our running OpenRouter jobs (not in `known`) that OpenRouter
-    reports finished, and so no longer hold credit. Asks OpenRouter itself:
-    the rows here only change when this same worker, now waiting, polls
-    them."""
+def _finished_at_openrouter(db: Session, known: frozenset = frozenset()) -> tuple[set, set]:
+    """(finished, running): ids of our running OpenRouter jobs (not in
+    `known`) that OpenRouter reports finished, and those it reports still
+    running. Asks OpenRouter itself: the rows here only change when this
+    same worker, now waiting, polls them."""
     q = (db.query(models.VideoJob)
          .filter(models.VideoJob.provider == "openrouter", models.VideoJob.status.in_(ACTIVE),
                  models.VideoJob.provider_job_id != ""))
@@ -228,32 +228,37 @@ def _finished_at_openrouter(db: Session, known: frozenset = frozenset()) -> set:
         q = q.filter(models.VideoJob.id.notin_(list(known)))
     rows = q.order_by(models.VideoJob.created_at).limit(10).all()
     db.commit()
-    done = set()
+    done, running = set(), set()
     for job in rows:
         try:
-            if provider_for(job).poll(_submitted(job)).state in ("succeeded", "failed"):
-                done.add(job.id)
+            state = provider_for(job).poll(_submitted(job)).state
         except Exception as e:  # noqa: BLE001 — can't tell: keep waiting
             log.info("video job %s: status while waiting for credit: %s", job.id, e)
-    return done
+            continue
+        (done if state in ("succeeded", "failed") else running).add(job.id)
+    return done, running
 
 
 def _wait_for_in_flight(db: Session, still_wanted: Optional[Callable[[], bool]] = None) -> None:
-    """Wait until one of our OpenRouter jobs finishes at OpenRouter (one
-    that had already finished when the 402 came freed nothing, so it
-    doesn't count), the send is no longer wanted (cancelled), or
-    IN_FLIGHT_WAIT_SECONDS pass (slow status reads count too). Runs in the
+    """Wait until one of our OpenRouter jobs finishes at OpenRouter, the
+    send is no longer wanted (cancelled), or IN_FLIGHT_WAIT_SECONDS pass
+    (slow status reads count too). Only a job seen running first counts: one
+    already finished when first read freed nothing for this 402. Runs in the
     worker, never a web request."""
     began = time.time()
-    known = frozenset(_finished_at_openrouter(db))
+    done, running = _finished_at_openrouter(db)
+    known, seen_running = set(done), set(running)
     waited = 0
     while waited < IN_FLIGHT_WAIT_SECONDS and time.time() - began < IN_FLIGHT_WAIT_SECONDS:
         if still_wanted is not None and not still_wanted():
             return
         time.sleep(IN_FLIGHT_POLL_SECONDS)
         waited += IN_FLIGHT_POLL_SECONDS
-        if _finished_at_openrouter(db, known):
+        done, running = _finished_at_openrouter(db, frozenset(known))
+        if done & seen_running:
             return
+        known |= done  # first seen already finished: never counts
+        seen_running |= running
 
 
 def provider_for(job: models.VideoJob):
@@ -396,7 +401,7 @@ def late_check(db: Session, job_id: int) -> str:
 
     try:
         st = provider_for(job).poll(_submitted(job))
-        ctx["late_read"] = True  # its state was read at least once
+        ctx["late_read_at"] = _now().isoformat()  # when its state was last read
     except Exception as e:  # noqa: BLE001
         log.warning("video job %s late check: %s", job_id, e)
         from ..providers.openrouter_errors import plain
@@ -434,9 +439,11 @@ def late_check(db: Session, job_id: int) -> str:
         what = "expired it" if st.kind == "expired" else "failed it"
         return settle(f"OpenRouter then {what} without billing; nothing was recorded.", st.kind or "failed")
     if _now() > until:
-        if not ctx.get("late_read"):
-            # Never read again: it may have finished, and been billed, unseen.
-            return settle(f"It couldn't be read again for {LATE_CHECK_HOURS} h "
+        last = ctx.get("late_read_at")
+        if not last or _now() - datetime.fromisoformat(last) > timedelta(minutes=LATE_CHECK_MINUTES * 3):
+            # Not read lately: it may have finished, and been billed, unseen.
+            since = f"after {last[:16].replace('T', ' ')} UTC" if last else f"for {LATE_CHECK_HOURS} h"
+            return settle(f"It couldn't be read again {since} "
                           f"({ctx.get('late_error') or 'no answer'}); nothing was recorded, "
                           "though OpenRouter may have billed it.", "unread")
         return settle(f"OpenRouter still hadn't finished it {LATE_CHECK_HOURS} h later; nothing was recorded.",

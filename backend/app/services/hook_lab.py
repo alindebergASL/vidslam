@@ -1527,10 +1527,17 @@ def make_variants(db: Session, project_id: int, variant_ids: list[int], *, claim
             db.commit()
             return
         db.commit()
+    from ..providers.openrouter_errors import CREDIT, kind_of
+
+    out_of_credit = ""
     try:
         for vid in variant_ids:
             variant = db.get(models.HookVariant, vid)
             if variant is None or variant.status != "making":
+                continue
+            if out_of_credit:
+                # The rest would only meet the same credit limit: not sent.
+                _fail(db, variant, out_of_credit)
                 continue
             with spend.scope(project_id=project_id):
                 try:
@@ -1541,6 +1548,8 @@ def make_variants(db: Session, project_id: int, variant_ids: list[int], *, claim
                     variant = db.get(models.HookVariant, vid)
                     if variant is not None and variant.status in RUNNING:
                         _fail(db, variant, str(e) or type(e).__name__)
+                    if kind_of(e) == CREDIT:
+                        out_of_credit = str(e) or "OpenRouter credit ran out."
     finally:
         if claim:
             (db.query(models.VideoProject)
