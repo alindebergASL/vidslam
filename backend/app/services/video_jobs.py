@@ -99,6 +99,22 @@ def _poll_interval(job: models.VideoJob) -> int:
 credit_waits: ContextVar[Optional[list]] = ContextVar("credit_waits", default=None)
 
 
+def one_credit_wait(fn):
+    """Run `fn` (a batch: a render, a re-roll, a hook-lab make) with one
+    wait for in-flight credit in all: a second clip doesn't wait again."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(*a, **kw):
+        token = credit_waits.set([1])
+        try:
+            return fn(*a, **kw)
+        finally:
+            credit_waits.reset(token)
+
+    return run
+
+
 def submit(
     db: Session,
     *,
@@ -177,6 +193,7 @@ def submit(
         if isinstance(e, OpenRouterError):
             job.context_json = {**(job.context_json or {}), "error": e.fields()}
         job.completed_at = _now()
+        job.next_check_at = job.completed_at  # parked, as fail() leaves it (late_due)
         db.commit()
         raise
     job.provider = provider_label or submitted.provider
@@ -199,35 +216,43 @@ def submit(
     return job
 
 
-def _one_finished_at_openrouter(db: Session) -> bool:
-    """Whether one of our running OpenRouter jobs has finished at OpenRouter
-    (and so given back the credit it held). Asks OpenRouter itself: the
-    rows here only change when this same worker, now waiting, polls them."""
-    rows = (db.query(models.VideoJob)
-            .filter(models.VideoJob.provider == "openrouter", models.VideoJob.status.in_(ACTIVE),
-                    models.VideoJob.provider_job_id != "")
-            .order_by(models.VideoJob.created_at).limit(10).all())
+def _finished_at_openrouter(db: Session, known: frozenset = frozenset()) -> set:
+    """Ids of our running OpenRouter jobs (not in `known`) that OpenRouter
+    reports finished, and so no longer hold credit. Asks OpenRouter itself:
+    the rows here only change when this same worker, now waiting, polls
+    them."""
+    q = (db.query(models.VideoJob)
+         .filter(models.VideoJob.provider == "openrouter", models.VideoJob.status.in_(ACTIVE),
+                 models.VideoJob.provider_job_id != ""))
+    if known:
+        q = q.filter(models.VideoJob.id.notin_(list(known)))
+    rows = q.order_by(models.VideoJob.created_at).limit(10).all()
     db.commit()
+    done = set()
     for job in rows:
         try:
             if provider_for(job).poll(_submitted(job)).state in ("succeeded", "failed"):
-                return True
+                done.add(job.id)
         except Exception as e:  # noqa: BLE001 — can't tell: keep waiting
             log.info("video job %s: status while waiting for credit: %s", job.id, e)
-    return False
+    return done
 
 
 def _wait_for_in_flight(db: Session, still_wanted: Optional[Callable[[], bool]] = None) -> None:
-    """Wait until one of our OpenRouter jobs finishes at OpenRouter, the
-    send is no longer wanted (cancelled), or IN_FLIGHT_WAIT_SECONDS pass.
-    Runs in the worker, never a web request."""
+    """Wait until one of our OpenRouter jobs finishes at OpenRouter (one
+    that had already finished when the 402 came freed nothing, so it
+    doesn't count), the send is no longer wanted (cancelled), or
+    IN_FLIGHT_WAIT_SECONDS pass (slow status reads count too). Runs in the
+    worker, never a web request."""
+    began = time.time()
+    known = frozenset(_finished_at_openrouter(db))
     waited = 0
-    while waited < IN_FLIGHT_WAIT_SECONDS:
+    while waited < IN_FLIGHT_WAIT_SECONDS and time.time() - began < IN_FLIGHT_WAIT_SECONDS:
         if still_wanted is not None and not still_wanted():
             return
         time.sleep(IN_FLIGHT_POLL_SECONDS)
         waited += IN_FLIGHT_POLL_SECONDS
-        if _one_finished_at_openrouter(db):
+        if _finished_at_openrouter(db, known):
             return
 
 
@@ -371,8 +396,12 @@ def late_check(db: Session, job_id: int) -> str:
 
     try:
         st = provider_for(job).poll(_submitted(job))
+        ctx["late_read"] = True  # its state was read at least once
     except Exception as e:  # noqa: BLE001
         log.warning("video job %s late check: %s", job_id, e)
+        from ..providers.openrouter_errors import plain
+
+        ctx["late_error"] = plain(str(e), 200)
         st = None
     if st is not None and st.state == "succeeded":
         job.cost_usd = st.cost
@@ -405,8 +434,14 @@ def late_check(db: Session, job_id: int) -> str:
         what = "expired it" if st.kind == "expired" else "failed it"
         return settle(f"OpenRouter then {what} without billing; nothing was recorded.", st.kind or "failed")
     if _now() > until:
+        if not ctx.get("late_read"):
+            # Never read again: it may have finished, and been billed, unseen.
+            return settle(f"It couldn't be read again for {LATE_CHECK_HOURS} h "
+                          f"({ctx.get('late_error') or 'no answer'}); nothing was recorded, "
+                          "though OpenRouter may have billed it.", "unread")
         return settle(f"OpenRouter still hadn't finished it {LATE_CHECK_HOURS} h later; nothing was recorded.",
                       "gave up")
+    job.context_json = ctx
     job.next_check_at = _now() + timedelta(minutes=LATE_CHECK_MINUTES)
     db.commit()
     return "waiting"

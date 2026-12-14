@@ -590,8 +590,8 @@ def test_the_wait_ends_as_soon_as_one_of_ours_finishes_at_openrouter(monkeypatch
     slept: list[float] = []
     monkeypatch.setattr(video_jobs, "time", type("T", (), {"sleep": staticmethod(slept.append),
                                                           "time": staticmethod(time.time)}))
-    answers = iter([False, True])
-    monkeypatch.setattr(video_jobs, "_one_finished_at_openrouter", lambda db: next(answers))
+    answers = iter([set(), set(), {7}])  # before the wait, step 1, step 2
+    monkeypatch.setattr(video_jobs, "_finished_at_openrouter", lambda db, known=frozenset(): next(answers))
     video_jobs._wait_for_in_flight(None)
     assert sum(slept) == 2 * video_jobs.IN_FLIGHT_POLL_SECONDS
 
@@ -604,10 +604,11 @@ def test_the_wait_asks_openrouter_not_our_rows(auth_client, live_video):  # noqa
     route = live_video.get(url__regex=rf"{re.escape(OR)}/videos/v\d+$").mock(
         return_value=httpx.Response(200, json={"status": "in_progress"}))
     with SessionLocal() as db:
-        assert video_jobs._one_finished_at_openrouter(db) is False
+        assert video_jobs._finished_at_openrouter(db) == set()
         assert route.called
         route.mock(return_value=httpx.Response(200, json={"status": "completed", "unsigned_urls": []}))
-        assert video_jobs._one_finished_at_openrouter(db) is True
+        done = video_jobs._finished_at_openrouter(db)
+        assert done and video_jobs._finished_at_openrouter(db, frozenset(done)) == set()
     # Asking doesn't change our rows: the sweeper still settles them.
     assert all(j[3] == "submitted" for j in _jobs())
 
@@ -619,7 +620,7 @@ def test_a_cancel_while_waiting_for_credit_sends_nothing_more(auth_client, monke
 
     monkeypatch.setattr(video_jobs, "time", type("T", (), {"sleep": staticmethod(lambda s: None),
                                                           "time": staticmethod(time.time)}))
-    monkeypatch.setattr(video_jobs, "_one_finished_at_openrouter", lambda db: False)
+    monkeypatch.setattr(video_jobs, "_finished_at_openrouter", lambda db, known=frozenset(): set())
     sent: list[int] = []
 
     def start(_cb):
@@ -977,3 +978,283 @@ def test_hook_lab_make_checks_headroom_for_a_new_shot_1(auth_client, broke):
     r = _make(auth_client, pid, [v["id"] for v in made["variants"]])
     _refused_for_credit(r)
     assert "These openings would cost" in r.json()["detail"]
+
+
+# ---------- re-review: one refusal rule, the wait, cancel, one wait per batch ----------
+
+
+@pytest.mark.parametrize("state, error, says", [
+    ("failed", {"code": "content_policy_violation", "message": "Video generation failed"}, "content_policy_violation"),
+    ("cancelled", "Generated video rejected by content moderation.", "content moderation"),
+    ("expired", {"message": "stopped", "metadata": {"raw": {"detail": "NSFW content detected"}}}, "NSFW"),
+    ("failed", {"message": "x", "metadata": {"reasons": ["violence"]}}, "x"),
+])
+def test_a_refusal_anywhere_in_a_job_error_is_a_refusal(state, error, says):
+    from app.providers import openrouter_errors as errors
+
+    kind, msg = errors.job_failure(state, error)
+    assert kind == "refused" and "for its content" in msg and says in msg
+    assert "{" not in msg  # never a dict repr
+
+
+@pytest.mark.parametrize("body", [
+    {"error": "Your prompt was flagged"},
+    {"detail": "content policy violation"},
+    {"error": {"message": "bad", "metadata": {"provider_name": "acme", "other": "sensitive content"}}},
+])
+def test_a_refusal_anywhere_in_a_response_is_a_refusal(body):
+    from app.providers import openrouter_errors as errors
+
+    e = errors.from_response(httpx.Response(400, json=body, request=httpx.Request("POST", f"{OR}/videos")))
+    assert e.kind == "refused"
+
+
+def _avatar_job_ends(auth_client, monkeypatch, kind: str, error) -> int:
+    """A talking-head render whose lip-sync job (on OpenRouter) is accepted,
+    then reported `kind` by webhook with `error`."""
+    from app import config, models, providers
+    from app.db import SessionLocal
+    from app.providers.openrouter_avatar import OpenRouterAvatarProvider
+
+    from .test_review_fixes import _talking_project
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or")
+    config.get_settings.cache_clear()
+    real = OpenRouterAvatarProvider(api_key="sk-or")
+    monkeypatch.setattr(providers, "get_avatar", lambda: real)
+    pid = _talking_project(auth_client)
+    with respx.mock(assert_all_called=False) as router:
+        router.post(f"{OR}/videos").mock(return_value=httpx.Response(202, json={
+            "id": "a1", "polling_url": f"{OR}/videos/a1"}))
+        auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+        with SessionLocal() as db:
+            token = db.query(models.VideoJob).filter_by(purpose="avatar").one().callback_token
+        r = auth_client.post(f"/api/webhooks/openrouter/videos/{token}", json={
+            "type": f"video.generation.{kind}", "data": {"id": "a1", "status": kind, "error": error}})
+        assert r.status_code == 204
+    return pid
+
+
+@pytest.mark.parametrize("kind, error", [
+    ("failed", {"code": "content_policy_violation", "message": "Video generation failed"}),
+    ("cancelled", "Generated video rejected by content moderation."),
+])
+def test_a_lipsync_job_refused_by_webhook_is_not_redone_on_the_video_model(auth_client, monkeypatch, kind, error):
+    from .test_refusal_fallbacks import _shots_and_jobs
+
+    pid = _avatar_job_ends(auth_client, monkeypatch, kind, error)
+    th, video, (status, _) = _shots_and_jobs(pid)
+    assert th[0][0] == "failed" and "refused this shot for its content" in th[0][2]
+    assert video == 0 and status == "failed"
+
+
+def test_a_lipsync_job_refused_at_poll_with_a_dict_error_is_not_redone(auth_client, monkeypatch):
+    from app import config, models, providers
+    from app.db import SessionLocal
+    from app.providers.openrouter_avatar import OpenRouterAvatarProvider
+    from app.services import video_jobs
+
+    from .test_refusal_fallbacks import _shots_and_jobs
+    from .test_review_fixes import _talking_project
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or")
+    monkeypatch.setenv("VIDEO_WEBHOOKS", "off")
+    config.get_settings.cache_clear()
+    real = OpenRouterAvatarProvider(api_key="sk-or")
+    monkeypatch.setattr(providers, "get_avatar", lambda: real)
+    pid = _talking_project(auth_client)
+    with respx.mock(assert_all_called=False) as router:
+        router.post(f"{OR}/videos").mock(return_value=httpx.Response(202, json={
+            "id": "a1", "polling_url": f"{OR}/videos/a1"}))
+        router.get(f"{OR}/videos/a1").mock(return_value=httpx.Response(200, json={
+            "status": "failed", "error": {"code": "content_policy_violation", "message": "Video generation failed"}}))
+        auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+        with SessionLocal() as db:
+            db.query(models.VideoJob).update({"next_check_at": video_jobs._now() - timedelta(seconds=1)})
+            db.commit()
+        video_jobs.sweep()
+    th, video, _ = _shots_and_jobs(pid)
+    assert th[0][0] == "failed" and "refused this shot for its content" in th[0][2] and video == 0
+
+
+def test_a_job_that_had_already_finished_does_not_end_the_wait(auth_client, live_video, monkeypatch):  # noqa: F811
+    from app.db import SessionLocal
+    from app.services import video_jobs
+
+    _submitted_project(auth_client)
+    # Every running job of ours had already finished at OpenRouter before the 402.
+    live_video.get(url__regex=rf"{re.escape(OR)}/videos/v\d+$").mock(
+        return_value=httpx.Response(200, json={"status": "completed", "unsigned_urls": []}))
+    slept: list[float] = []
+    monkeypatch.setattr(video_jobs, "time", type("T", (), {"sleep": staticmethod(slept.append),
+                                                          "time": staticmethod(time.time)}))
+    with SessionLocal() as db:
+        video_jobs._wait_for_in_flight(db)
+    assert sum(slept) == video_jobs.IN_FLIGHT_WAIT_SECONDS  # nothing newly finished: the whole wait
+
+
+def test_the_wait_counts_slow_status_reads_too(monkeypatch):
+    from app.services import video_jobs
+
+    clock = {"t": 1000.0}
+
+    def sleep(s):
+        clock["t"] += s
+
+    def slow(db, known=frozenset()):
+        clock["t"] += 60  # each status read takes a minute
+        return set()
+
+    monkeypatch.setattr(video_jobs, "time", type("T", (), {"sleep": staticmethod(sleep),
+                                                          "time": staticmethod(lambda: clock["t"])}))
+    monkeypatch.setattr(video_jobs, "_finished_at_openrouter", slow)
+    video_jobs._wait_for_in_flight(None)
+    assert clock["t"] - 1000.0 < video_jobs.IN_FLIGHT_WAIT_SECONDS + 60 + video_jobs.IN_FLIGHT_POLL_SECONDS + 1
+
+
+def test_a_talking_head_waits_for_credit_then_is_sent(auth_client, monkeypatch):
+    from app.providers import mock_avatar
+    from app.services import video_jobs
+
+    from .test_refusal_fallbacks import _lipsync_on, _shots_and_jobs
+    from .test_review_fixes import _talking_project
+
+    real = mock_avatar.MockAvatarProvider.submit_avatar
+    calls: list[int] = []
+
+    def once(self, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            raise _in_flight_error()
+        return real(self, **kw)
+
+    waits: list[int] = []
+    monkeypatch.setattr(video_jobs, "_wait_for_in_flight", lambda db, wanted=None: waits.append(1))
+    monkeypatch.setattr(mock_avatar.MockAvatarProvider, "submit_avatar", once)
+    _lipsync_on(auth_client)
+    pid = _talking_project(auth_client)
+    auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+    th, video, (status, error) = _shots_and_jobs(pid)
+    assert waits == [1] and len(calls) == 2 and video == 0
+    assert status == "completed", error
+    assert th[0][1] == "lipsync" and "Waiting for OpenRouter credit" not in (th[0][2] or "")
+
+
+def test_a_render_cancelled_while_a_clip_waits_sends_nothing_more(auth_client, live_video, monkeypatch):  # noqa: F811
+    from app import models
+    from app.db import SessionLocal
+    from app.services import video_jobs
+
+    pid = _planned(auth_client)
+    monkeypatch.setattr(video_jobs, "time", type("T", (), {"sleep": staticmethod(lambda s: None),
+                                                          "time": staticmethod(time.time)}))
+
+    def cancel_then_nothing(db, known=frozenset()):
+        with SessionLocal() as probe:
+            probe.query(models.Render).filter_by(project_id=pid).update({"status": "cancelled"})
+            probe.commit()
+        return set()
+
+    monkeypatch.setattr(video_jobs, "_finished_at_openrouter", cancel_then_nothing)
+    sent = {"n": 0}
+
+    def submit(request):
+        sent["n"] += 1
+        return SEEN[0][0]  # always the in-flight 402
+
+    live_video.post(f"{OR}/videos").mock(side_effect=submit)
+    auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+    assert sent["n"] == 1  # the first clip's 402 only: no resend, no other clip
+    jobs = _jobs(project_id=pid)
+    assert jobs and all(j[3] == "failed" for j in jobs)
+
+
+def test_a_render_waits_for_credit_once_in_all(auth_client, live_video, monkeypatch):  # noqa: F811
+    from app.services import video_jobs
+
+    waits: list[int] = []
+    monkeypatch.setattr(video_jobs, "_wait_for_in_flight", lambda db, wanted=None: waits.append(1))
+    live_video.post(f"{OR}/videos").mock(return_value=SEEN[0][0])  # every clip meets the in-flight limit
+    pid = _planned(auth_client)
+    auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+    assert waits == [1]
+
+
+def test_hook_lab_and_studio_clips_check_they_are_still_wanted(auth_client):
+    from app import models
+    from app.db import SessionLocal
+    from app.services import hook_lab, pipeline
+
+    from .test_hook_lab import _base, _create
+
+    pid, base_id = _base(auth_client)
+    made = _create(auth_client, pid, base_id, [{"hook_text": "Why stop now?", "style": "question"}])
+    vid = made["variants"][0]["id"]
+    with SessionLocal() as db:
+        v = db.get(models.HookVariant, vid)
+        v.status = "making"
+        db.commit()
+        wanted = hook_lab._variant_wanted(pid, vid, base_id)
+        assert wanted() is True
+        v.status = "cancelled"
+        db.commit()
+        assert wanted() is False
+        job = models.AssetGenerationJob(owner_kind="ingredient", owner_id=1, output_kind="video_clip", prompt="p",
+                                        status="submitted")
+        db.add(job)
+        db.commit()
+        studio = pipeline._studio_wanted(job.id)
+        assert studio() is True
+        job.status = "cancelled"
+        db.commit()
+        assert studio() is False
+
+
+def test_a_late_check_that_never_read_the_job_says_so(auth_client, live_video):  # noqa: F811
+    from app import models
+    from app.db import SessionLocal
+    from app.services import video_jobs
+
+    pid, route = _timed_out(auth_client, live_video)
+    route.mock(return_value=httpx.Response(403, json={"error": {"code": 403, "message": "nope"}}))
+    assert set(_late_now(pid)) == {"waiting"}
+    with SessionLocal() as db:
+        for j in db.query(models.VideoJob).filter_by(project_id=pid):
+            j.context_json = {**j.context_json, "late_until": (video_jobs._now() - timedelta(minutes=1)).isoformat()}
+        db.commit()
+    assert set(_late_now(pid)) == {"unread"}
+    with SessionLocal() as db:
+        assert all("couldn't be read again" in j.error and "may have billed" in j.error
+                   for j in db.query(models.VideoJob).filter_by(project_id=pid))
+
+
+def test_a_refused_retry_keeps_the_failed_shots_as_they_were(auth_client, broke):
+    from app import models
+    from app.db import SessionLocal
+
+    pid = _planned(auth_client)
+    with SessionLocal() as db:
+        shot = next(s for s in db.get(models.VideoProject, pid).shots if s.shot_type != "end_card")
+        shot.status, shot.error = "failed", "The video model failed to make the clip."
+        db.commit()
+        sid = shot.id
+    broke()
+    _refused_for_credit(auth_client.post(f"/api/projects/{pid}/retry"))
+    with SessionLocal() as db:
+        shot = db.get(models.VideoShot, sid)
+        assert shot.status == "failed" and shot.error == "The video model failed to make the clip."
+
+
+def test_a_failed_submit_is_parked(auth_client):
+    from app import models
+    from app.db import SessionLocal
+    from app.services import video_jobs
+
+    def start(_cb):
+        raise RuntimeError("boom")
+
+    with SessionLocal() as db:
+        with pytest.raises(RuntimeError):
+            video_jobs.submit(db, purpose="studio", ref_id=1, project_id=None, start=start)
+        job = db.query(models.VideoJob).order_by(models.VideoJob.id.desc()).first()
+        assert job.status == "failed" and job.next_check_at == job.completed_at

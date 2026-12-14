@@ -422,6 +422,10 @@ function StrandedDrafts({
               {v.status === "failed" && v.error && (
                 <p className="text-[11px] text-red-300 mt-0.5">{v.error}</p>
               )}
+              {/* A note while it is being made (e.g. waiting for OpenRouter credit). */}
+              {v.status === "making" && v.error && (
+                <p className="text-[11px] text-ink-300 mt-0.5">{v.error}</p>
+              )}
             </div>
             <button
               type="button"

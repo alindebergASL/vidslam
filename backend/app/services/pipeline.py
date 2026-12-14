@@ -147,6 +147,19 @@ def _log_provider_call(
         alerts.provider_error(provider, endpoint, str((response_summary or {}).get("error", "")))
 
 
+def _one_credit_wait(fn):
+    """video_jobs.one_credit_wait, looked up when called (no import cycle)."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(*a, **kw):
+        from .video_jobs import one_credit_wait
+
+        return one_credit_wait(fn)(*a, **kw)
+
+    return run
+
+
 def _resolve_model(db: Session, model: str) -> str:
     """Expand a `custom:<id>` selector to the trained model's
     `provider_model_id`. Studio + (eventually) shot pipelines surface user-
@@ -790,6 +803,10 @@ def submit_shot_clip(
             # audio False: asked for no sound (stripped on download if a model adds it anyway).
             context={"after": after, **({"note": note} if note else {}), "audio": False,
                      "aspect": project.aspect_ratio or "",
+                     # The length asked for: a rate-card estimate prices it
+                     # (Sogni and Runware record the length they snap to).
+                     **({"duration": float(shot.duration_seconds or 5.0)}
+                        if shot.provider == "openrouter" else {}),
                      **({"fingerprint": fingerprint} if fingerprint else {}), **(context or {})}, start=start,
             webhooks=uses_webhooks(model), model=model, on_wait=lambda text: _shot_note(db, shot, text),
             still_wanted=_still_wanted(project.id, shot.id, render_id, purpose),
@@ -834,6 +851,17 @@ def _still_wanted(project_id: int, shot_id: int, render_id: Optional[int], purpo
             return True
         finally:
             probe.close()
+
+    return wanted
+
+
+def _studio_wanted(job_id: int) -> Callable[[], bool]:
+    """A Studio clip that waited for credit is still sent only while its
+    job is still running (not cancelled or deleted meanwhile)."""
+    def wanted() -> bool:
+        with SessionLocal() as probe:
+            job = probe.get(models.AssetGenerationJob, job_id)
+            return job is not None and job.status in STUDIO_RUNNING
 
     return wanted
 
@@ -1204,11 +1232,19 @@ def submit_talking_head(
                                    "aspect": project.aspect_ratio or "",
                                    **({"fingerprint": fingerprint} if fingerprint else {})},
                           start=start_fn)
-    except (UnsafeScriptError, RenderCancelled):
+    except UnsafeScriptError:
         # A safety refusal is never worked around with the video model: the
-        # voiceover carries the refused script. The render fails. (Cancelled
-        # while waiting for credit: nothing more is sent.)
+        # voiceover carries the refused script. The render fails.
         db.rollback()
+        raise
+    except RenderCancelled as e:
+        # Cancelled while waiting for credit: nothing more is sent, and the
+        # shot isn't left "submitted" with no job.
+        db.rollback()
+        shot = db.get(models.VideoShot, shot.id)
+        shot.status = "failed"
+        shot.error = str(e)[:500]
+        db.commit()
         raise
     except Exception as e:  # noqa: BLE001 — submit failed: use the video model
         db.rollback()
@@ -2123,6 +2159,7 @@ def _generate_music_for_project(db: Session, project_id: int, *, prompt: str,
     return {"path": out_path, "seconds": target, "requested": requested, "capped": capped}
 
 
+@_one_credit_wait
 def render_project(db: Session, project_id: int, *, claim: Optional[str] = None,
                    claim_token: Optional[str] = None) -> Optional[models.Render]:
     """`claim`: the status the API claimed the project with ("generating");
@@ -2760,6 +2797,7 @@ def regenerate_shot(
     _submit_regen(db, project, shot, after="recompose" if recompose else "none")
 
 
+@_one_credit_wait
 def regenerate_shots_bulk(
     db: Session, project_id: int, shot_ids: list[int], *, recompose: bool = True
 ) -> list[int]:
@@ -2779,23 +2817,18 @@ def regenerate_shots_bulk(
         project.status = "submitting"
         db.commit()
     from ..providers.openrouter_errors import CREDIT, kind_of
-    from . import video_jobs
 
     submitted: list[int] = []
-    # One wait for in-flight credit in the whole batch, and a credit error
-    # stops it: the remaining shots would only meet the same limit.
-    waits = video_jobs.credit_waits.set([1])
-    try:
-        for shot in targets:
-            try:
-                _submit_regen(db, project, shot, after="recompose" if recompose else "none")
-                submitted.append(shot.id)
-            except Exception as e:  # noqa: BLE001
-                log.exception("bulk regen failed for shot %s", shot.id)
-                if kind_of(e) == CREDIT:
-                    break
-    finally:
-        video_jobs.credit_waits.reset(waits)
+    # One wait for in-flight credit in the whole batch (the decorator), and
+    # a credit error stops it: the remaining shots would meet the same limit.
+    for shot in targets:
+        try:
+            _submit_regen(db, project, shot, after="recompose" if recompose else "none")
+            submitted.append(shot.id)
+        except Exception as e:  # noqa: BLE001
+            log.exception("bulk regen failed for shot %s", shot.id)
+            if kind_of(e) == CREDIT:
+                break
     if recompose and targets:
         db.refresh(project)
         project.status = "regenerating"
@@ -3224,7 +3257,8 @@ def run_studio_job(db: Session, job_id: int) -> models.AssetGenerationJob:
                 return job
             # "audio" prices the clip with or without sound where that differs.
             vj = video_jobs.submit(db, purpose="studio", ref_id=job.id, project_id=None, start=start,
-                                   context={"audio": audio}, webhooks=uses_webhooks(model))
+                                   context={"audio": audio}, webhooks=uses_webhooks(model), model=model,
+                                   still_wanted=_studio_wanted(job.id))
             job.provider_job_id = vj.provider_job_id
             db.refresh(job)
             return job

@@ -95,24 +95,38 @@ def _error_of(r: httpx.Response) -> dict:
     return err if isinstance(err, dict) else {}
 
 
-def _refusal_evidence(r: httpx.Response, err: dict, meta: dict) -> tuple[bool, str]:
-    """Whether the body says the request was refused for its content, and
-    the text that says so. Moderation can put it in the message, the code
-    (also a top-level one with no error object), metadata.raw or
-    metadata.reasons; a flagged_input or reasons list is itself a refusal."""
-    body = _body_of(r)
-    parts = [err.get("message"), err.get("code"), body.get("code"), body.get("message") if not err else None,
-             meta.get("raw"), meta.get("reasons")]
-    texts = []
-    for part in parts:
-        if isinstance(part, (list, tuple)):
-            texts.extend(str(x) for x in part if x)
-        elif isinstance(part, dict):
-            texts.append(" ".join(f"{k} {v}" for k, v in part.items()))
-        elif part:
-            texts.append(str(part))
+def _texts(part: object) -> list[str]:
+    """The text in a field: a string, or the strings in a list or dict
+    (flattened, so a dict is never stored as its Python repr)."""
+    if isinstance(part, dict):
+        return [t for v in part.values() for t in _texts(v)]
+    if isinstance(part, (list, tuple)):
+        return [t for x in part for t in _texts(x)]
+    return [str(part)] if part not in (None, "", False) else []
+
+
+def refusal_evidence(error: object, body: Optional[dict] = None) -> tuple[bool, str]:
+    """Whether an error (a dict or a string, as a response body, a webhook
+    or a poll gives it) says the request was refused for its content, and
+    the text that says so. Moderation can put it in the message, the code,
+    a detail, metadata (raw, reasons or another key) or a top-level code or
+    message; a flagged_input or reasons list is itself a refusal. One rule
+    for submit, poll and webhook."""
+    body = body or {}
+    err = error if isinstance(error, dict) else {}
+    meta = err.get("metadata") if isinstance(err.get("metadata"), dict) else {}
+    texts: list[str] = []
+    if isinstance(error, str):
+        texts.append(error)
+    for part in (err.get("message"), err.get("code"), err.get("detail"), meta):
+        texts.extend(_texts(part))
+    for key in ("code", "message", "detail"):
+        if key in body and body.get(key) is not error:
+            texts.extend(_texts(body.get(key)))
     flagged = bool(meta.get("flagged_input")) or bool(meta.get("reasons"))
     hit = next((t for t in texts if is_refusal_text(t)), "")
+    if not hit and texts and is_refusal_text(" ".join(texts)[:1000]):
+        hit = " ".join(texts)
     return (flagged or bool(hit)), (hit or next(iter(texts), ""))
 
 
@@ -120,11 +134,15 @@ def from_response(r: httpx.Response, what: str = "the clip") -> OpenRouterError:
     """The typed error for an HTTP error response. `what` names the request
     in the message ("the clip", "the talking-head clip")."""
     status = r.status_code
+    body = _body_of(r)
+    raw_error = body.get("error")
     err = _error_of(r)
     meta = err.get("metadata") if isinstance(err.get("metadata"), dict) else {}
     reason = str(meta.get("reason") or "")
     source = str(meta.get("limit_source") or "")
-    message = str(err.get("message") or "")
+    # A string error, or a top-level detail, is the message.
+    message = str(err.get("message") or (raw_error if isinstance(raw_error, str) else "")
+                  or body.get("detail") or "")
     param = str(meta.get("param") or err.get("param") or "")
     if status == 402 or (status == 403 and ("limit" in source or "key limit" in message.lower())):
         if reason == IN_FLIGHT:
@@ -141,7 +159,9 @@ def from_response(r: httpx.Response, what: str = "the clip") -> OpenRouterError:
                                what=what)
     if not (status in (408, 425, 429) or status >= 500):
         # A refusal is final whatever status carries it (400, 403, 422 ...).
-        refused, said = _refusal_evidence(r, err, meta)
+        refused, said = refusal_evidence(raw_error if raw_error is not None else {}, body)
+        if not refused and is_refusal_text(plain(r.text, 1000)):
+            refused, said = True, r.text  # anywhere else in the body, as the whole text was checked before
         if refused:
             return OpenRouterError(f"The video model refused {what} for its content: "
                                    f"{plain(said) or 'flagged by moderation'}",
@@ -173,15 +193,17 @@ def from_transport(e: Exception, what: str = "the clip") -> OpenRouterError:
 def job_failure(state: str, error: object) -> tuple[str, str]:
     """(kind, plain message) of a job OpenRouter reports as failed,
     cancelled or expired. Content refusals come back this way too."""
+    refused, said = refusal_evidence(error)
+    if refused:
+        # Whatever the state says: a refusal is final (never redone elsewhere).
+        return REFUSED, f"The video model refused the clip for its content: {plain(said) or 'flagged by moderation'}"
     if isinstance(error, dict):
-        error = error.get("message") or error.get("code") or ""
+        error = error.get("message") or error.get("code") or " ".join(_texts(error))
     text = plain(str(error or ""))
     if state == "expired":
         return "expired", "OpenRouter expired the job before it finished" + (f" ({text})" if text else "") + "."
     if state == "cancelled":
-        return "cancelled", "The job was cancelled at OpenRouter."
-    if text and is_refusal_text(text):
-        return REFUSED, f"The video model refused the clip for its content: {text}"
+        return "cancelled", "The job was cancelled at OpenRouter" + (f" ({text})" if text else "") + "."
     return "failed", f"The video model failed to make the clip{': ' + text if text else '.'}"
 
 

@@ -501,6 +501,8 @@ def retry_render(project_id: int, db: Session = Depends(get_db)) -> dict:
     _check_own_voiceover(project, db, recompose=True)
 
     # Reset any failed shots so the pipeline's idempotent check doesn't skip them.
+    # (Kept, to put back if the OpenRouter credit check below refuses the run.)
+    was_failed = {s.id: (s.clip_path, s.error) for s in body_shots if s.status == "failed"}
     for s in body_shots:
         if s.status == "failed":
             s.status = "pending"
@@ -539,7 +541,15 @@ def retry_render(project_id: int, db: Session = Depends(get_db)) -> dict:
         voiceover, voiceover_cost = plan["voiceover"], plan["voiceover_cost"]
         provider_gate.require_project(db, project)  # only the shots it resubmits
         require_budget_for(db, plan["total"])
-        _require_openrouter_headroom(db, project, plan, "this video")
+        try:
+            _require_openrouter_headroom(db, project, plan, "this video")
+        except HTTPException:
+            # Refused: the failed shots stay as they were (with their errors).
+            for s in body_shots:
+                if s.id in was_failed:
+                    s.status, (s.clip_path, s.error) = "failed", was_failed[s.id]
+            db.commit()
+            raise
         job_id = _enqueue_claimed(db, project, "generating", busy, generate_video_job, project_id)
         action = "resume"
     return {
