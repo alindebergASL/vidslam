@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from .. import models
 from ..db import get_db
 from ..schemas import ProjectStatusOut, RenderOut, ShotOut
-from ..services import content_mode, provider_gate, render_files
+from ..services import content_mode, provider_gate, provider_keys, render_files
 from ..services.preflight import run_preflight
 from ..services.ratelimit import rate_limit
 from ..services.safety import UnsafeScriptError, check_script, validate_script
@@ -543,7 +543,7 @@ def retry_render(project_id: int, db: Session = Depends(get_db)) -> dict:
             provider_gate.require_project(db, project)  # only the shots it resubmits
             require_budget_for(db, plan["total"])
             _require_openrouter_headroom(db, project, plan, "this video")
-        except HTTPException:
+        except (HTTPException, provider_keys.ProviderUnavailable):
             # Refused: the failed shots stay as they were (with their errors).
             for s in body_shots:
                 if s.id in was_failed:

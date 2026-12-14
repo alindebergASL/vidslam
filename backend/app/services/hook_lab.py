@@ -1528,6 +1528,7 @@ def make_variants(db: Session, project_id: int, variant_ids: list[int], *, claim
             return
         db.commit()
     from ..providers.openrouter_errors import CREDIT, kind_of
+    from .pipeline import RenderCancelled
 
     out_of_credit = ""
     try:
@@ -1548,7 +1549,9 @@ def make_variants(db: Session, project_id: int, variant_ids: list[int], *, claim
                     variant = db.get(models.HookVariant, vid)
                     if variant is not None and variant.status in RUNNING:
                         _fail(db, variant, str(e) or type(e).__name__)
-                    if kind_of(e) == CREDIT:
+                    # A credit error stops the rest; a Stop of this opening
+                    # while it waited (raised from the credit error) doesn't.
+                    if kind_of(e) == CREDIT and not isinstance(e, RenderCancelled):
                         out_of_credit = str(e) or "OpenRouter credit ran out."
     finally:
         if claim:

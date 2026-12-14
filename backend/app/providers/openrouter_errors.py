@@ -95,11 +95,16 @@ def _error_of(r: httpx.Response) -> dict:
     return err if isinstance(err, dict) else {}
 
 
+_ECHO = frozenset({"prompt", "negative_prompt", "input", "inputs", "request", "messages", "text", "script"})
+
+
 def _texts(part: object) -> list[str]:
     """The text in a field: a string, or the strings in a list or dict
     (flattened, so a dict is never stored as its Python repr)."""
     if isinstance(part, dict):
-        return [t for v in part.values() for t in _texts(v)]
+        # Not what the request asked for, echoed back (a prompt may say
+        # "nsfw" without anything having been refused).
+        return [t for k, v in part.items() if k not in _ECHO for t in _texts(v)]
     if isinstance(part, (list, tuple)):
         return [t for x in part for t in _texts(x)]
     return [str(part)] if part not in (None, "", False) else []

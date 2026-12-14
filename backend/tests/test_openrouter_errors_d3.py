@@ -1327,3 +1327,64 @@ def test_a_hook_lab_make_stops_at_a_credit_error(auth_client, monkeypatch):
         hook_lab.make_variants(db, pid, ids)
         statuses = [db.get(models.HookVariant, vid).status for vid in ids]
     assert tried == ids[:1] and statuses == ["failed", "failed"]
+
+
+def test_stopping_one_opening_while_it_waits_does_not_stop_the_others(auth_client, monkeypatch):
+    from app import models
+    from app.db import SessionLocal
+    from app.services import hook_lab, pipeline
+
+    from .test_hook_lab import _base, _create
+
+    pid, base_id = _base(auth_client)
+    made = _create(auth_client, pid, base_id, [{"hook_text": "Why stop now?", "style": "question"},
+                                                {"hook_text": "Stop. Read this.", "style": "bold_claim"}])
+    ids = [v["id"] for v in made["variants"]]
+    tried: list[int] = []
+
+    def make_one(db, variant):
+        tried.append(variant.id)
+        if variant.id == ids[0]:
+            # Stopped during its wait for credit: raised from the in-flight 402.
+            raise pipeline.RenderCancelled("cancelled while waiting for OpenRouter credit") from _in_flight_error()
+
+    monkeypatch.setattr(hook_lab, "_make_one", make_one)
+    with SessionLocal() as db:
+        for vid in ids:
+            db.get(models.HookVariant, vid).status = "making"
+        db.commit()
+        hook_lab.make_variants(db, pid, ids)
+        second = db.get(models.HookVariant, ids[1])
+    assert tried == ids and "credit" not in (second.error or "")
+
+
+def test_a_retry_refused_by_a_switched_off_provider_keeps_the_failed_shots(auth_client, monkeypatch):
+    from app import models
+    from app.api import generation
+    from app.db import SessionLocal
+    from app.services import provider_keys
+
+    pid = _planned(auth_client)
+    with SessionLocal() as db:
+        shot = next(s for s in db.get(models.VideoProject, pid).shots if s.shot_type != "end_card")
+        shot.status, shot.error = "failed", "The video model failed to make the clip."
+        db.commit()
+        sid = shot.id
+
+    def off(db, project, **kw):
+        raise provider_keys.ProviderUnavailable("openrouter", kind="video")
+
+    monkeypatch.setattr(generation.provider_gate, "require_project", off)
+    r = auth_client.post(f"/api/projects/{pid}/retry")
+    assert r.status_code == 409, r.text
+    with SessionLocal() as db:
+        shot = db.get(models.VideoShot, sid)
+        assert shot.status == "failed" and shot.error == "The video model failed to make the clip."
+
+
+def test_an_echoed_prompt_is_not_a_refusal():
+    from app.providers import openrouter_errors as errors
+
+    kind, _ = errors.job_failure("failed", {"message": "upstream crashed",
+                                            "request": {"prompt": "no nsfw content please"}})
+    assert kind == "failed"
