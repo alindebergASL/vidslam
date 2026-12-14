@@ -69,6 +69,18 @@ def public_frame(token: str) -> FileResponse:
     return FileResponse(path, media_type="image/png")
 
 
+def _require_openrouter_headroom(project: models.VideoProject) -> None:
+    """402 before a loop whose clips the OpenRouter credit or key limit
+    can't cover (only when its video model is served by OpenRouter)."""
+    from ..providers.registry import provider_label
+    from ..services import openrouter_credit
+
+    cfg = svc._config_of(project)
+    plan = svc.plan_loop(cfg)
+    if provider_label("video", plan.model) == "openrouter":
+        openrouter_credit.require_headroom(svc.estimate_ambient_cost(cfg, plan)["total"], "this loop")
+
+
 def _enqueue_generation(db: Session, project: models.VideoProject, *args,
                         job: Callable = generate_ambient_loop_job, makes_music: Optional[bool] = None) -> str:
     """Mark the scene generating before queueing its job: on RQ the job may
@@ -319,6 +331,7 @@ def generate_loop(
         raise HTTPException(409, "scene is already generating")
     _require_a_description(project, picture=False)
     _check_scene_prompts(project, loop=True)
+    _require_openrouter_headroom(project)
     job_id = _enqueue_generation(db, project, regenerate_music)
     return {"scene_id": scene_id, "job_id": job_id, "status": "enqueued"}
 

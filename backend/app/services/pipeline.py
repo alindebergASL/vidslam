@@ -791,7 +791,7 @@ def submit_shot_clip(
             context={"after": after, **({"note": note} if note else {}), "audio": False,
                      "aspect": project.aspect_ratio or "",
                      **({"fingerprint": fingerprint} if fingerprint else {}), **(context or {})}, start=start,
-            webhooks=uses_webhooks(model),
+            webhooks=uses_webhooks(model), model=model, on_wait=lambda text: _shot_note(db, shot, text),
         )
     except Exception as e:  # noqa: BLE001 — submit itself failed
         shot.status = "failed"
@@ -805,7 +805,17 @@ def submit_shot_clip(
                        request_summary={"model": model, "refs": len(refs), "shot": shot.id,
                                         "webhook": job.uses_webhook},
                        response_summary={"job": job.provider_job_id})
+    if shot.error != note:
+        shot.error = note  # the wait for credit is over
+        db.commit()
     return job
+
+
+def _shot_note(db: Session, shot: models.VideoShot, text: str) -> None:
+    """Show `text` on a shot whose clip is being sent (shown as a note,
+    not an error, while the shot is in flight)."""
+    shot.error = text
+    db.commit()
 
 
 def on_shot_clip_ready(db: Session, job: models.VideoJob) -> None:
@@ -1161,6 +1171,7 @@ def submit_talking_head(
 
     try:
         video_jobs.submit(db, purpose="avatar", ref_id=shot.id, project_id=project.id, render_id=render_id,
+                          model=getattr(avatar, "model", ""), on_wait=lambda text: _shot_note(db, shot, text),
                           context={"after": after, "duration": dur, "speech_seconds": round(speech, 2),
                                    "aspect": project.aspect_ratio or "",
                                    **({"fingerprint": fingerprint} if fingerprint else {})},

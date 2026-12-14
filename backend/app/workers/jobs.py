@@ -265,6 +265,16 @@ def check_video_job(job_id: int) -> None:
         db.close()
 
 
+def late_check_video_job(job_id: int) -> None:
+    from ..services import video_jobs
+
+    db = SessionLocal()
+    try:
+        video_jobs.late_check(db, job_id)
+    finally:
+        db.close()
+
+
 def complete_video_job(job_id: int, cost: float | None = None, result_url: str | None = None) -> None:
     from ..services import video_jobs
 

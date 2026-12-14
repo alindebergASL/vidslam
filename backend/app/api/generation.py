@@ -258,10 +258,22 @@ def generate_video(
     from ..services.pipeline import render_plan as _render_plan
 
     # The reuse-aware estimate counts against the cap, not only what is spent.
-    require_budget_for(db, _render_plan(db, project)["total"])
+    estimate = _render_plan(db, project)["total"]
+    require_budget_for(db, estimate)
+    _require_openrouter_headroom(db, estimate, "this video")
     job_id = _enqueue_claimed(db, project, "generating", "Already making this video",
                               generate_video_job, project_id)
     return {"project_id": project_id, "job_id": job_id, "status": "enqueued"}
+
+
+def _require_openrouter_headroom(db: Session, estimate: float, what: str) -> None:
+    """402 before a batch of clips the OpenRouter credit or key limit can't
+    cover (only when the video model is served by OpenRouter)."""
+    from ..providers.registry import provider_label
+    from ..services import model_registry, openrouter_credit
+
+    if provider_label("video", model_registry.active_model("video")) == "openrouter":
+        openrouter_credit.require_headroom(estimate, what)
 
 
 @router.post("/projects/{project_id}/recompose", status_code=202, dependencies=[Depends(rate_limit("generation"))])

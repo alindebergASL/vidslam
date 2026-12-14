@@ -617,7 +617,7 @@ def _ask(call: Callable, *, text: str = "", alive: Optional[Callable[[], bool]] 
             log.warning("story writer: %s gave no completion (%s)", used, str(e)[:300])
             return None, used
         except httpx.RequestError as e:
-            failed["what"] = "no connection"
+            failed["what"] = "no reply (timeout or no connection)"
             log.warning("story writer: %s could not be reached (%s)", used, type(e).__name__)
             return None, used
 
