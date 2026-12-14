@@ -77,8 +77,14 @@ def _require_openrouter_headroom(project: models.VideoProject) -> None:
 
     cfg = svc._config_of(project)
     plan = svc.plan_loop(cfg)
-    if provider_label("video", plan.model) == "openrouter":
-        openrouter_credit.require_headroom(svc.estimate_ambient_cost(cfg, plan)["total"], "this loop")
+    # A drift loop makes stills, not clips; and only the clip lines are
+    # billed on the video model (stills, music and the sound bed are not).
+    if plan.strategy == "drift" or provider_label("video", plan.model) != "openrouter":
+        return
+    lines = svc.estimate_ambient_cost(cfg, plan)["lines"]
+    due = round(sum(line["cost"] for line in lines if line.get("unit") == "sec"), 4)
+    if due > 0:
+        openrouter_credit.require_headroom(due, "this loop")
 
 
 def _enqueue_generation(db: Session, project: models.VideoProject, *args,

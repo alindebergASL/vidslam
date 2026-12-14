@@ -304,8 +304,10 @@ def _late_now(pid):
     db = SessionLocal()
     try:
         ids = [j.id for j in db.query(models.VideoJob).filter_by(project_id=pid)]
-        past = video_jobs._now() - timedelta(seconds=1)
-        db.query(models.VideoJob).update({"next_check_at": past})
+        now = video_jobs._now()
+        # Due now; still armed (past its completed_at), as the late marking leaves it.
+        db.query(models.VideoJob).update({"next_check_at": now - timedelta(seconds=1),
+                                          "completed_at": now - timedelta(minutes=11)})
         db.commit()
         assert sorted(video_jobs.late_due(db)) == sorted(ids)
         return [video_jobs.late_check(db, i) for i in ids]
@@ -438,13 +440,113 @@ def test_an_unreadable_balance_lets_the_batch_go_ahead(headroom):
 
 def test_generate_video_is_refused_before_anything_is_sent(auth_client, headroom, monkeypatch):
     from app.api import generation
-    from app.services import openrouter_credit
 
     headroom["/credits"] = {"total_credits": 1.0, "total_usage": 1.0}
     # The project's video model is served by OpenRouter (the mock stands in).
-    monkeypatch.setattr(generation, "_require_openrouter_headroom",
-                        lambda db, estimate, what: openrouter_credit.require_headroom(max(estimate, 0.5), what))
+    monkeypatch.setattr(generation, "openrouter_share", lambda db, project, plan: max(plan["total"], 0.5))
     pid = _planned(auth_client)
     r = auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
     assert r.status_code == 402 and "OpenRouter credit is left" in r.json()["detail"]
     assert _jobs(project_id=pid) == []
+
+
+def test_only_clips_routed_to_openrouter_count_toward_headroom(monkeypatch):
+    """A shot whose override routes it elsewhere, a reused clip and a
+    lip-sync shot on a mocked avatar are not OpenRouter's to bill."""
+    from types import SimpleNamespace
+
+    from app.api import generation
+    from app.providers import registry
+    from app.services import model_registry
+
+    monkeypatch.setattr(model_registry, "active_model", lambda kind: "or/video" if kind == "video" else "or/avatar")
+    avatar = {"provider": "openrouter"}
+    monkeypatch.setattr(model_registry, "provider_for", lambda kind, model: avatar["provider"])
+    monkeypatch.setattr(registry, "provider_label",
+                        lambda kind, model: "openrouter" if model.startswith("or/") else "sogni")
+    shots = [SimpleNamespace(id=1, model_override=""), SimpleNamespace(id=2, model_override="sogni/cheap"),
+             SimpleNamespace(id=3, model_override=""), SimpleNamespace(id=4, model_override="")]
+    project = SimpleNamespace(shots=shots)
+    plan = {"total": 9.0, "shots": [
+        {"id": 1, "action": "generate", "lipsync": False, "cost": 1.0},
+        {"id": 2, "action": "generate", "lipsync": False, "cost": 2.0},
+        {"id": 3, "action": "reuse", "lipsync": False, "cost": 0.0},
+        {"id": 4, "action": "generate", "lipsync": True, "cost": 4.0},
+    ]}
+    assert generation.openrouter_share(None, project, plan) == 5.0
+    avatar["provider"] = "mock"
+    assert generation.openrouter_share(None, project, plan) == 1.0
+
+
+def _loop_headroom(monkeypatch, strategy):
+    from types import SimpleNamespace
+
+    from app.api import ambient
+    from app.providers import registry
+    from app.services import openrouter_credit
+
+    asked: list = []
+    monkeypatch.setattr(ambient.svc, "_config_of", lambda project: object())
+    monkeypatch.setattr(ambient.svc, "plan_loop", lambda cfg: SimpleNamespace(strategy=strategy, model="or/video"))
+    monkeypatch.setattr(registry, "provider_label", lambda kind, model: "openrouter")
+    monkeypatch.setattr(ambient.svc, "estimate_ambient_cost", lambda cfg, plan: {"total": 9.0, "lines": [
+        {"unit": "image", "cost": 0.5}, {"unit": "sec", "cost": 3.0},
+        {"unit": "track", "cost": 4.0}, {"unit": "sound", "cost": 1.5}]})
+    monkeypatch.setattr(openrouter_credit, "require_headroom", lambda due, what: asked.append(due))
+    ambient._require_openrouter_headroom(object())
+    return asked
+
+
+def test_a_loop_checks_headroom_for_its_clips_only(monkeypatch):
+    assert _loop_headroom(monkeypatch, "chain") == [3.0]
+
+
+def test_a_drift_loop_makes_no_clips_so_needs_no_headroom(monkeypatch):
+    assert _loop_headroom(monkeypatch, "drift") == []
+
+
+def test_old_failures_cant_crowd_out_a_late_check(auth_client, live_video):  # noqa: F811
+    from app import models
+    from app.db import SessionLocal
+    from app.services import video_jobs
+
+    pid, _ = _timed_out(auth_client, live_video)
+    db = SessionLocal()
+    try:
+        late = sorted(j.id for j in db.query(models.VideoJob).filter_by(project_id=pid))
+        now = video_jobs._now()
+        db.query(models.VideoJob).update({"next_check_at": now - timedelta(seconds=1),
+                                          "completed_at": now - timedelta(minutes=11)})
+        # Many ordinary failures, newer and due first by next_check_at, parked by fail().
+        for i in range(250):
+            done = now - timedelta(minutes=30) + timedelta(seconds=i)
+            db.add(models.VideoJob(purpose="shot", ref_id=0, provider="openrouter", status="failed",
+                                   callback_token=f"old-{i}", completed_at=done, next_check_at=done))
+        db.commit()
+        assert sorted(video_jobs.late_due(db, limit=len(late))) == late
+    finally:
+        db.close()
+
+
+def test_a_failed_job_is_parked_and_settling_parks_it_again(auth_client, live_video):  # noqa: F811
+    from app import models
+    from app.db import SessionLocal
+    from app.services import video_jobs
+
+    pid, _ = _timed_out(auth_client, live_video)
+    db = SessionLocal()
+    try:
+        for j in db.query(models.VideoJob).filter_by(project_id=pid):
+            assert j.next_check_at > j.completed_at  # armed for a late check
+    finally:
+        db.close()
+    live_video.get(url__regex=rf"{re.escape(OR)}/videos/v\d+$").mock(
+        return_value=httpx.Response(200, json={"status": "expired"}))
+    assert set(_late_now(pid)) == {"expired"}
+    db = SessionLocal()
+    try:
+        for j in db.query(models.VideoJob).filter_by(project_id=pid):
+            assert j.next_check_at == j.completed_at
+        assert video_jobs.late_due(db) == []
+    finally:
+        db.close()

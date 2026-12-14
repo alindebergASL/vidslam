@@ -258,22 +258,48 @@ def generate_video(
     from ..services.pipeline import render_plan as _render_plan
 
     # The reuse-aware estimate counts against the cap, not only what is spent.
-    estimate = _render_plan(db, project)["total"]
-    require_budget_for(db, estimate)
-    _require_openrouter_headroom(db, estimate, "this video")
+    plan = _render_plan(db, project)
+    require_budget_for(db, plan["total"])
+    _require_openrouter_headroom(db, project, plan, "this video")
     job_id = _enqueue_claimed(db, project, "generating", "Already making this video",
                               generate_video_job, project_id)
     return {"project_id": project_id, "job_id": job_id, "status": "enqueued"}
 
 
-def _require_openrouter_headroom(db: Session, estimate: float, what: str) -> None:
+def _require_openrouter_headroom(db: Session, project: models.VideoProject, plan: dict, what: str) -> None:
     """402 before a batch of clips the OpenRouter credit or key limit can't
-    cover (only when the video model is served by OpenRouter)."""
-    from ..providers.registry import provider_label
-    from ..services import model_registry, openrouter_credit
+    cover. Only the clips OpenRouter will bill count: each shot is priced on
+    its own route (a shot's model override can send it to another provider),
+    and a lip-sync shot on the OpenRouter avatar model."""
+    from ..services import openrouter_credit
 
-    if provider_label("video", model_registry.active_model("video")) == "openrouter":
-        openrouter_credit.require_headroom(estimate, what)
+    due = openrouter_share(db, project, plan)
+    if due > 0:
+        openrouter_credit.require_headroom(due, what)
+
+
+def openrouter_share(db: Session, project: models.VideoProject, plan: dict) -> float:
+    """The part of a render plan's clip cost that OpenRouter bills."""
+    from ..providers.registry import provider_label
+    from ..services import model_registry as reg
+    from ..services import pipeline
+
+    shots = {s.id: s for s in project.shots}
+    lipsync_model = reg.active_model("lipsync")
+    avatar_on_openrouter = reg.provider_for("lipsync", lipsync_model) not in ("mock", "off", "unavailable")
+    total = 0.0
+    for line in plan.get("shots") or []:
+        shot = shots.get(line["id"])
+        if line["action"] != "generate" or shot is None:
+            continue
+        if line["lipsync"]:
+            routed = avatar_on_openrouter
+        else:
+            model = pipeline._resolve_model(db, shot.model_override or reg.active_model("video"))
+            routed = provider_label("video", model) == "openrouter"
+        if routed:
+            total += float(line["cost"])
+    return round(total, 4)
 
 
 @router.post("/projects/{project_id}/recompose", status_code=202, dependencies=[Depends(rate_limit("generation"))])

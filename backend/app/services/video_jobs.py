@@ -315,6 +315,7 @@ def late_check(db: Session, job_id: int) -> str:
         ctx.pop("late_until", None)
         ctx["late"] = outcome
         job.context_json = ctx
+        job.next_check_at = job.completed_at  # parked again
         job.error = f"{job.error} {note}"[:800]
         db.commit()
         return outcome
@@ -368,8 +369,11 @@ def late_due(db: Session, limit: int = 20) -> list[int]:
     rows = (db.query(models.VideoJob)
             .filter(models.VideoJob.status == "failed", models.VideoJob.provider == "openrouter",
                     models.VideoJob.next_check_at <= now,
+                    # Only jobs a late check armed (fail() parks the rest at
+                    # completed_at), so old failures can't crowd them out.
+                    models.VideoJob.next_check_at > models.VideoJob.completed_at,
                     models.VideoJob.completed_at >= now - timedelta(hours=LATE_CHECK_HOURS + 1))
-            .order_by(models.VideoJob.next_check_at).limit(200).all())
+            .order_by(models.VideoJob.next_check_at).limit(limit * 5).all())
     return [j.id for j in rows if "late_until" in (j.context_json or {})][:limit]
 
 
@@ -474,6 +478,9 @@ def fail(db: Session, job_id: int, error: str) -> str:
     job = db.get(models.VideoJob, job_id)
     job.error = (error or "failed")[:800]
     job.completed_at = _now()
+    # Parked: a failed job is checked again only when a late check pushes
+    # this past completed_at (late_due filters on that).
+    job.next_check_at = job.completed_at
     db.commit()
     try:
         dispatch_failed(db, job)
