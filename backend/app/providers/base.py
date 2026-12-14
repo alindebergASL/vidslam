@@ -57,6 +57,9 @@ class JobStatus:
     # Provider-reported cost in USD once the job is done (OpenRouter
     # `usage.cost`); None when the provider doesn't say.
     cost: Optional[float] = None
+    # Why a failed job failed, when the provider says (OpenRouter:
+    # refused, expired, cancelled, failed).
+    kind: Optional[str] = None
 
 
 @dataclass

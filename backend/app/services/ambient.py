@@ -2495,8 +2495,9 @@ def _resume_point(project: models.VideoProject) -> Optional[tuple[dict, list[mod
     return chain, segs, index
 
 
-def resume_info(project: models.VideoProject, cfg: AmbientConfig) -> Optional[LoopResumeOut]:
-    """What resuming would do and about what it still buys (rate card)."""
+def _resume_clips(project: models.VideoProject, cfg: AmbientConfig):
+    """(chain, plan, segs, index, variant, takes, clip seconds still to make)
+    of a failed loop, or None."""
     point = _resume_point(project)
     if point is None:
         return None
@@ -2506,6 +2507,26 @@ def resume_info(project: models.VideoProject, cfg: AmbientConfig) -> Optional[Lo
     if not segs:
         index = 0  # this take hasn't started: every clip of it is still to make
     seconds = float(sum(plan.segments[index:]) + sum(plan.segments) * (k - variant - 1))
+    return chain, plan, segs, index, variant, k, seconds
+
+
+def resume_clip_cost(project: models.VideoProject, cfg: AmbientConfig) -> tuple[str, float]:
+    """(video model, rate-card cost of the loop clips a resume still makes)."""
+    got = _resume_clips(project, cfg)
+    if got is None:
+        return "", 0.0
+    _, plan, *_, seconds = got
+    if plan.strategy == "drift":
+        return plan.model, 0.0
+    return plan.model, round(seconds * _video_rate(plan.model), 4)
+
+
+def resume_info(project: models.VideoProject, cfg: AmbientConfig) -> Optional[LoopResumeOut]:
+    """What resuming would do and about what it still buys (rate card)."""
+    got = _resume_clips(project, cfg)
+    if got is None:
+        return None
+    chain, plan, segs, index, variant, k, seconds = got
     cost = seconds * _video_rate(plan.model)
     if cfg.variety == "day_night" and plan.first_frame_still:
         cost += reference_still_cost(cfg) * ((k - variant - 1) + (0 if segs else 1))

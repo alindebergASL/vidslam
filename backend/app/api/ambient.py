@@ -69,6 +69,31 @@ def public_frame(token: str) -> FileResponse:
     return FileResponse(path, media_type="image/png")
 
 
+def _openrouter_clip_cost(cfg) -> float:
+    """What OpenRouter bills for the loop clips of `cfg` (rate card): 0 for
+    a drift loop (stills, not clips) or a video model served elsewhere.
+    Stills, music and the sound bed are not counted."""
+    from ..providers.registry import provider_label
+
+    plan = svc.plan_loop(cfg)
+    if plan.strategy == "drift" or provider_label("video", plan.model) != "openrouter":
+        return 0.0
+    lines = svc.estimate_ambient_cost(cfg, plan)["lines"]
+    return round(sum(line["cost"] for line in lines if line.get("unit") == "sec"), 4)
+
+
+def _require_headroom(due: float, what: str) -> None:
+    """402 when the OpenRouter credit or key limit can't cover `due`."""
+    from ..services import openrouter_credit
+
+    if due > 0:
+        openrouter_credit.require_headroom(due, what)
+
+
+def _require_openrouter_headroom(project: models.VideoProject) -> None:
+    _require_headroom(_openrouter_clip_cost(svc._config_of(project)), "this loop")
+
+
 def _enqueue_generation(db: Session, project: models.VideoProject, *args,
                         job: Callable = generate_ambient_loop_job, makes_music: Optional[bool] = None) -> str:
     """Mark the scene generating before queueing its job: on RQ the job may
@@ -179,6 +204,7 @@ def batch_create(body: AmbientBatchRequest, db: Session = Depends(get_db)) -> di
 
     for pid in body.presets:  # every scene's providers first: no half-created batch
         provider_gate.require_ambient(cfg_for(pid))
+    _require_headroom(sum(_openrouter_clip_cost(cfg_for(pid)) for pid in body.presets), "this batch")
     for pid in body.presets:
         cfg = cfg_for(pid)
         project = svc.create_scene(db, AmbientCreate(aspect_ratio=body.aspect_ratio, config=cfg, generate=False))
@@ -259,6 +285,7 @@ def create_scene(body: AmbientCreate, db: Session = Depends(get_db)) -> AmbientO
     if body.generate:
         budget_guard()  # creating without generating is free (a description rewrite skips itself over budget)
         provider_gate.require_ambient(body.config)  # before the scene (and its rewrite) is made
+        _require_headroom(_openrouter_clip_cost(body.config), "this loop")
     try:
         project = svc.create_scene(db, body)
     except ValueError as e:
@@ -319,6 +346,7 @@ def generate_loop(
         raise HTTPException(409, "scene is already generating")
     _require_a_description(project, picture=False)
     _check_scene_prompts(project, loop=True)
+    _require_openrouter_headroom(project)
     job_id = _enqueue_generation(db, project, regenerate_music)
     return {"scene_id": scene_id, "job_id": job_id, "status": "enqueued"}
 
@@ -338,6 +366,11 @@ def resume_loop(scene_id: int, db: Session = Depends(get_db)) -> dict:
     chain = (project.ambient_config_json or {}).get(svc._CHAIN_KEY) or {}
     _check_scene_prompts(project, loop=True,
                          clip_prompts=[s.prompt or "" for s in svc.clip_shots(project)])
+    from ..providers.registry import provider_label
+
+    model, clips_cost = svc.resume_clip_cost(project, cfg)
+    if provider_label("video", model) == "openrouter":
+        _require_headroom(clips_cost, "the rest of this loop")
     job_id = _enqueue_generation(db, project, job=svc.resume_loop_job,
                                  makes_music=bool(chain.get("regenerate_music", True)))
     return {"scene_id": scene_id, "job_id": job_id, "status": "enqueued", "clip": info.clip, "take": info.take}

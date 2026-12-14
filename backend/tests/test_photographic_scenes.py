@@ -281,9 +281,11 @@ def test_other_video_errors_are_not_retried(live_openrouter):
     respx.get(f"{BASE}/videos/models").mock(return_value=httpx.Response(200, json={"data": []}))
     route = respx.post(f"{BASE}/videos").mock(return_value=httpx.Response(
         400, json={"error": {"message": "duration not supported"}}))
-    with pytest.raises(RuntimeError, match="video submit 400"):
+    # D3: a typed parameter error (still a RuntimeError), not the raw body.
+    with pytest.raises(RuntimeError, match="didn't accept a setting for the clip: duration not supported") as e:
         ov.OpenRouterVideoProvider(model="alibaba/wan-3.0").submit(
             model="alibaba/wan-3.0", prompt="p", references=[], settings={"generate_audio": False})
+    assert e.value.kind == "param" and e.value.status_code == 400
     assert route.call_count == 1
     ov._reset_models_cache()
 

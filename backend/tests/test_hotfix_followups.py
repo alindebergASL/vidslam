@@ -33,7 +33,7 @@ def _no_connection() -> httpx.ConnectError:
 # ---------- the writer: an error body, no connection ----------
 
 
-@pytest.mark.parametrize("make, what", [(_reply_error, "an error reply"), (_no_connection, "no connection")])
+@pytest.mark.parametrize("make, what", [(_reply_error, "an error reply"), (_no_connection, "no reply (timeout or no connection)")])
 def test_ask_turns_an_error_body_or_no_connection_into_a_provider_error(client, monkeypatch, make, what):
     from app.services import sound_studio
 

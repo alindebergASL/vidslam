@@ -16,6 +16,7 @@ import httpx
 
 from ..config import get_settings
 from ..services import provider_keys
+from . import openrouter_errors as errors
 from .base import ModelInfo, SubmittedJob
 
 
@@ -59,11 +60,14 @@ class OpenRouterAvatarProvider:
         heygen = {k: v for k, v in {"voice_id": voice_id, "motion_prompt": motion_prompt}.items() if v}
         if heygen:
             body["provider"] = {"options": {"heygen": heygen}}
-        with httpx.Client(timeout=120.0) as client:
-            r = client.post(f"{self._base}/videos", headers=self._headers(), json=body)
-            if r.status_code >= 400:
-                raise RuntimeError(f"avatar submit {r.status_code}: {r.text[:300]}")
-            job = r.json()
+        try:
+            with httpx.Client(timeout=120.0) as client:
+                r = client.post(f"{self._base}/videos", headers=self._headers(), json=body)
+                if r.status_code >= 400:
+                    raise errors.from_response(r, "the talking-head clip")
+                job = r.json()
+        except httpx.TransportError as e:
+            raise errors.from_transport(e, "the talking-head clip") from None
         jid = str(job.get("id") or "")
         return SubmittedJob(provider="openrouter", model=self.model, job_id=jid,
                             polling_url=job.get("polling_url") or f"{self._base}/videos/{jid}")

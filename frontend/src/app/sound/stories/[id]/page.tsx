@@ -56,6 +56,7 @@ function Inner() {
   // A first load that failed for another reason than 404: shown with a
   // Retry, never an endless "Loading…".
   const [loadError, setLoadError] = useState("");
+  const [dismissError, setDismissError] = useState("");
   const [cfg, setCfg] = useState<SoundConfig | null>(null);
   const [text, setText] = useState("");
   const [editing, setEditing] = useState(false);
@@ -319,7 +320,13 @@ function Inner() {
   // The failed-Enhance banner shows only with no proposal, so keepMine
   // (which forgets a job's proposal) would leave it on the server.
   const dismissFailed = async () => {
-    await api.dismissStoryEnhance(story.id).catch(() => {});
+    setDismissError("");
+    try {
+      await api.dismissStoryEnhance(story.id);
+    } catch (e) {
+      // A 409 (the story is busy) says why the notice stays; show it.
+      setDismissError(e instanceof Error ? e.message : "Couldn't dismiss it.");
+    }
     reload();
   };
 
@@ -406,7 +413,10 @@ function Inner() {
       )}
       {story.enhance && story.enhance.status === "failed" && !proposal && (
         <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200 flex justify-between gap-3">
-          <span>{story.enhance.error || "Enhance stopped."}</span>
+          <span>
+            {story.enhance.error || "Enhance stopped."}
+            {dismissError && <span className="block text-xs mt-1">{dismissError}</span>}
+          </span>
           <button type="button" className="underline" onClick={dismissFailed}>
             Dismiss
           </button>
