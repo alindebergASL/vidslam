@@ -278,26 +278,36 @@ def _require_openrouter_headroom(db: Session, project: models.VideoProject, plan
         openrouter_credit.require_headroom(due, what)
 
 
-def openrouter_share(db: Session, project: models.VideoProject, plan: dict) -> float:
-    """The part of a render plan's clip cost that OpenRouter bills."""
-    from ..providers.registry import provider_label
-    from ..services import model_registry as reg
+def _reroll_plan(db: Session, project: models.VideoProject, shot_ids: list[int]) -> dict:
+    """A render plan (as openrouter_share reads it) of re-making `shot_ids`,
+    priced as render_plan prices a clip."""
+    from ..config import get_settings
     from ..services import pipeline
 
+    rates = get_settings()
+    lipsync_on = pipeline._lipsync_available(db, project)
+    lines = []
+    for shot in project.shots:
+        if shot.id not in shot_ids:
+            continue
+        lipsync = shot.shot_type == "talking_head" and lipsync_on
+        seconds = float(shot.duration_seconds or 5.0)
+        cost = seconds * (rates.cost_avatar_per_second if lipsync else pipeline._video_rate(shot))
+        lines.append({"id": shot.id, "action": "generate", "lipsync": lipsync, "cost": round(cost, 4)})
+    return {"shots": lines, "total": round(sum(x["cost"] for x in lines), 4)}
+
+
+def openrouter_share(db: Session, project: models.VideoProject, plan: dict) -> float:
+    """The part of a render plan's clip cost that OpenRouter bills."""
+    from ..services import openrouter_credit as credit
+
     shots = {s.id: s for s in project.shots}
-    lipsync_model = reg.active_model("lipsync")
-    avatar_on_openrouter = reg.provider_for("lipsync", lipsync_model) not in ("mock", "off", "unavailable")
     total = 0.0
     for line in plan.get("shots") or []:
         shot = shots.get(line["id"])
         if line["action"] != "generate" or shot is None:
             continue
-        if line["lipsync"]:
-            routed = avatar_on_openrouter
-        else:
-            model = pipeline._resolve_model(db, shot.model_override or reg.active_model("video"))
-            routed = provider_label("video", model) == "openrouter"
-        if routed:
+        if credit.avatar_billed() if line["lipsync"] else credit.video_billed(db, shot.model_override or ""):
             total += float(line["cost"])
     return round(total, 4)
 
@@ -529,6 +539,7 @@ def retry_render(project_id: int, db: Session = Depends(get_db)) -> dict:
         voiceover, voiceover_cost = plan["voiceover"], plan["voiceover_cost"]
         provider_gate.require_project(db, project)  # only the shots it resubmits
         require_budget_for(db, plan["total"])
+        _require_openrouter_headroom(db, project, plan, "this video")
         job_id = _enqueue_claimed(db, project, "generating", busy, generate_video_job, project_id)
         action = "resume"
     return {
@@ -603,6 +614,7 @@ def regenerate_shots_bulk(
     provider_gate.require_project(db, project, shot_ids=set(targets))
     _check_shot_prompts([s for s in project.shots if s.id in set(targets)])
     _check_own_voiceover(project, db, recompose=True)  # the re-rolls end in a recompose
+    _require_openrouter_headroom(db, project, _reroll_plan(db, project, targets), "these clips")
     job_id = enqueue(regenerate_shots_bulk_job, project_id, targets)
     return {
         "project_id": project_id,

@@ -896,3 +896,84 @@ def test_generate_loop_is_refused_before_anything_is_sent(auth_client, headroom,
     r = auth_client.post(f"/api/ambient/{sid}/generate-loop")
     assert r.status_code == 402 and "OpenRouter credit is left" in r.json()["detail"]
     assert auth_client.get(f"/api/ambient/{sid}").json()["status"] != "generating"
+
+
+# ---------- headroom at every batch entry point (the real gate) ----------
+
+
+@pytest.fixture
+def broke(headroom, monkeypatch):
+    """No OpenRouter credit left, and every video model served by OpenRouter
+    (the mock stands in): the gates themselves decide."""
+    from app.providers import registry
+
+    headroom["/credits"] = {"total_credits": 1.0, "total_usage": 1.0}
+
+    def gate():
+        monkeypatch.setattr(registry, "provider_label", lambda kind, model: "openrouter")
+    return gate
+
+
+def _refused_for_credit(r):
+    assert r.status_code == 402, r.text
+    assert "OpenRouter credit is left" in r.json()["detail"]
+
+
+def test_retry_resume_checks_headroom(auth_client, broke):
+    pid = _planned(auth_client)
+    broke()
+    _refused_for_credit(auth_client.post(f"/api/projects/{pid}/retry"))
+    assert _jobs(project_id=pid) == []
+
+
+def test_bulk_reroll_checks_headroom(auth_client, broke):
+    from app import models
+    from app.db import SessionLocal
+
+    pid = _planned(auth_client)
+    with SessionLocal() as db:
+        ids = [s.id for s in db.get(models.VideoProject, pid).shots if s.shot_type != "end_card"]
+    broke()
+    _refused_for_credit(auth_client.post(f"/api/projects/{pid}/shots/regenerate-bulk", json={"shot_ids": ids}))
+    assert _jobs(project_id=pid) == []
+
+
+def test_ambient_create_and_generate_checks_headroom(auth_client, broke):
+    from .test_ambient import SHORT
+
+    broke()
+    _refused_for_credit(auth_client.post("/api/ambient", json={"config": SHORT, "generate": True}))
+    # Creating without generating is free, and not checked.
+    assert auth_client.post("/api/ambient", json={"config": SHORT, "generate": False}).status_code == 201
+
+
+def test_ambient_batch_checks_headroom(auth_client, broke):
+    from .test_ambient import SHORT
+
+    broke()
+    r = auth_client.post("/api/ambient/batch", json={"presets": ["waterfall", "ocean"], "config": SHORT})
+    _refused_for_credit(r)
+    assert "This batch would cost" in r.json()["detail"]
+
+
+def test_resume_loop_checks_headroom_for_the_clips_left(auth_client, broke, monkeypatch):
+    from .test_ambient_waste import CHAIN, _scene, _spy_submits
+
+    calls = _spy_submits(monkeypatch, fail_on={3})
+    sid = _scene(auth_client, **CHAIN)["id"]
+    broke()
+    r = auth_client.post(f"/api/ambient/{sid}/resume-loop")
+    _refused_for_credit(r)
+    assert "The rest of this loop" in r.json()["detail"] and len(calls) == 3
+
+
+def test_hook_lab_make_checks_headroom_for_a_new_shot_1(auth_client, broke):
+    from .test_hook_lab import _base, _create, _make
+
+    pid, base_id = _base(auth_client)
+    made = _create(auth_client, pid, base_id, [
+        {"hook_text": "Fact: stop scrolling.", "style": "stat", "shot1_source": "new", "shot1_prompt": "a red car"}])
+    broke()
+    r = _make(auth_client, pid, [v["id"] for v in made["variants"]])
+    _refused_for_credit(r)
+    assert "These openings would cost" in r.json()["detail"]

@@ -121,3 +121,20 @@ def require_headroom(estimate: float, what: str) -> None:
         # "Add credit, then try again": the next try reads the balance afresh.
         _reset_cache()
         raise HTTPException(status_code=402, detail=msg)
+
+
+def video_billed(db, model: str = "") -> bool:
+    """Whether a clip on video `model` (a shot's override, else the active
+    model) is made, and billed, by OpenRouter."""
+    from ..providers.registry import provider_label
+    from . import model_registry as reg
+    from .pipeline import _resolve_model
+
+    return provider_label("video", _resolve_model(db, model or reg.active_model("video"))) == "openrouter"
+
+
+def avatar_billed() -> bool:
+    """Whether a lip-sync clip is made, and billed, by OpenRouter."""
+    from . import model_registry as reg
+
+    return reg.provider_for("lipsync", reg.active_model("lipsync")) not in ("mock", "off", "unavailable")
