@@ -10,6 +10,29 @@ from PIL import Image
 _PG_MIGRATED = False
 
 
+def _worker_database(url: str) -> str:
+    """Under pytest-xdist each worker uses its own Postgres database
+    (avs_test_gw0, avs_test_gw1, ...), created on first use, so one worker's
+    per-test TRUNCATE never waits on another's open transaction."""
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if not worker:
+        return url
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
+    base = make_url(url)
+    name = f"{base.database}_{worker}"
+    admin = create_engine(base.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    try:
+        with admin.connect() as conn:
+            exists = conn.execute(text("SELECT 1 FROM pg_database WHERE datname = :n"), {"n": name}).scalar()
+            if not exists:
+                conn.execute(text(f'CREATE DATABASE "{name}"'))
+    finally:
+        admin.dispose()
+    return base.set(database=name).render_as_string(hide_password=False)
+
+
 # The suite is written for a deployment with adult features (the default),
 # and a test of a clean deployment makes it clean itself. The files below
 # also hold when the whole run is a clean deployment (ADULT_FEATURES=false
@@ -82,6 +105,7 @@ def _isolated_env(monkeypatch, tmp_path: Path, request) -> None:
 
     pg = os.environ.get("TEST_DATABASE_URL")
     if pg:
+        pg = _worker_database(pg)
         # Postgres mode (CI job / local check): schema comes from the real
         # Alembic migrations once per run; every table is emptied per test.
         monkeypatch.setenv("DATABASE_URL", pg)
