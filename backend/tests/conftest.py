@@ -56,6 +56,10 @@ def _isolated_env(monkeypatch, tmp_path: Path, request) -> None:
     _c.get_settings.cache_clear()
     _mv._singleton = None
     _rl._limiter = None
+    # Sign-in attempt counts and the session-list cache (api/auth.py).
+    from app.api import auth as _auth
+
+    _auth.reset_state()
     from app.services import alerts as _al
 
     _al.reset()

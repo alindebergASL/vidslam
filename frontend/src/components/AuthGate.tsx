@@ -5,6 +5,10 @@ import { api } from "@/lib/api";
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<"checking" | "in" | "out">("checking");
   const [password, setPassword] = useState("");
+  // Two-step sign-in: after a right password the server asks for the code.
+  const [needCode, setNeedCode] = useState(false);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bouncedFromSession, setBouncedFromSession] = useState(false);
 
@@ -45,13 +49,31 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
           onSubmit={async (e) => {
             e.preventDefault();
             setError(null);
+            setBusy(true);
             try {
-              await api.login(password);
+              const r = await api.login(password, needCode ? code.trim() : undefined);
+              if (r.mfa_required) {
+                setNeedCode(true);
+                return;
+              }
+              setPassword("");
+              setCode("");
+              setNeedCode(false);
               setState("in");
               // The notifications provider (one live stream per tab) waits for this.
               window.dispatchEvent(new CustomEvent("avs:authenticated"));
             } catch (err: any) {
-              setError(err.message || "Invalid password");
+              const d = err?.detail || "";
+              setError(
+                d === "invalid code"
+                  ? "That code didn't work — wait for the next one and try again."
+                  : d === "invalid password"
+                    ? "Wrong password."
+                    : d || err.message || "Sign-in failed"
+              );
+              if (needCode) setCode("");
+            } finally {
+              setBusy(false);
             }
           }}
           className="w-full max-w-sm card p-8 space-y-5 animate-fade-up shadow-lift"
@@ -64,29 +86,72 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
               Cast → Studio → Video
             </div>
             <div className="text-sm text-ink-300 mt-3">
-              {bouncedFromSession
-                ? "Your session expired — please sign in again."
-                : "Enter the shared MVP password to continue."}
+              {needCode
+                ? "Enter the 6-digit code from your authenticator app (or a backup code)."
+                : bouncedFromSession
+                  ? "Your session expired — please sign in again."
+                  : "Enter the shared MVP password to continue."}
             </div>
           </div>
-          <label className="sr-only" htmlFor="avs-password">
-            Password
-          </label>
-          <input
-            id="avs-password"
-            type="password"
-            className="input"
-            value={password}
-            placeholder="Password"
-            onChange={(e) => setPassword(e.target.value)}
-            autoFocus
-            required
-            minLength={1}
-          />
+          {!needCode ? (
+            <>
+              <label className="sr-only" htmlFor="avs-password">
+                Password
+              </label>
+              <input
+                id="avs-password"
+                type="password"
+                className="input"
+                value={password}
+                placeholder="Password"
+                autoComplete="current-password"
+                onChange={(e) => setPassword(e.target.value)}
+                autoFocus
+                required
+                minLength={1}
+              />
+            </>
+          ) : (
+            <>
+              <label className="sr-only" htmlFor="avs-code">
+                Authenticator code
+              </label>
+              <input
+                id="avs-code"
+                className="input tracking-widest text-center text-lg"
+                value={code}
+                placeholder="123456"
+                inputMode="text"
+                autoComplete="one-time-code"
+                onChange={(e) => setCode(e.target.value)}
+                autoFocus
+                required
+                maxLength={16}
+              />
+            </>
+          )}
           {error && <div className="text-sm text-accent" role="alert">{error}</div>}
-          <button type="submit" className="btn-primary w-full" disabled={!password}>
-            Sign in
+          <button
+            type="submit"
+            className="btn-primary w-full"
+            disabled={busy || !password || (needCode && !code.trim())}
+          >
+            {needCode ? "Verify" : "Sign in"}
           </button>
+          {needCode && (
+            <button
+              type="button"
+              className="btn-ghost w-full text-sm"
+              onClick={() => {
+                setNeedCode(false);
+                setCode("");
+                setPassword("");
+                setError(null);
+              }}
+            >
+              Back
+            </button>
+          )}
         </form>
       </div>
     );

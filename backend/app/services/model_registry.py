@@ -122,6 +122,43 @@ def put_setting(key: str, value: Optional[dict]) -> None:
         db.close()
 
 
+def update_setting(key: str, fn) -> Optional[dict]:
+    """Read-modify-write one setting under a row lock (SELECT ... FOR UPDATE
+    on Postgres), so two web workers can't overwrite each other's change.
+    ``fn(current_value_or_None)`` returns the new value (None deletes the
+    row). Returns the new value."""
+    from sqlalchemy import select
+
+    for attempt in range(2):
+        db = SessionLocal()
+        try:
+            row = db.execute(
+                select(models.AppSetting).where(models.AppSetting.key == key).with_for_update()
+            ).scalar_one_or_none()
+            # Copy: JSON columns don't track in-place changes.
+            current = dict(row.value) if row is not None and row.value is not None else None
+            new = fn(current)
+            if new is None:
+                if row is not None:
+                    db.delete(row)
+            elif row is None:
+                db.add(models.AppSetting(key=key, value=new))
+            else:
+                row.value = new
+            try:
+                db.commit()
+            except IntegrityError:
+                # First insert raced another worker's: retry, now locking its row.
+                db.rollback()
+                if attempt:
+                    raise
+                continue
+            return new
+        finally:
+            db.close()
+    return None
+
+
 def selected(kind: str) -> Optional[str]:
     """The user's explicit selection, or None when following the default."""
     v = get_setting(_key(kind))
