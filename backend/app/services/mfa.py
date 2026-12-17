@@ -191,27 +191,36 @@ def finish_enrollment(code: str) -> Optional[list[str]]:
         return codes
 
 
+def _update(fn) -> Optional[dict]:
+    from .model_registry import update_setting
+
+    return update_setting(KEY, fn)
+
+
 def verify(code: str) -> bool:
     """Check a sign-in code: a current authenticator code (each one usable
     once) or an unused backup code (consumed). Fails closed when MFA is on
-    but its secret can't be read."""
-    if not code:
+    but its secret can't be read. The check and the "used" mark happen under
+    a DB row lock, so two web workers can't both accept the same code."""
+    if not code or not is_enabled():
         return False
-    with _lock:
-        st = state()
-        if not st:
-            return False
+    ok = {"v": False}
+
+    def check(st):
+        ok["v"] = False
+        if not st or not st.get("enabled"):
+            return st
         digits = "".join(ch for ch in code if ch.isdigit())
         if len(digits) == DIGITS and len(code.strip()) <= DIGITS + 2:
             secret = secret_box.open_(st.get("secret") or "")
             if not secret:
-                return False
+                return st
             step = match_step(secret, digits)
             # Replay guard: a code (or an older one) that already signed in is refused.
             if step is None or step <= int(st.get("last_step") or -1):
-                return False
-            _put(KEY, {**st, "last_step": step})
-            return True
+                return st
+            ok["v"] = True
+            return {**st, "last_step": step}
         h = _hash_code(code)
         backups = list(st.get("backup") or [])
         hit = None
@@ -219,20 +228,29 @@ def verify(code: str) -> bool:
             if hmac.compare_digest(stored, h):
                 hit = stored
         if hit is None:
-            return False
+            return st
         backups.remove(hit)
-        _put(KEY, {**st, "backup": backups})
-        return True
+        ok["v"] = True
+        return {**st, "backup": backups}
+
+    with _lock:
+        _update(check)
+    return ok["v"]
 
 
 def regenerate_backup_codes() -> Optional[list[str]]:
+    if not is_enabled():
+        return None
+    codes = _new_backup_codes()
+
+    def regen(st):
+        if not st or not st.get("enabled"):
+            return st
+        return {**st, "backup": [_hash_code(c) for c in codes]}
+
     with _lock:
-        st = state()
-        if not st:
-            return None
-        codes = _new_backup_codes()
-        _put(KEY, {**st, "backup": [_hash_code(c) for c in codes]})
-        return codes
+        st = _update(regen)
+    return codes if st and st.get("enabled") else None
 
 
 def disable() -> None:

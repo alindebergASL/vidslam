@@ -86,10 +86,10 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
               Cast → Studio → Video
             </div>
             <div className="text-sm text-ink-300 mt-3">
-              {bouncedFromSession
-                ? "Your session expired — please sign in again."
-                : needCode
-                  ? "Enter the 6-digit code from your authenticator app (or a backup code)."
+              {needCode
+                ? "Enter the 6-digit code from your authenticator app (or a backup code)."
+                : bouncedFromSession
+                  ? "Your session expired — please sign in again."
                   : "Enter the shared MVP password to continue."}
             </div>
           </div>

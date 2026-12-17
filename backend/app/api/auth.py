@@ -64,11 +64,17 @@ def _load_sessions(fresh: bool = False) -> dict:
     return value
 
 
-def _save_sessions(sessions: dict) -> None:
-    from ..services.model_registry import put_setting
+def _update_sessions(fn) -> None:
+    """Change the session list under a DB row lock (both web workers write it)."""
+    from ..services.model_registry import update_setting
 
-    put_setting(SESSIONS_KEY, {"sessions": sessions})
-    _cache["value"], _cache["at"] = sessions, time.monotonic()
+    def apply(cur):
+        sessions = dict((cur or {}).get("sessions") or {})
+        return {"sessions": fn(sessions)}
+
+    with _sessions_lock:
+        new = update_setting(SESSIONS_KEY, apply)
+    _cache["value"], _cache["at"] = (new or {}).get("sessions") or {}, time.monotonic()
 
 
 def _sid_hash(sid: str) -> str:
@@ -78,38 +84,36 @@ def _sid_hash(sid: str) -> str:
 def _new_session(request: Request, mfa_passed: bool) -> str:
     sid = secrets.token_urlsafe(24)
     now = time.time()
-    with _sessions_lock:
-        sessions = {
-            k: v for k, v in _load_sessions(fresh=True).items()
-            if float(v.get("expires") or 0) > now
-        }
-        sessions[_sid_hash(sid)] = {
-            "created": now,
-            "expires": now + SESSION_SECONDS,
-            "mfa": mfa_passed,
-            "ua": (request.headers.get("user-agent") or "")[:160],
-            "ip": _client_ip(request),
-        }
+    entry = {
+        "created": now,
+        "expires": now + SESSION_SECONDS,
+        "mfa": mfa_passed,
+        "ua": (request.headers.get("user-agent") or "")[:160],
+        "ip": _client_ip(request),
+    }
+
+    def add(sessions: dict) -> dict:
+        sessions = {k: v for k, v in sessions.items() if float(v.get("expires") or 0) > now}
+        sessions[_sid_hash(sid)] = entry
         if len(sessions) > MAX_SESSIONS:
             oldest = sorted(sessions, key=lambda k: sessions[k]["created"])
             for k in oldest[: len(sessions) - MAX_SESSIONS]:
                 sessions.pop(k, None)
-        _save_sessions(sessions)
+        return sessions
+
+    _update_sessions(add)
     return sid
 
 
 def _end_session(sid: Optional[str]) -> None:
     if not sid:
         return
-    with _sessions_lock:
-        sessions = dict(_load_sessions(fresh=True))
-        if sessions.pop(_sid_hash(sid), None) is not None:
-            _save_sessions(sessions)
+    h = _sid_hash(sid)
+    _update_sessions(lambda sessions: {k: v for k, v in sessions.items() if k != h})
 
 
 def _end_all_sessions() -> None:
-    with _sessions_lock:
-        _save_sessions({})
+    _update_sessions(lambda sessions: {})
 
 
 def _token_payload(request: Request) -> Optional[dict]:
@@ -129,7 +133,12 @@ def _current_session(request: Request) -> Optional[dict]:
     payload = _token_payload(request)
     if not payload or not payload.get("ok") or not payload.get("sid"):
         return None
-    entry = _load_sessions().get(_sid_hash(str(payload["sid"])))
+    h = _sid_hash(str(payload["sid"]))
+    entry = _load_sessions().get(h)
+    if entry is None:
+        # Possibly made a moment ago by the other web worker: the cached
+        # list can be up to 2 s old, so check the database before refusing.
+        entry = _load_sessions(fresh=True).get(h)
     if not entry or float(entry.get("expires") or 0) < time.time():
         return None
     # A session from before two-step sign-in was turned on doesn't count.
