@@ -627,6 +627,24 @@ chmod 600 .env  # secrets — owner-read only
 echo "Sign-in password: ${MVP_PASSWORD}"
 ```
 
+#### Two-step sign-in
+
+After the first sign-in, turn on two-step sign-in in **Settings → Security**:
+scan the QR code with an authenticator app, confirm one code, and save the
+backup codes. Sign-ins then need the password plus a 6-digit code (or a
+backup code, each usable once). Sessions last 12 hours and are tracked on
+the server, so signing out (or "Sign out everywhere") ends them for real.
+Sign-in attempts are limited per IP (10, then one every 3 minutes).
+
+The authenticator secret is encrypted with `SESSION_SECRET`: rotating that
+secret, or losing both the phone and the backup codes, locks the code step.
+Reset it from the server shell, then sign in with the password and set it up
+again:
+
+```bash
+docker compose exec backend python -m app.services.mfa reset
+```
+
 ### 4. Boot the prod stack
 
 The prod compose overlay swaps the frontend from `next dev` (HMR, source

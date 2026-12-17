@@ -12,6 +12,7 @@ import { ApiKeysPanel } from "@/components/ApiKeysPanel";
 import { ClipCheckPanel } from "@/components/ClipCheckPanel";
 import { ModelsPanel } from "@/components/ModelsPanel";
 import { PromptingPanel } from "@/components/PromptingPanel";
+import { SecurityPanel } from "@/components/SecurityPanel";
 import { SpendPanel } from "@/components/SpendPanel";
 import { YouTubeCard } from "@/components/YouTubeCard";
 import { api, SystemInfo } from "@/lib/api";
@@ -118,6 +119,10 @@ function Inner() {
 
       <div className="scroll-mt-16">
         <YouTubeCard />
+      </div>
+
+      <div id="security" className="scroll-mt-16">
+        <SecurityPanel />
       </div>
 
       <div id="keys" className="scroll-mt-16">
