@@ -3,8 +3,22 @@ from __future__ import annotations
 
 import time
 
-from app.api import auth
-from app.services import mfa
+import pytest
+
+# Imported per test (below), never at collection: importing the app before
+# conftest's _isolated_env has set DATA_DIR and the database makes modules
+# that read the settings on import (storage, pipeline, db) keep the defaults,
+# which breaks every later test in the same worker.
+auth = mfa = None
+
+
+@pytest.fixture(autouse=True)
+def _app_modules():
+    global auth, mfa
+    from app.api import auth as _auth
+    from app.services import mfa as _mfa
+
+    auth, mfa = _auth, _mfa
 
 
 def _login(client, password="test-pw", code=None):
