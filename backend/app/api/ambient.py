@@ -13,6 +13,7 @@ from typing import Callable, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -148,7 +149,10 @@ def _record_batch_queue_entry(db: Session, scene_ids: list[int], job_id) -> None
     """A batch's scenes wait as drafts for one job that generates them in
     turn: each keeps that job's queue entry, so a scene the job is making
     isn't read as stuck (or swept) while the job is still running."""
-    db.query(models.VideoProject).filter(models.VideoProject.id.in_(scene_ids)).update(
+    P = models.VideoProject
+    # Not over a scene whose render is queued already: that has its own entry.
+    waiting = P.claim_token.like(svc.BATCH_CLAIM + "%")
+    db.query(P).filter(P.id.in_(scene_ids), or_(P.claim_token.is_(None), ~waiting)).update(
         {"queue_job_id": str(job_id or "")[:80]}, synchronize_session=False)
     db.commit()
 

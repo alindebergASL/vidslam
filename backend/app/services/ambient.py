@@ -2373,11 +2373,37 @@ def _finalize_generation(
         events.ambient_seam_event(db, project, treatment)
         db.commit()
     elif render_after:
-        from ..workers.jobs import render_ambient_job
-        from ..workers.queue import enqueue
+        _queue_batch_render(db, project)
 
-        # No claim token: the job knows a batch queued it (nobody was asked).
-        enqueue(render_ambient_job, project.id)
+
+def _queue_batch_render(db: Session, project: models.VideoProject) -> None:
+    """Queue a batch scene's render with the scene claimed, as POST /render
+    does: the render may wait on its own queue, and a Generate meanwhile
+    would replace the clips it needs. The token's prefix tells the job a
+    batch queued it (nobody was asked about the join)."""
+    from ..workers.jobs import render_ambient_job
+    from ..workers.queue import enqueue
+
+    P = models.VideoProject
+    token = BATCH_CLAIM + secrets.token_hex(12)
+    claimed = (db.query(P).filter(P.id == project.id, P.status == "planned")
+               .update({"status": "generating", "claim_token": token, "queue_job_id": ""},
+                       synchronize_session=False))
+    db.commit()
+    if not claimed:
+        log.info("batch scene %s was taken before its render was queued; not rendering it", project.id)
+        return
+    mine = (P.id == project.id, P.status == "generating", P.claim_token == token)
+    try:
+        job_id = enqueue(render_ambient_job, project.id, claim_token=token)
+    except Exception:
+        db.query(P).filter(*mine).update({"status": "planned", "claim_token": ""}, synchronize_session=False)
+        db.commit()
+        raise
+    # For Cancel and the sweeper, as _record_queue_entry (api/ambient.py).
+    db.query(P).filter(P.id == project.id, P.status == "generating").update(
+        {"queue_job_id": str(job_id or "")[:80]}, synchronize_session=False)
+    db.commit()
 
 
 def _fail_generation(db: Session, project_id: int, e: Exception) -> None:
@@ -3091,6 +3117,7 @@ SEAM_UNMEASURED_MESSAGE = ("Not rendered: the loop clip's join couldn't be measu
 # the job: its request already passed the gate, so it counts as accepted.
 SEAM_ACCEPTED_CLAIM = "seam:ok:"
 SEAM_ASK_CLAIM = "seam:ask:"
+BATCH_CLAIM = "batch:"  # queued by a batch after its loop was made: nobody was asked
 
 
 def render_claim_token(accept_seam: bool) -> str:

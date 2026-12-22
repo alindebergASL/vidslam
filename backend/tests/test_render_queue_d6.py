@@ -263,3 +263,72 @@ def test_a_refusal_in_a_text_field_is_read():
     kind, msg = errors.job_failure("failed", {"message": "Video generation failed",
                                               "text": "Rejected by content moderation."})
     assert kind == "refused" and "content moderation" in msg
+
+
+# ---------- a batch's render waits with its scene claimed ----------
+
+
+def _batch_scene(auth_client, monkeypatch):
+    """A batch scene whose render was queued but hasn't started."""
+    from app import models
+    from app.db import SessionLocal
+    from app.workers import jobs, queue
+
+    held: list = []
+    real = queue.enqueue
+
+    def enqueue(func, *args, **kw):
+        if func is jobs.render_ambient_job:
+            held.append((args, kw))
+            return "render-1"
+        return real(func, *args, **kw)
+
+    monkeypatch.setattr(queue, "enqueue", enqueue)
+    # (Any join will do: these tests are about the claim.)
+    r = auth_client.post("/api/ambient/batch", json={
+        "presets": ["waterfall"], "config": {**SHORT, "seam_mode": "blend"}, "render": True})
+    assert r.status_code == 201, r.text
+    sid = r.json()["scene_ids"][0]
+    with SessionLocal() as db:
+        p = db.get(models.VideoProject, sid)
+        return sid, held, (p.status, p.queue_job_id, p.claim_token)
+
+
+def test_a_waiting_batch_render_holds_its_scene(auth_client, monkeypatch):
+    from app import models
+    from app.db import SessionLocal
+    from app.workers import jobs
+
+    sid, held, (status, qid, token) = _batch_scene(auth_client, monkeypatch)
+    assert held == [((sid,), {"claim_token": token})] and token.startswith("batch:")
+    assert status == "generating" and qid == "render-1"
+    # A second Generate can't replace the clips the render is waiting to use.
+    assert auth_client.post(f"/api/ambient/{sid}/generate-loop").status_code == 409
+    jobs.render_ambient_job(sid, claim_token=token)
+    with SessionLocal() as db:
+        assert db.get(models.VideoProject, sid).status == "completed"
+
+
+def test_a_batch_render_cancelled_while_it_waits_does_nothing(auth_client, monkeypatch):
+    from app import models
+    from app.db import SessionLocal
+    from app.workers import jobs
+
+    sid, _, (_, _, token) = _batch_scene(auth_client, monkeypatch)
+    with SessionLocal() as db:
+        db.get(models.VideoProject, sid).status = "cancelled"
+        db.commit()
+    jobs.render_ambient_job(sid, claim_token=token)
+    with SessionLocal() as db:
+        assert db.query(models.Render).filter_by(project_id=sid).count() == 0
+
+
+def test_a_batch_render_still_stops_and_asks_about_the_join(auth_client, monkeypatch):
+    from app.services import ambient
+    from app.workers import jobs
+
+    sid, _, (_, _, token) = _batch_scene(auth_client, monkeypatch)
+    seen: list = []
+    monkeypatch.setattr(ambient, "render_scene", lambda db, pid, **kw: seen.append(kw))
+    jobs.render_ambient_job(sid, claim_token=token)
+    assert seen == [{"accept_seam": False, "batch": True}]

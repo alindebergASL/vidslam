@@ -603,7 +603,9 @@ def test_a_batch_render_that_finds_a_jump_asks_instead_of_failing(auth_client, m
     assert r.status_code == 201, r.text
     sid = r.json()["scene_ids"][0]
     assert calls["n"] == 2  # generate time (failed), then the worker
-    assert queued == [{}]  # the batch's job: no claim token, no accept_seam
+    # The batch's job: its own kind of claim token, no accept_seam.
+    assert [set(kw) for kw in queued] == [{"claim_token"}]
+    assert queued[0]["claim_token"].startswith("batch:")
     _assert_batch_asked(auth_client, sid)
     assert sent == []
 
