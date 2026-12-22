@@ -54,17 +54,23 @@ HOOK_PURPOSES = ("hook_shot", "hook_avatar")
 # stuck, no longer counts as being made, and the sweeper fails it.
 COMPLETING_STALE_SECONDS = 600
 # OpenRouter's "in-flight budget" 402: the account's running jobs hold the
-# credit. The clip waits until one of ours finishes, or this long at the front
-# of the line, then is sent once more. Clips behind it wait their turn; none
-# waits longer than CREDIT_LINE_MAX in all.
+# credit. The clip waits in line until one of ours finishes, or this long at
+# the front of the line, then is sent again. Refused for the same reason (which
+# starts and costs nothing), it goes on waiting; after CREDIT_LINE_MAX in all,
+# its next send is the last.
 IN_FLIGHT_WAIT_SECONDS = 300
 IN_FLIGHT_POLL_SECONDS = 15
+POLL_AT_ONCE = 10
 CREDIT_LINE_MAX = timedelta(minutes=45)
 # Without webhooks, a resend a dead worker left unanswered is given up after
 # this; with them, OpenRouter may still report the clip until its deadline.
 SENDING_STALE = timedelta(minutes=10)
-WAITING_FOR_CREDIT = ("Waiting for OpenRouter credit held by clips still being made. It's sent once more when one "
-                      f"finishes, or after about {IN_FLIGHT_WAIT_SECONDS // 60} minutes.")
+WAITING_FOR_CREDIT = ("Waiting for OpenRouter credit held by clips still being made. It's sent when one finishes "
+                      f"(tried about every {IN_FLIGHT_WAIT_SECONDS // 60} minutes, for up to "
+                      f"{int(CREDIT_LINE_MAX.total_seconds() // 60)}).")
+WAITING_FOR_ANSWER = ("OpenRouter didn't answer when this clip was sent, so it may be making it. Waiting to hear; "
+                      "it isn't sent again.")
+_NOTES = (WAITING_FOR_CREDIT, WAITING_FOR_ANSWER)
 _WAIT, _REQUEST, _SENDING = "credit_wait", "request", "sending_since"  # keys in context_json
 # An OpenRouter job past our deadline may still finish, and bill, at
 # OpenRouter: it is failed for the render, then read again every
@@ -124,9 +130,11 @@ def submit(
     handed out and the job is polled at the VIDEO_POLL_SECONDS cadence.
 
     `model` is kept on a job whose submit failed (so failures count per
-    model). On OpenRouter's in-flight-credit 402 the job is returned waiting
-    for credit instead (check() sends it once more). A failed submit keeps a
-    plain message and the typed fields, never the provider's body."""
+    model). On OpenRouter's in-flight-credit 402, or behind clips already
+    waiting for that credit, the job is returned waiting (check() sends it).
+    When OpenRouter took the request but its answer was lost, the job is
+    returned "sending". A failed submit keeps a plain message and the typed
+    fields, never the provider's body."""
     s = get_settings()
     job = models.VideoJob(
         purpose=purpose, ref_id=ref_id, project_id=project_id, render_id=render_id,
@@ -137,18 +145,24 @@ def submit(
     job.uses_webhook = use_hook
     db.add(job)
     db.flush()  # assigns callback_token default
-    from ..providers.openrouter_errors import OpenRouterError
+    from ..providers.openrouter_errors import OpenRouterError, hold
 
+    held = hold.set(bool(_line(db)))
     try:
         submitted = start(callback_url(job.callback_token) if use_hook else None)
     except OpenRouterError as e:
         if e.in_flight and e.request:
             return _wait_for_credit(db, job, e.request, model)
+        if e.unknown:
+            job.provider, job.model = "openrouter", model
+            return _wait_for_answer(db, job)
         _submit_failed(db, job, e, provider_label, model)
         raise
     except Exception as e:
         _submit_failed(db, job, e, provider_label, model)
         raise
+    finally:
+        hold.reset(held)
     job.provider = provider_label or submitted.provider
     if job.provider in NO_WEBHOOK_PROVIDERS:
         job.uses_webhook = False  # nothing will call back: poll at the normal cadence
@@ -192,13 +206,15 @@ def _submit_failed(db: Session, job: models.VideoJob, e: Exception, provider_lab
 # the request as it was sent (_REQUEST) and what the wait has seen (_WAIT).
 # The sweeper checks it every IN_FLIGHT_POLL_SECONDS (check → _wait_step).
 #
-# It is sent at most once more. The send is claimed first (submitted →
-# "sending"), so two workers can't both send it, and a worker that dies in
-# the middle leaves it "sending", which is never sent again: OpenRouter may
-# have taken it. Its webhook still completes it.
+# Each send is claimed first (submitted → "sending"), so two workers can't
+# both send it. Only the same refusal, which starts nothing, puts it back in
+# line. Without an answer (a timeout, a dropped connection, a worker that
+# died) it stays "sending" and is never sent again: OpenRouter may have taken
+# it. Its webhook still completes it.
 #
-# Several clips wait in line, oldest first. One finished job frees credit for
-# one clip: the first in line takes it, and the others stop counting it.
+# Several clips wait in line, oldest first, and a new clip joins the end
+# unsent. One finished job frees credit for one clip: the first in line takes
+# it, and the others stop counting it.
 
 
 def _waiting():
@@ -232,12 +248,30 @@ def _wait_for_credit(db: Session, job: models.VideoJob, request: dict, model: st
                         _WAIT: {"since": now.isoformat(), **seen}}
     job.next_check_at = now + timedelta(seconds=IN_FLIGHT_POLL_SECONDS)
     db.commit()
-    _show_wait(db, job, True)
+    _show_wait(db, job, WAITING_FOR_CREDIT)
     return job
 
 
-def _show_wait(db: Session, job: models.VideoJob, waiting: bool) -> None:
-    """The note on what the clip is for: put up, or taken down once sent."""
+def _wait_for_answer(db: Session, job: models.VideoJob) -> models.VideoJob:
+    """The request went out and no answer came back: OpenRouter may be making
+    the clip. Its webhook or the deadline settles it (check)."""
+    if job.status == "sending":
+        db.refresh(job)
+    if job.provider_job_id:  # the webhook has said already
+        return job
+    if job.status == "submitted":
+        job.status = "sending"
+        job.context_json = {**(job.context_json or {}), _SENDING: _now().isoformat()}
+        job.next_check_at = job.deadline_at if job.uses_webhook else _now() + SENDING_STALE
+        db.commit()
+    if job.status == "sending":
+        log.warning("video job %s: OpenRouter didn't answer the send; not sending it again", job.id)
+        _show_wait(db, job, WAITING_FOR_ANSWER)
+    return job
+
+
+def _show_wait(db: Session, job: models.VideoJob, text: str) -> None:
+    """The note on what the clip is for: `text`, or "" to take it down."""
     if job.purpose in HOOK_PURPOSES:
         row, before = db.get(models.HookVariant, job.ref_id), ""
     elif job.purpose == "studio":
@@ -247,30 +281,36 @@ def _show_wait(db: Session, job: models.VideoJob, waiting: bool) -> None:
     if row is None:
         return
     db.refresh(row)
-    if waiting:
-        row.error = WAITING_FOR_CREDIT
-    elif row.error == WAITING_FOR_CREDIT:
+    if text:
+        row.error = text
+    elif row.error in _NOTES:
         row.error = before
     db.commit()
 
 
 def _finished_at_openrouter(db: Session, known: frozenset = frozenset()) -> tuple[set, set]:
     """(finished, running): ids of our running OpenRouter jobs (not in
-    `known`) that OpenRouter reports finished, and those it reports still
-    running. Asked of OpenRouter itself: our row may not have heard yet."""
+    `known`) that OpenRouter reports finished, and the others. Asked of
+    OpenRouter itself, since our row may not have heard yet: POLL_AT_ONCE of
+    them a time, in turn. One not asked about counts as running: wrong now
+    and then, which costs only an early try."""
     q = (db.query(models.VideoJob)
          .filter(models.VideoJob.provider == "openrouter", models.VideoJob.status.in_(ACTIVE),
                  models.VideoJob.provider_job_id != ""))
     if known:
         q = q.filter(models.VideoJob.id.notin_(list(known)))
-    done, running = set(), set()
-    for job in q.order_by(models.VideoJob.created_at).limit(10).all():
+    jobs = q.order_by(models.VideoJob.id).all()
+    done, running = set(), {j.id for j in jobs}
+    turn = int(_now().timestamp() // IN_FLIGHT_POLL_SECONDS) * POLL_AT_ONCE % max(len(jobs), 1)
+    for job in (jobs[turn:] + jobs[:turn])[:POLL_AT_ONCE]:
         try:
             state = provider_for(job).poll(_submitted(job)).state
         except Exception as e:  # noqa: BLE001 — can't tell: keep waiting
             log.info("video job %s: status while waiting for credit: %s", job.id, e)
             continue
-        (done if state in ("succeeded", "failed") else running).add(job.id)
+        if state in ("succeeded", "failed"):
+            running.discard(job.id)
+            done.add(job.id)
     return done, running
 
 
@@ -296,18 +336,27 @@ def _freed(db: Session, wait: dict) -> tuple[Optional[int], dict]:
 def _wait_step(db: Session, job: models.VideoJob) -> str:
     """One look at a waiting clip: drop it, keep it waiting, or send it."""
     if not _still_wanted(db, job):
-        return _drop_waiting(db, job)
+        return drop_waiting(db, job)
+    if job.purpose in ("shot", "avatar"):
+        from . import pipeline
+
+        if pipeline.waiting_clip_outdated(db, job):
+            # Its shot was edited: what it asks for would be bought for nothing.
+            if drop_waiting(db, job, "The shot was changed while it waited; asked for again.", tell=False) == "dropped":
+                pipeline.make_waiting_clip_again(db, job)
+            return "replaced"
     now = _now()
     wait = dict((job.context_json or {})[_WAIT])
-    too_long = now >= datetime.fromisoformat(wait["since"]) + CREDIT_LINE_MAX
+    last = now >= datetime.fromisoformat(wait["since"]) + CREDIT_LINE_MAX
+    due = last
     line = _line(db)
     freed = None
     if line and line[0].id == job.id:
         wait.setdefault("first_since", now.isoformat())
         freed, wait = _freed(db, wait)
-        too_long = too_long or now >= datetime.fromisoformat(wait["first_since"]) + timedelta(
+        due = due or now >= datetime.fromisoformat(wait["first_since"]) + timedelta(
             seconds=IN_FLIGHT_WAIT_SECONDS)
-    if freed is None and not too_long:
+    if freed is None and not due:
         job.context_json = {**(job.context_json or {}), _WAIT: wait}
         job.next_check_at = now + timedelta(seconds=IN_FLIGHT_POLL_SECONDS)
         db.commit()
@@ -321,16 +370,17 @@ def _wait_step(db: Session, job: models.VideoJob) -> str:
                 w["known"] = sorted({*(w.get("known") or []), freed})
                 other.context_json = {**other.context_json, _WAIT: w}
         db.commit()
-    return _send_waiting(db, job)
+    return _send_waiting(db, job, last=last)
 
 
-def _send_waiting(db: Session, job: models.VideoJob) -> str:
-    """The waiting clip's one resend."""
+def _send_waiting(db: Session, job: models.VideoJob, *, last: bool = False) -> str:
+    """Send a waiting clip. Refused for the same held credit, it goes back in
+    line, unless this was its `last` try."""
     J = models.VideoJob
     job_id, now = job.id, _now()
     ctx = {k: v for k, v in (job.context_json or {}).items() if k not in (_WAIT, _REQUEST)}
     ctx[_SENDING] = now.isoformat()
-    request = (job.context_json or {})[_REQUEST]
+    request, since = (job.context_json or {})[_REQUEST], job.context_json[_WAIT]["since"]
     # The clip gets its whole time from when it is actually sent.
     deadline = now + timedelta(minutes=get_settings().video_job_timeout_minutes)
     claimed = db.execute(update(J).where(J.id == job_id, _waiting()).values(
@@ -339,21 +389,36 @@ def _send_waiting(db: Session, job: models.VideoJob) -> str:
     db.commit()
     if claimed.rowcount != 1:
         return "duplicate"
-    from ..providers.openrouter_errors import OpenRouterError
+    from ..providers.openrouter_errors import CREDIT, TOO_BIG, OpenRouterError
     from ..providers.openrouter_video import OpenRouterVideoProvider
     from . import provider_keys
 
     try:
         with provider_keys.continuing():  # checked when it was asked for
             sent = OpenRouterVideoProvider(model=job.model or None).send_body(request)
-    except Exception as e:  # noqa: BLE001 — sent once more already: it fails now
+    except Exception as e:  # noqa: BLE001
         db.rollback()
         db.refresh(job)
-        _show_wait(db, job, False)
-        if isinstance(e, OpenRouterError):
+        typed = isinstance(e, OpenRouterError)
+        if job.provider_job_id or job.status != "sending" or (typed and e.unknown):
+            _wait_for_answer(db, job)  # OpenRouter has it, or may
+            return "sending"
+        if typed and e.in_flight and not last:
+            done, running = _finished_at_openrouter(db)
+            db.execute(update(J).where(J.id == job_id, J.status == "sending").values(
+                status="submitted", updated_at=_now(), next_check_at=_now() + timedelta(seconds=IN_FLIGHT_POLL_SECONDS),
+                context_json={**{k: v for k, v in ctx.items() if k != _SENDING}, _REQUEST: request,
+                              _WAIT: {"since": since, "running": sorted(running), "known": sorted(done)}}))
+            db.commit()
+            return "waiting"
+        _show_wait(db, job, "")
+        if typed:
             job.context_json = {**(job.context_json or {}), "error": e.fields()}
             db.commit()
-        return fail(db, job_id, f"submit failed: {e}")
+        out = fail(db, job_id, f"submit failed: {e}")
+        if typed and e.kind == CREDIT and not e.in_flight and e.reason != TOO_BIG:
+            _fail_line(db, e)
+        return out
     db.refresh(job)
     job.provider_job_id, job.polling_url = sent.job_id, sent.polling_url or ""
     if (sent.raw or {}).get("duration"):
@@ -370,8 +435,19 @@ def _send_waiting(db: Session, job: models.VideoJob) -> str:
         other.context_json = {**other.context_json, _WAIT: w}
     db.commit()
     db.refresh(job)
-    _show_wait(db, job, False)
+    _show_wait(db, job, "")
     return "sent"
+
+
+def _fail_line(db: Session, e: Exception) -> None:
+    """The credit has really run out (or the key's limit): every clip in line
+    would only be refused the same, minutes apart. All fail now."""
+    for job in _line(db):
+        _show_wait(db, job, "")
+        job.context_json = {**{k: v for k, v in job.context_json.items() if k not in (_WAIT, _REQUEST)},
+                            "error": e.fields()}
+        db.commit()
+        fail(db, job.id, f"submit failed: {e}")
 
 
 def _still_wanted(db: Session, job: models.VideoJob) -> bool:
@@ -388,12 +464,14 @@ def _still_wanted(db: Session, job: models.VideoJob) -> bool:
     return pipeline._clip_wanted(job)
 
 
-def _drop_waiting(db: Session, job: models.VideoJob) -> str:
-    """Not wanted any more: nothing is sent or paid for, and nothing else is
-    made in its place."""
+def drop_waiting(db: Session, job: models.VideoJob,
+                 why: str = "Cancelled while waiting for OpenRouter credit; nothing was sent.", *,
+                 tell: bool = True) -> str:
+    """Take a clip out of the line: nothing is sent or paid for, and nothing
+    else is made in its place. `tell`: settle its shot too."""
     job_id = job.id
     res = db.execute(update(models.VideoJob).where(models.VideoJob.id == job_id, _waiting()).values(
-        status="failed", error="Cancelled while waiting for OpenRouter credit; nothing was sent.",
+        status="failed", error=why,
         completed_at=_now(), next_check_at=_now(), updated_at=_now()))
     db.commit()
     if res.rowcount != 1:
@@ -402,7 +480,7 @@ def _drop_waiting(db: Session, job: models.VideoJob) -> str:
     job.next_check_at = job.completed_at  # parked (late_due)
     job.context_json = {k: v for k, v in (job.context_json or {}).items() if k not in (_WAIT, _REQUEST)}
     db.commit()
-    if job.purpose in ("shot", "avatar"):
+    if tell and job.purpose in ("shot", "avatar"):
         from . import pipeline
 
         pipeline.on_waiting_clip_dropped(db, job)
@@ -445,6 +523,9 @@ def check(db: Session, job_id: int) -> str:
         return job.status if job else "missing"
     if is_waiting(job):
         return _wait_step(db, job)
+    if job.status == "sending" and job.provider_job_id:
+        job.status = "submitted"  # OpenRouter has told us it took it: read it like any other
+        db.commit()
     if job.status == "sending":
         started = datetime.fromisoformat((job.context_json or {})[_SENDING])
         until = job.deadline_at if job.uses_webhook else started + SENDING_STALE
@@ -452,7 +533,9 @@ def check(db: Session, job_id: int) -> str:
             job.next_check_at = until
             db.commit()
             return "sending"
-        return fail(db, job_id, "Stopped while this clip was being sent, so OpenRouter may have made it, and "
+        job.context_json = {**(job.context_json or {}), "error": {"kind": "unknown"}}
+        db.commit()
+        return fail(db, job_id, "OpenRouter never said whether it took this clip, so it may have made it, and "
                                 "billed it. It wasn't sent again.")
     from ..providers.openrouter_errors import OpenRouterError
 
@@ -827,11 +910,11 @@ def pending_for(db: Session, *, project_id: int,
             .count())
 
 
-def waiting_for(db: Session, *, project_id: int) -> int:
+def waiting_for(db: Session, *, project_id: int,
+                purposes: tuple[str, ...] = ("shot", "avatar")) -> list[models.VideoJob]:
     """Of pending_for, the clips not sent yet (waiting for credit): nothing
     is billed for one that is cancelled."""
-    return (db.query(models.VideoJob).filter(models.VideoJob.project_id == project_id, _waiting(),
-                                             models.VideoJob.purpose.in_(("shot", "avatar"))).count())
+    return [j for j in _line(db) if j.project_id == project_id and j.purpose in purposes]
 
 
 def fail_stuck_completing(db: Session, limit: int = 50) -> int:

@@ -215,6 +215,7 @@ class OpenRouterVideoProvider(VideoProvider):
         from an earlier try, a lip-sync's included."""
         body = dict(body)
         model = str(body.get("model") or self.model)
+        errors.check_hold(body)
         try:
             data = self._post_video(body, model)
         except httpx.TransportError as e:

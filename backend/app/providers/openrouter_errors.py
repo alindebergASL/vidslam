@@ -24,6 +24,7 @@ tried for one); no other message here does.
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from typing import Optional
 
 import httpx
@@ -62,6 +63,8 @@ class OpenRouterError(ProviderHTTPError):
         # The request itself, kept only with an in-flight-credit error: the
         # clip is sent once more later, exactly as asked (video_jobs).
         self.request: Optional[dict] = None
+        # No answer came, but OpenRouter may have taken the request.
+        self.unknown = False
 
     @property
     def transient(self) -> bool:
@@ -195,12 +198,28 @@ def from_response(r: httpx.Response, what: str = "the clip") -> OpenRouterError:
 def from_transport(e: Exception, what: str = "the clip") -> OpenRouterError:
     """A timeout or a dropped connection: transient. Only a failed connect
     means nothing was sent; after that OpenRouter may have taken the job."""
-    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
+    sent = not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
+    if not sent:
         text = f"OpenRouter couldn't be reached; {what} can be tried again."
     else:
         how = "didn't answer in time" if isinstance(e, httpx.TimeoutException) else "dropped the connection"
         text = f"OpenRouter {how}; {what} may have started at OpenRouter, so check before trying again."
-    return OpenRouterError(text, status_code=0, kind=TRANSIENT, what=what)
+    err = OpenRouterError(text, status_code=0, kind=TRANSIENT, what=what)
+    err.unknown = sent
+    return err
+
+
+# Set while clips wait in line for credit (video_jobs.submit): a new request
+# is made ready but not sent, so it can't take the credit they wait for.
+hold: ContextVar[bool] = ContextVar("openrouter_hold", default=False)
+
+
+def check_hold(body: dict, what: str = "the clip") -> None:
+    if hold.get():
+        e = OpenRouterError(f"Other clips are waiting for OpenRouter credit; {what} waits behind them.",
+                            status_code=402, kind=CREDIT, reason=IN_FLIGHT, what=what)
+        e.request = dict(body)
+        raise e
 
 
 def job_failure(state: str, error: object) -> tuple[str, str]:

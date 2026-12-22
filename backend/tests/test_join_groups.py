@@ -104,7 +104,8 @@ def test_the_spliced_file_plays_as_one(tmp_path, monkeypatch):
 
 def test_a_failed_part_leaves_nothing_behind(tmp_path):
     clips = _clips(tmp_path, 5)
+    (tmp_path / "shot_00_7_join3.mp4").write_bytes(b"x")  # a killed worker's
     clips[4].write_bytes(b"not a video")
     with pytest.raises(RuntimeError, match="join failed"):
         r.join_segments(clips, tmp_path / "loop.mp4", aspect_ratio="16:9", crossfade=0.5)
-    assert [p.name for p in tmp_path.glob("loop_join*")] == []
+    assert [p.name for p in tmp_path.glob("*_join*")] == []

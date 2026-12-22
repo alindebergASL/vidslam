@@ -253,10 +253,12 @@ Hosting and sizing notes: [docs/hosting.md](docs/hosting.md)
   `VIDEO_JOB_TIMEOUT_MINUTES`.
 - **Waiting for credit.** OpenRouter refuses a clip while running clips hold
   the account's credit. The clip then waits as its `video_jobs` row, request
-  included, with no worker held: it's sent once more when one of ours
-  finishes, or after about 5 minutes. Several wait in line, one sent per
-  finished clip. A restart loses nothing, a clip is never sent a third time,
-  and one cancelled while it waits is never sent.
+  included, with no worker held: it's sent when one of ours finishes, or
+  tried about every 5 minutes, for up to 45. The same refusal costs nothing
+  and keeps its place. Several wait in line, one sent per finished clip, and
+  new clips join the end. A restart loses nothing, a clip OpenRouter may have
+  taken is never sent again, and one nobody wants any more (cancelled, its
+  render failed, its shot edited) is never sent.
 - **Spend tracking.** Every paid provider call writes a row to the
   `spend_entries` ledger, attributed to its project and render. Costs come
   from the provider where it reports them: OpenRouter `usage.cost` on chat,

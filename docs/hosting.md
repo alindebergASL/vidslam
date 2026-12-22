@@ -32,8 +32,8 @@ isn't stopped while there's swap left. A server without swap has no such margin:
 the page says it ran out of memory.
 
 Joining a loop's clips needs the most memory. Clips are joined three at a time, so it doesn't grow with the length of
-the loop. Peaks for the longest loop, 12 noisy clips of 5 s at 4K, on 2 CPUs with FFmpeg 6.1 (the production image
-has a newer one, which uses more):
+the loop. In the production image (FFmpeg 7.1, 2 CPUs), the longest loop, 12 noisy clips of 5 s at 4K, reached the
+1.5 GB cap and used at most 63 MB of swap. With FFmpeg 6.1, for comparison:
 
 | Join | Peak memory | Time |
 | --- | --- | --- |

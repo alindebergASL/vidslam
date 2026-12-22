@@ -38,6 +38,12 @@ export function errorText(e: unknown, fallback = "Something went wrong"): string
   return typeof m === "string" && m ? m : fallback;
 }
 
+/** A clip not sent yet (it waits for OpenRouter credit): nothing is billed
+ * if it is cancelled. The server's note on the shot says so. */
+export function waitsForCredit(shot: { status: string; error?: string | null }): boolean {
+  return shot.status === "submitted" && (shot.error ?? "").startsWith("Waiting for OpenRouter credit");
+}
+
 /** The render's "ask first" refusal (409 {code: "seam_jump" | "seam_unmeasured"}), or null. */
 export function seamAskOf(e: unknown): SeamAsk | null {
   if (!(e instanceof ApiError) || e.status !== 409) return null;

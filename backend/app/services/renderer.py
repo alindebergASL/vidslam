@@ -2578,6 +2578,8 @@ def _join_segments(segments: list[Path], dst: Path, *, aspect_ratio: str, crossf
     if len(groups) == 1:
         make(0, len(segments) - 1, dst)
         return dst, _probe_duration(dst)
+    for old in dst.parent.glob("*_join[0-9]*.mp4"):
+        old.unlink(missing_ok=True)  # left by a worker killed in the middle of a join
     parts = [dst.with_name(f"{dst.stem}_join{i}.mp4") for i in range(len(groups))]
     listfile = dst.with_name(f"{dst.stem}_join.txt")
     try:

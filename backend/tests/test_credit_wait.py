@@ -1,6 +1,6 @@
 """A clip OpenRouter won't take because running clips hold the account's
-credit waits as a row, not in a worker: it survives a restart, is sent at
-most once more, takes its turn, and isn't sent (or paid for) once cancelled."""
+credit waits as a row, not in a worker: it survives a restart, is never bought
+twice, takes its turn, and isn't sent (or paid for) once nobody wants it."""
 from __future__ import annotations
 
 import json
@@ -24,12 +24,15 @@ class FakeOpenRouter:
     def __init__(self, router, slots):
         self.slots, self.posts, self.jobs = slots, [], {}
         self.after_accept = None  # called once a clip is accepted
+        self.answer = None  # given instead of any other answer
         router.post(f"{OR}/videos").mock(side_effect=self._post)
         router.get(url__regex=rf"{re.escape(OR)}/videos/v\d+$").mock(side_effect=self._get)
 
     def _post(self, request):
         body = json.loads(request.content)
         self.posts.append(body)
+        if self.answer is not None:
+            return self.answer
         if sum(st == "in_progress" for st in self.jobs.values()) >= self.slots:
             return SEEN[0][0]
         jid = f"v{len(self.jobs) + 1}"
@@ -99,14 +102,15 @@ def test_a_waiting_clip_holds_no_worker_and_is_sent_as_it_was(auth_client, live_
     fake, pid = _render(auth_client, live_video)
     rows = _rows(project_id=pid)
     waiting = rows[1:]
+    assert len(fake.posts) == 2  # the third clip on joins the line without being sent
     assert len(rows) >= 2 and rows[0].provider_job_id == "v1"
     assert all(video_jobs.is_waiting(r) for r in waiting) and len(_notes(auth_client, pid)) == len(waiting)
     first_try = fake.posts[1]
     clock(times=3)
-    assert len(fake.posts) == len(rows)  # nothing sent while the credit is held
+    assert len(fake.posts) == 2  # nothing sent while the credit is held
     fake.finish("v1")
     clock()
-    assert fake.posts[len(rows)] == first_try  # the same request, callback address and all
+    assert fake.posts[2] == first_try  # the same request, callback address and all
     again = _rows(project_id=pid)[1]
     assert again.provider_job_id == "v2" and again.status == "submitted"
     assert not {"request", "credit_wait"} & set(again.context_json)
@@ -126,41 +130,53 @@ def test_the_whole_video_is_made_with_credit_for_one_clip_at_a_time(auth_client,
         assert _hook(auth_client, row.callback_token, f"v{i}").status_code == 204
         clock()
     assert _status(auth_client, pid)["latest_render"]["status"] == "completed"
-    assert fake.accepted() == n and len(fake.posts) == 2 * n - 1  # each paid once
+    assert fake.accepted() == n and len(fake.posts) == n + 1  # each paid once
 
 
-def test_with_nothing_finishing_it_is_sent_after_five_minutes_and_only_once(auth_client, live_video, clock):  # noqa: F811
+def test_with_nothing_finishing_it_is_tried_every_five_minutes_then_fails(auth_client, live_video, clock):  # noqa: F811
+    """A refusal costs nothing, so the clip keeps its place; after 45 minutes
+    its next try is the last."""
     fake, pid = _render(auth_client, live_video)
-    n = len(fake.posts)
     clock(times=300 // STEP)
-    assert len(fake.posts) == n
+    assert len(fake.posts) == 2
     clock(times=4)
-    assert len(fake.posts) == n + 1  # its one resend, refused again
+    assert len(fake.posts) == 3 and _status(auth_client, pid)["latest_render"]["status"] == "generating_shots"
+    row = _rows(project_id=pid)[1]
+    assert row.status == "submitted" and _notes(auth_client, pid)
+    clock(seconds=300, times=10)
+    assert _rows(id=row.id)[0].status == "failed"
     st = _status(auth_client, pid)
-    assert st["latest_render"]["status"] == "failed"
+    assert st["latest_render"]["status"] == "failed" and fake.accepted() == 1
     assert any("held by jobs still running" in (s["error"] or "") for s in st["shots"])
 
 
 def test_a_clip_that_had_already_finished_frees_nothing(auth_client, live_video, clock):  # noqa: F811
-    """Our row hasn't heard yet that j1 is done; the 402 came all the same."""
+    """Our row hasn't heard yet that v1 is done; the 402 came all the same,
+    so v1 can't be what frees the credit."""
     fake = FakeOpenRouter(live_video, 1)
-    fake.after_accept = lambda jid: fake.jobs.update({jid: "completed"}) if jid == "v1" else None
-    real = fake._post
+    fake.jobs["v0"] = "in_progress"  # another app on the account holds it
+    ids = _studio(1)
+    from app import models
+    from app.db import SessionLocal
 
-    def post(request):
-        if len(fake.posts) == 1:  # the second clip: refused though j1 is finished
-            fake.posts.append(json.loads(request.content))
-            return SEEN[0][0]
-        return real(request)
+    with SessionLocal() as db:
+        db.add(models.VideoJob(purpose="studio", ref_id=0, provider="openrouter", provider_job_id="v9",
+                               status="submitted", deadline_at=_rows(id=ids[0])[0].deadline_at,
+                               next_check_at=_rows(id=ids[0])[0].next_check_at + timedelta(days=1)))
+        db.commit()
+    fake.jobs["v9"] = "completed"
+    n = len(fake.posts)
+    clock(times=5)
+    assert len(fake.posts) == n and _sent(ids) == [False]
 
-    live_video.post(f"{OR}/videos").mock(side_effect=post)
-    from app.services import video_jobs
 
-    pid = _planned(auth_client)
-    auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
-    row = _rows(project_id=pid)[1]
-    wait = row.context_json[video_jobs._WAIT]
-    assert wait["known"] == [_rows(project_id=pid)[0].id] and wait["running"] == []
+def test_the_line_sees_a_finish_among_more_than_ten_running_clips(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 13)
+    ids = _studio(14)
+    assert _sent(ids) == [True] * 13 + [False]
+    fake.finish("v12")
+    clock(times=3)
+    assert _sent(ids)[-1] is True
 
 
 # ---------- cancel while waiting ----------
@@ -252,8 +268,9 @@ def test_a_worker_killed_while_sending_never_sends_again(auth_client, live_video
     row = _rows(project_id=pid)[1]
     assert row.status == "sending" and fake.accepted() == 2 and len(fake.posts) == n + 1
     clock(times=8)
-    same = [b for b in fake.posts if b["prompt"] == fake.posts[1]["prompt"]]
-    assert len(same) == 2  # its first try and its one resend, never a third
+    same = [b for b in fake.posts if b["callback_url" if webhook else "prompt"] ==
+            fake.posts[1]["callback_url" if webhook else "prompt"]]
+    assert len(same) == 2  # its refused try and its one real send, never another
     if webhook:
         # The clip isn't lost: OpenRouter's callback still completes it.
         assert _hook(auth_client, row.callback_token, "v2").status_code == 204
@@ -318,10 +335,10 @@ def test_two_waiting_clips_take_turns_one_per_finished_clip(auth_client, live_vi
     fake.finish("v2")
     clock(times=4)
     assert _sent(ids) == [True, True, True, False]  # one freed: only the first in line went
-    assert len(fake.posts) == 5
+    assert len(fake.posts) == 4
     fake.finish("v1")
     clock(times=2)
-    assert _sent(ids) == [True] * 4 and len(fake.posts) == 6
+    assert _sent(ids) == [True] * 4 and len(fake.posts) == 5
     assert all(_rows(id=i)[0].status in ("submitted", "completed") for i in ids)
 
 
@@ -331,7 +348,7 @@ def test_two_clips_finishing_together_free_both_waiting(auth_client, live_video,
     fake.finish("v1")
     fake.finish("v2")
     clock(times=2)
-    assert _sent(ids) == [True] * 4 and len(fake.posts) == 6
+    assert _sent(ids) == [True] * 4 and len(fake.posts) == 5
 
 
 def test_the_line_moves_on_when_its_first_clip_is_cancelled(auth_client, live_video, clock):  # noqa: F811
@@ -345,7 +362,7 @@ def test_the_line_moves_on_when_its_first_clip_is_cancelled(auth_client, live_vi
         db.commit()
     fake.finish("v1")
     clock(times=2)
-    assert _sent(ids) == [True, False, True] and len(fake.posts) == 4
+    assert _sent(ids) == [True, False, True] and len(fake.posts) == 3
 
 
 # ---------- lip-sync, Ambient, hook lab ----------
@@ -384,9 +401,12 @@ def test_a_talking_head_that_waited_never_falls_back_to_the_video_model(auth_cli
     fake, pid = _talking(auth_client, monkeypatch, live_video, 1)
     if cancelled:
         auth_client.post(f"/api/projects/{pid}/cancel")
-    clock(times=300 // STEP + 3)
+    clock(times=2)
+    if not cancelled:
+        clock(seconds=300, times=11)
     assert _rows(project_id=pid, purpose="shot") == [] and fake.accepted() == 1
-    assert len(fake.posts) == (2 if cancelled else 3)
+    if cancelled:
+        assert len(fake.posts) == 2
     shot = next(s for s in _status(auth_client, pid)["shots"] if s["shot_type"] == "talking_head")
     assert shot["status"] == "failed"
 
@@ -451,3 +471,214 @@ def test_stopping_one_waiting_opening_leaves_the_other(auth_client, live_video, 
     fake.finish("v1")
     clock(times=2)
     assert _sent([r.id for r in rows]) == [False, True] and fake.accepted() == 2
+
+
+# ---------- the line never buys what nobody wants ----------
+
+
+def test_a_failed_render_takes_its_waiting_clips_with_it(auth_client, live_video, clock):  # noqa: F811
+    from app import models
+    from app.db import SessionLocal
+
+    fake, pid = _render(auth_client, live_video)
+    with SessionLocal() as db:
+        db.query(models.Render).filter_by(project_id=pid).update({"status": "failed"})
+        db.commit()
+    fake.finish("v1")
+    clock(times=4)
+    assert fake.accepted() == 1 and all(r.status == "failed" for r in _rows(project_id=pid)[1:])
+
+
+def _rerolled(auth_client, live_video, monkeypatch):  # noqa: F811
+    """A finished video with one shot's re-roll waiting for credit."""
+    from app.providers.mock_video import get_singleton
+    from app.services import pipeline
+
+    real = pipeline.get_video
+    monkeypatch.setattr(pipeline, "get_video", lambda *a: get_singleton())
+    pid = _planned(auth_client)
+    auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+    monkeypatch.setattr(pipeline, "get_video", real)
+    fake = FakeOpenRouter(live_video, 1)
+    _studio(1)
+    shot = _status(auth_client, pid)["shots"][0]
+    assert auth_client.post(f"/api/projects/{pid}/shots/{shot['id']}/regenerate").status_code == 202
+    row = _rows(project_id=pid, ref_id=shot["id"])[-1]
+    assert not row.provider_job_id and _status(auth_client, pid)["project_status"] == "regenerating"
+    return fake, pid, shot, row
+
+
+def _clip_of(shot_id):
+    from app import models
+    from app.db import SessionLocal
+
+    with SessionLocal() as db:
+        s = db.get(models.VideoShot, shot_id)
+        return s.status, s.clip_path
+
+
+def test_cancelling_a_waiting_reroll_gives_the_old_clip_and_the_project_back(auth_client, live_video, clock,  # noqa: F811
+                                                                              monkeypatch):
+    fake, pid, shot, row = _rerolled(auth_client, live_video, monkeypatch)
+    said = auth_client.post(f"/api/projects/{pid}/cancel").json()
+    assert said["action"] == "released" and said["clips_in_flight"] == 0
+    st = _status(auth_client, pid)
+    assert st["project_status"] == "completed" and st["shots"][0]["status"] == "completed"
+    assert _clip_of(shot["id"])[1]  # the clip it was to replace
+    fake.finish("v1")
+    clock(times=30)
+    assert fake.accepted() == 1 and _rows(id=row.id)[0].status == "failed"
+
+
+def test_a_waiting_reroll_is_dropped_once_its_project_moves_on(auth_client, live_video, clock, monkeypatch):  # noqa: F811
+    from app import models
+    from app.db import SessionLocal
+
+    fake, pid, shot, row = _rerolled(auth_client, live_video, monkeypatch)
+    with SessionLocal() as db:
+        db.query(models.VideoProject).filter_by(id=pid).update({"status": "cancelled"})
+        db.commit()
+    fake.finish("v1")
+    clock(times=2)
+    assert fake.accepted() == 1 and _clip_of(shot["id"])[0] == "completed"
+
+
+def test_a_shot_edited_while_it_waits_is_bought_once_as_it_is_now(auth_client, live_video, clock):  # noqa: F811
+    from app import models
+    from app.db import SessionLocal
+
+    fake, pid = _render(auth_client, live_video)
+    rows = _rows(project_id=pid)
+    with SessionLocal() as db:
+        db.get(models.VideoShot, rows[1].ref_id).prompt = "a green door"
+        db.commit()
+    n = 1
+    for _ in range(len(rows) + 2):
+        for jid in [j for j, st in fake.jobs.items() if st == "in_progress"]:
+            fake.finish(jid)
+            r = next(r for r in _rows(project_id=pid) if r.provider_job_id == jid)
+            _hook(auth_client, r.callback_token, jid)
+        clock()
+        n = fake.accepted()
+    assert n == len(rows)  # as many clips bought as there are shots
+    assert sum("a green door" in b["prompt"] for b in fake.posts) >= 1
+    assert _status(auth_client, pid)["latest_render"]["status"] == "completed"
+
+
+def test_a_retry_asks_again_for_an_edited_shot_instead_of_taking_the_old_request(auth_client, live_video, clock):  # noqa: F811
+    from app import models
+    from app.db import SessionLocal
+
+    fake, pid = _render(auth_client, live_video)
+    old = _rows(project_id=pid)[1]
+    auth_client.post(f"/api/projects/{pid}/cancel")
+    with SessionLocal() as db:
+        db.get(models.VideoShot, old.ref_id).prompt = "a green door"
+        db.commit()
+    assert auth_client.post(f"/api/projects/{pid}/retry").status_code == 202
+    assert _rows(id=old.id)[0].status == "failed"
+    new = _rows(project_id=pid, ref_id=old.ref_id)[-1]
+    assert new.id != old.id and "a green door" in new.context_json["request"]["prompt"]
+
+
+# ---------- its place in line ----------
+
+
+def test_a_new_clip_joins_the_line_instead_of_taking_the_freed_credit(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+    ids = _studio(2)
+    fake.finish("v1")
+    late = _studio(1)  # asked for right then, before the line is looked at
+    assert len(fake.posts) == 2 and _sent(ids + late) == [True, False, False]
+    clock(times=2)
+    assert _sent(ids + late) == [True, True, False]
+
+
+def test_a_clip_refused_again_keeps_its_place(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+    ids = _studio(3)
+    fake.finish("v1")
+    fake.jobs["v90"] = "in_progress"  # another app on the account was quicker
+    clock(times=2)
+    assert _sent(ids) == [True, False, False]
+    fake.finish("v90")
+    clock(times=300 // STEP + 2)
+    assert _sent(ids) == [True, True, False]
+
+
+# ---------- no answer, and no credit ----------
+
+
+@pytest.mark.parametrize("first_send", [True, False])
+def test_a_clip_whose_answer_was_lost_is_kept_when_openrouter_made_it(auth_client, live_video, clock, first_send):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+
+    def lose(jid):
+        fake.after_accept = None
+        raise httpx.ReadTimeout("slow")
+
+    if first_send:
+        fake.after_accept = lose
+        jid_row = _studio(1)[0]
+        jid = "v1"
+    else:
+        jid_row = _studio(2)[1]
+        fake.finish("v1")
+        fake.after_accept = lose
+        clock()
+        jid = "v2"
+    n = len(fake.posts)
+    row = _rows(id=jid_row)[0]
+    assert row.status == "sending"
+    clock(times=5)
+    assert len(fake.posts) == n
+    assert _hook(auth_client, row.callback_token, jid).status_code == 204
+    row = _rows(id=jid_row)[0]
+    assert row.status == "completed" and row.cost_usd == 0.25 and row.provider_job_id == jid
+
+
+def test_a_clip_that_never_reached_openrouter_just_fails(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+    ids = _studio(2)
+    fake.finish("v1")
+    live_video.post(f"{OR}/videos").mock(side_effect=httpx.ConnectError("down"))
+    clock()
+    assert _rows(id=ids[1])[0].status == "failed"
+
+
+def test_a_talking_head_whose_answer_was_lost_is_not_bought_again_as_a_video(auth_client, monkeypatch, live_video,  # noqa: F811
+                                                                              clock):
+    fake, pid = _talking(auth_client, monkeypatch, live_video, 1)
+    row = _rows(project_id=pid, purpose="avatar")[0]
+    fake.finish("v1")
+
+    def lose(jid):
+        raise httpx.ReadTimeout("slow")
+
+    fake.after_accept = lose
+    clock()
+    assert _rows(id=row.id)[0].status == "sending"
+    clock(seconds=3600)
+    assert _rows(id=row.id)[0].status == "failed"
+    assert _rows(project_id=pid, purpose="shot") == [] and fake.accepted() == 2
+
+
+def test_out_of_credit_fails_the_whole_line_at_once(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+    ids = _studio(4)
+    n = len(fake.posts)
+    fake.finish("v1")
+    fake.answer = SEEN[2][0]
+    clock()
+    rows = [_rows(id=i)[0] for i in ids[1:]]
+    assert all(r.status == "failed" and "credit has run out" in r.error for r in rows)
+    assert len(fake.posts) == n + 1
+
+
+def test_a_clip_too_dear_for_the_credit_fails_alone(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+    ids = _studio(3)
+    fake.finish("v1")
+    fake.answer = SEEN[1][0]
+    clock()
+    assert [_rows(id=i)[0].status for i in ids[1:]] == ["failed", "submitted"]

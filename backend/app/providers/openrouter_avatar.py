@@ -60,6 +60,7 @@ class OpenRouterAvatarProvider:
         heygen = {k: v for k, v in {"voice_id": voice_id, "motion_prompt": motion_prompt}.items() if v}
         if heygen:
             body["provider"] = {"options": {"heygen": heygen}}
+        errors.check_hold(body, "the talking-head clip")
         try:
             with httpx.Client(timeout=120.0) as client:
                 r = client.post(f"{self._base}/videos", headers=self._headers(), json=body)
