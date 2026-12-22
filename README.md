@@ -573,9 +573,12 @@ TIMEOUT=600 make verify-up               # extend the /health wait
 
 ### CI
 
-`.github/workflows/ci.yml` runs on every push/PR: a **backend** job (ruff lint
-→ `pytest` → `python -m scripts.smoke`, with ffmpeg installed) and a
-**frontend** job (`npm run build`, which type-checks). Both run fully mocked, so
+`.github/workflows/ci.yml` runs on every pull request commit and every push to
+main. The **backend** tests are split over six runners, and again over six
+against Postgres (**backend-postgres**); `TEST_SHARD=2/6 pytest` runs one part
+locally. **backend-checks** has the ruff lint, the clean-deployment tests and
+`python -m scripts.smoke`; **frontend** type-checks, tests and builds; and
+**ui-smoke** walks the built app in a browser. All of it runs fully mocked, so
 no provider secrets are needed in CI.
 
 ---
