@@ -341,6 +341,18 @@ def _refuse_while_composing(db: Session, project: models.VideoProject) -> None:
         raise HTTPException(409, "Already making this video")
 
 
+def _refuse_reroll_while_composing(db: Session, project: models.VideoProject) -> None:
+    """409 while the video is being put together, or waits for it: a re-roll
+    blanks its shot's clip, and on its own queue it would no longer wait
+    for the compose that still needs that clip. (While the shots are still
+    being made a re-roll is fine: the compose waits for every clip.)"""
+    R = models.Render
+    statuses = {st for (st,) in db.query(R.status).filter(R.project_id == project.id)}
+    composing = bool(statuses & {"rendering", "composing"})
+    if composing or (project.status == "generating" and "generating_shots" not in statuses):
+        raise HTTPException(409, "This video is being put together. Re-roll the shot when it's done.")
+
+
 @router.post("/projects/{project_id}/cancel")
 def cancel_render(project_id: int, db: Session = Depends(get_db)) -> dict:
     """Signal the running pipeline to stop at the next cooperative checkpoint.
@@ -620,6 +632,7 @@ def regenerate_shots_bulk(
     if not targets:
         raise HTTPException(422, "no regenerable shots in the selection")
     _refuse_while_hook_lab(db, project_id)
+    _refuse_reroll_while_composing(db, project)
     _refuse_stale_voice_reroll(db, project, [s for s in project.shots if s.id in set(targets)])
     provider_gate.require_project(db, project, shot_ids=set(targets))
     _check_shot_prompts([s for s in project.shots if s.id in set(targets)])
@@ -686,6 +699,7 @@ def regenerate_shot(
     # made from the scene picture on the Ambient page, never re-rolled here.
     _refuse_ambient(shot.project)
     _refuse_while_hook_lab(db, project_id)
+    _refuse_reroll_while_composing(db, shot.project)
     _refuse_stale_voice_reroll(db, shot.project, [shot], recompose=recompose)
     provider_gate.require_model("video", shot.model_override or None, db)
     _check_shot_prompts([shot])

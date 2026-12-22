@@ -115,7 +115,9 @@ def test_required_queue_refuses_inline_and_reports_not_ready(auth_client, monkey
     assert r.status_code == 503 and "QUEUE_MODE=required" in r.json()["detail"]
     ready = auth_client.get("/readyz")
     assert ready.status_code == 503
-    assert ready.json()["checks"]["queue"] == {"mode": "required", "redis": False, "workers": 0, "ok": False}
+    assert ready.json()["checks"]["queue"] == {
+        "mode": "required", "redis": False, "workers": 0,
+        "unserved": ["default", "director", "inspect", "render"], "ok": False}
 
 
 def test_auto_queue_is_ready_without_redis(auth_client):

@@ -517,6 +517,9 @@ def test_cancel_during_the_compose_ends_the_render_cancelled(auth_client, monkey
             db.query(models.Render).filter(models.Render.project_id == sid,
                                            models.Render.status == "rendering").update(
                 {"status": "cancelled"}, synchronize_session=False)
+            # As POST /projects/{id}/cancel, which writes both together.
+            db.query(models.VideoProject).filter(models.VideoProject.id == sid).update(
+                {"status": "cancelled"}, synchronize_session=False)
             db.commit()
         finally:
             db.close()

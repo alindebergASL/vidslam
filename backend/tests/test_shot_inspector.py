@@ -487,7 +487,7 @@ def test_with_redis_the_check_goes_on_its_own_low_priority_queue(auth_client, mo
     assert list(made) == [q.LOW_QUEUE] == ["inspect"]
     assert made["inspect"].jobs and made["inspect"].jobs[0][0] == "inspect_take_job"
     compose = Path(__file__).resolve().parents[2] / "docker-compose.yml"
-    assert "default inspect" in compose.read_text()  # workers drain "inspect" after "default"
+    assert "default director inspect" in compose.read_text()  # workers drain "inspect" after "default"
 
 
 # ---------- adult mode ----------

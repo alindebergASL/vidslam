@@ -86,7 +86,7 @@ from sqlalchemy.orm import Session
 
 from .. import models
 from ..config import get_settings
-from . import sound_clips, sound_studio, story_script
+from . import disk, sound_clips, sound_studio, story_script
 from .sound_studio import RENDER_KEY, TASK_KEY
 from .story_script import StoryDoc
 
@@ -1334,15 +1334,11 @@ def story_root(story_id: int) -> Path:
 
 
 def disk_free(story_id: int) -> int:
-    path = story_root(story_id)
-    while not path.exists() and path != path.parent:
-        path = path.parent
-    return int(shutil.disk_usage(path).free)
+    return disk.free_bytes(story_root(story_id))
 
 
 def disk_message(need: int, free: int) -> str:
-    return (f"Not enough disk space to render: about {need / 1e9:.1f} GB is needed and {free / 1e9:.1f} GB is "
-            "free. Delete stories you no longer need, or ask for more space.")
+    return disk.message(need, free, "Delete stories you no longer need, or ask for more space.")
 
 
 def in_flight_message(story: models.SoundStory) -> str:

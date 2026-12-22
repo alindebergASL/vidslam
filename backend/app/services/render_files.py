@@ -55,6 +55,29 @@ def drop_scratch(project_dir: Path, render_id: int) -> None:
     shutil.rmtree(project_dir / f"{SCRATCH_PREFIX}{render_id}", ignore_errors=True)
 
 
+# An Ambient render works in the scene's own folder: its unfinished output.
+_AMBIENT_OUTPUT = ("final.mp4", "final_level.mp4", "thumb.jpg")
+
+
+def _ambient_leftovers(folder: Path) -> list[Path]:
+    return [p for pattern in (*_SCRATCH, *_AMBIENT_OUTPUT) for p in folder.glob(pattern) if p.is_file()]
+
+
+def ambient_leftover_bytes(folder: Path) -> int:
+    """What a stopped or killed Ambient render left in the scene's folder."""
+    return sum(p.stat().st_size for p in _ambient_leftovers(folder))
+
+
+def drop_ambient_leftovers(folder: Path) -> None:
+    """Remove what a stopped or failed Ambient render left: nearly the whole
+    video, which would otherwise take the room its own retry needs."""
+    for p in _ambient_leftovers(folder):
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            log.warning("couldn't remove %s", p)
+
+
 def finalize(db: Session, render: models.Render, final_path: Path, thumb_path: Optional[Path]) -> None:
     """Version the outputs for `render`, mirror to S3, clean scratch.
     Sets render.final_video_path / thumbnail_path. Call prune() after the

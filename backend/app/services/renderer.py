@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -170,7 +171,7 @@ def _run(cmd: list[str], timeout: Optional[float] = None,
         return _run_watched(cmd, timeout, should_stop, stall)
     if should_stop is None:
         rc, out, err = _run_parts(cmd, timeout)
-        return rc, out + err
+        return rc, _killed(rc, out + err)
     deadline = None if timeout is None else time.monotonic() + timeout
 
     def _asked_to_stop() -> bool:
@@ -188,7 +189,7 @@ def _run(cmd: list[str], timeout: Optional[float] = None,
         while True:
             try:
                 out, err = proc.communicate(timeout=1.0)
-                return proc.returncode, (out or "") + (err or "")
+                return proc.returncode, _killed(proc.returncode, (out or "") + (err or ""))
             except subprocess.TimeoutExpired:
                 pass
             stop = _asked_to_stop()
@@ -260,7 +261,21 @@ def _run_watched(cmd: list[str], timeout: Optional[float], should_stop: Optional
             r.join(timeout=5)
     if answer is not None:
         return answer[0], answer[1] + "\n" + "".join(errs[-40:])
-    return proc.returncode, "".join(errs)
+    return proc.returncode, _killed(proc.returncode, "".join(errs))
+
+
+# The system ended FFmpeg (SIGKILL; our own stops and timeouts answer -1 to
+# -3 instead): in practice, the worker's memory limit.
+KILLED = ("it ran out of memory on this server. Try 1080p instead of 4K, or a shorter loop or video, "
+          "or ask for more memory.")
+
+
+def _killed(rc: int, log: str) -> str:
+    """`log`, or plain words in its place when the system killed the command."""
+    if rc != -9:
+        return log
+    logging.getLogger("avs.renderer").error("ffmpeg was killed by the system: %s", log[-2000:])
+    return KILLED
 
 
 def _run_parts(cmd: list[str], timeout: Optional[float] = None) -> tuple[int, str, str]:

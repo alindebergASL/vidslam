@@ -49,8 +49,32 @@ services:
     depends_on:
       redis:
         condition: service_healthy
-    # "inspect" (advisory clip checks) is listed last: RQ drains queues in order.
-    command: rq worker --url redis://redis:6379/0 default inspect
+    # RQ drains queues in order: "inspect" (advisory clip checks) is last,
+    # "director" is reserved (nothing queues there yet).
+    command: rq worker --url redis://redis:6379/0 default director inspect
+
+  # Whole-video renders (backend/app/workers/queue.py RENDER_JOBS), one at a
+  # time, so a long render never holds up the other jobs. Keep it to one
+  # process: two composes at once could run out of memory, and would write
+  # the same project's files.
+  render-worker:
+    build:
+      context: ./backend
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////data/app.db}
+      DATA_DIR: ${DATA_DIR:-/data}
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - ./data:/data
+      - ./backend:/app
+    depends_on:
+      redis:
+        condition: service_healthy
+    # Half the usual CPU weight: when the CPUs are busy, the site and the
+    # other jobs go first. An idle machine still gives renders everything.
+    cpu_shares: 512
+    command: rq worker --url redis://redis:6379/0 render
 
   frontend:
     build:
