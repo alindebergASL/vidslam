@@ -45,7 +45,7 @@ from ..schemas.ambient import (
     SoundPresetOut,
 )
 from ..schemas.api import RenderOut, ShotOut
-from . import alerts, events, loop_health, loop_point, render_files, storage
+from . import alerts, disk, events, loop_health, loop_point, render_files, storage
 from .image_settings import best_image_settings
 from .model_registry import active_model as _active_model
 from .model_registry import switched_off as _switched_off
@@ -53,6 +53,7 @@ from .provider_keys import ProviderUnavailable as _ProviderUnavailable
 from .renderer import (
     MUSIC_JOIN_CROSSFADE,
     AmbientRenderInputs,
+    RenderStopped,
     _dims_for_aspect,
     best_frame,
     compose_ambient,
@@ -2372,11 +2373,37 @@ def _finalize_generation(
         events.ambient_seam_event(db, project, treatment)
         db.commit()
     elif render_after:
-        from ..workers.jobs import render_ambient_job
-        from ..workers.queue import enqueue
+        _queue_batch_render(db, project)
 
-        # No claim token: the job knows a batch queued it (nobody was asked).
-        enqueue(render_ambient_job, project.id)
+
+def _queue_batch_render(db: Session, project: models.VideoProject) -> None:
+    """Queue a batch scene's render with the scene claimed, as POST /render
+    does: the render may wait on its own queue, and a Generate meanwhile
+    would replace the clips it needs. The token's prefix tells the job a
+    batch queued it (nobody was asked about the join)."""
+    from ..workers.jobs import render_ambient_job
+    from ..workers.queue import enqueue
+
+    P = models.VideoProject
+    token = BATCH_CLAIM + secrets.token_hex(12)
+    claimed = (db.query(P).filter(P.id == project.id, P.status == "planned")
+               .update({"status": "generating", "claim_token": token, "queue_job_id": ""},
+                       synchronize_session=False))
+    db.commit()
+    if not claimed:
+        log.info("batch scene %s was taken before its render was queued; not rendering it", project.id)
+        return
+    mine = (P.id == project.id, P.status == "generating", P.claim_token == token)
+    try:
+        job_id = enqueue(render_ambient_job, project.id, claim_token=token)
+    except Exception:
+        db.query(P).filter(*mine).update({"status": "planned", "claim_token": ""}, synchronize_session=False)
+        db.commit()
+        raise
+    # For Cancel and the sweeper, as _record_queue_entry (api/ambient.py).
+    db.query(P).filter(P.id == project.id, P.status == "generating").update(
+        {"queue_job_id": str(job_id or "")[:80]}, synchronize_session=False)
+    db.commit()
 
 
 def _fail_generation(db: Session, project_id: int, e: Exception) -> None:
@@ -2494,8 +2521,9 @@ def _resume_point(project: models.VideoProject) -> Optional[tuple[dict, list[mod
     return chain, segs, index
 
 
-def resume_info(project: models.VideoProject, cfg: AmbientConfig) -> Optional[LoopResumeOut]:
-    """What resuming would do and about what it still buys (rate card)."""
+def _resume_clips(project: models.VideoProject, cfg: AmbientConfig):
+    """(chain, plan, segs, index, variant, takes, clip seconds still to make)
+    of a failed loop, or None."""
     point = _resume_point(project)
     if point is None:
         return None
@@ -2505,6 +2533,26 @@ def resume_info(project: models.VideoProject, cfg: AmbientConfig) -> Optional[Lo
     if not segs:
         index = 0  # this take hasn't started: every clip of it is still to make
     seconds = float(sum(plan.segments[index:]) + sum(plan.segments) * (k - variant - 1))
+    return chain, plan, segs, index, variant, k, seconds
+
+
+def resume_clip_cost(project: models.VideoProject, cfg: AmbientConfig) -> tuple[str, float]:
+    """(video model, rate-card cost of the loop clips a resume still makes)."""
+    got = _resume_clips(project, cfg)
+    if got is None:
+        return "", 0.0
+    _, plan, *_, seconds = got
+    if plan.strategy == "drift":
+        return plan.model, 0.0
+    return plan.model, round(seconds * _video_rate(plan.model), 4)
+
+
+def resume_info(project: models.VideoProject, cfg: AmbientConfig) -> Optional[LoopResumeOut]:
+    """What resuming would do and about what it still buys (rate card)."""
+    got = _resume_clips(project, cfg)
+    if got is None:
+        return None
+    chain, plan, segs, index, variant, k, seconds = got
     cost = seconds * _video_rate(plan.model)
     if cfg.variety == "day_night" and plan.first_frame_still:
         cost += reference_still_cost(cfg) * ((k - variant - 1) + (0 if segs else 1))
@@ -3069,6 +3117,7 @@ SEAM_UNMEASURED_MESSAGE = ("Not rendered: the loop clip's join couldn't be measu
 # the job: its request already passed the gate, so it counts as accepted.
 SEAM_ACCEPTED_CLAIM = "seam:ok:"
 SEAM_ASK_CLAIM = "seam:ask:"
+BATCH_CLAIM = "batch:"  # queued by a batch after its loop was made: nobody was asked
 
 
 def render_claim_token(accept_seam: bool) -> str:
@@ -3117,6 +3166,48 @@ def _stop_for_seam(db: Session, project: models.VideoProject, render: models.Ren
     return render
 
 
+# What a finished Ambient video takes per second, before this scene has one
+# to go by: hours exported at 1080p came to 2.8-6.3 GB, so the middle of
+# that. 4K takes about 3x (the same take rendered at both: 2.8x).
+RENDER_BYTES_PER_SECOND = {"1080p": 1_250_000, "4k": 3_750_000}
+RENDER_SPACE_FACTOR = 3
+RENDER_SPACE_SPARE = 1_000_000_000
+_RENDERED = re.compile(r"\btotal=(\d+)s res=(\S+)")
+
+
+class NoRenderSpace(RuntimeError):
+    """Too little free disk for this render: nothing was started."""
+
+
+def expected_render_bytes(db: Session, project: models.VideoProject) -> int:
+    """About how large the scene's finished video will be: its newest
+    render's size per second at the same resolution when that file is still
+    here, else RENDER_BYTES_PER_SECOND."""
+    seconds = float(project.target_duration_seconds or 0)
+    resolution = _config_of(project).output_resolution
+    R = models.Render
+    for r in (db.query(R).filter(R.project_id == project.id, R.status == "completed")
+              .order_by(R.id.desc()).limit(5)):
+        made = _RENDERED.search((r.render_log or "").split("\n", 1)[0])
+        path = Path(r.final_video_path) if r.final_video_path else None
+        if made and made.group(2) == resolution and int(made.group(1)) > 0 and path and path.is_file():
+            return int(path.stat().st_size / int(made.group(1)) * seconds)
+    return int(RENDER_BYTES_PER_SECOND.get(resolution, RENDER_BYTES_PER_SECOND["1080p"]) * seconds)
+
+
+def require_render_space(db: Session, project: models.VideoProject) -> None:
+    """Raise NoRenderSpace, in plain words, unless there's room for
+    RENDER_SPACE_FACTOR times the finished video plus RENDER_SPACE_SPARE."""
+    need = RENDER_SPACE_FACTOR * expected_render_bytes(db, project) + RENDER_SPACE_SPARE
+    # What a killed render left behind counts as free: this one writes over it.
+    folder = storage.render_subdir(project.id)
+    free = disk.free_bytes(folder) + render_files.ambient_leftover_bytes(folder)
+    if free < need:
+        raise NoRenderSpace(disk.message(
+            need, free, "Delete scenes, projects or stories you no longer need, make a shorter video, "
+                        "or ask for more space."))
+
+
 def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
                  batch: bool = False) -> models.Render:
     """Tile the loop clip to the full target duration under the music bed.
@@ -3132,6 +3223,21 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
     in its error (no failure event, no alert). A batch render also stops
     and asks when the join can't be measured at all (SEAM_UNMEASURED_MESSAGE)."""
     from .pipeline import RenderCancelled, _check_cancel, _music_path_if_any
+
+    def _cancel_requested(render_id: int) -> bool:
+        # Asked once a second while each ffmpeg step runs (the Cancel
+        # button writes status "cancelled" from another request). A
+        # short-lived session from the pool and one primary-key read: cheap
+        # next to the ffmpeg step, and the render's own session isn't
+        # shared with the watcher thread.
+        from ..db import SessionLocal
+
+        probe = SessionLocal()
+        try:
+            fresh = probe.get(models.Render, render_id)
+            return bool(fresh is not None and fresh.status == "cancelled")
+        finally:
+            probe.close()
 
     project = db.get(models.VideoProject, project_id)
     if project is None or project.mode != AMBIENT_MODE:
@@ -3174,6 +3280,9 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
 
     try:
         _check_cancel(db, render)
+        # Asked again here: a batch never asked, and the disk may have
+        # filled while this render waited its turn.
+        require_render_space(db, project)
         if cfg.source == "video" and loop_health.unmeasured(project):
             loop_health.measure_quietly(db, project.id)  # local, a few seconds
             db.refresh(project)
@@ -3224,6 +3333,7 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
                 loop_out=float(lp["out"]) if lp else None,
                 loop_usable_end=(float(lp["usable_end"]) if lp and lp.get("usable_end") is not None else None),
                 intro=bool(lp and lp.get("intro", True)),
+                should_stop=lambda: _cancel_requested(render.id),
             )
         )
         _check_cancel(db, render)
@@ -3244,6 +3354,9 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
             f"res={cfg.output_resolution} overlays={overlay_summary(cfg) or 'none'} "
             f"seam={treatment['verdict'] or ('drift' if treatment['basis'] == 'drift' else 'unmeasured')} "
             f"blend={seam:g}s" + (f" loop={float(lp['in']):g}-{float(lp['out']):g}s" if lp else "")
+            + (f" audio={outputs.audio['lufs']}LUFS tp={outputs.audio['true_peak']}dBTP "
+               f"lra={outputs.audio['lra']}LU" if outputs.audio else "")
+            + (f" audio_note={outputs.audio['warning']}" if outputs.audio and outputs.audio.get("warning") else "")
             + "\n" + outputs.log[-7000:]
         )
         render.actual_cost = 0.0
@@ -3253,11 +3366,12 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
         db.commit()
         render_files.prune(db, project.id)
         return render
-    except RenderCancelled:
+    except (RenderCancelled, RenderStopped):
+        # The cancel wrote the scene's status; it may be claimed again by now.
         render.status = "cancelled"
         render.error = ""
-        project.status = "cancelled"
         db.commit()
+        render_files.drop_ambient_leftovers(storage.render_subdir(project.id))
         return render
     except SeamJumpStop as e:
         # Not a fault (no alert, no retry): the render stops and says why;
@@ -3271,5 +3385,6 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
         project.status = "failed"
         events.render_event(db, render, project, "failed", error=str(e))
         db.commit()
+        render_files.drop_ambient_leftovers(storage.render_subdir(project.id))
         alerts.render_failed("ambient render", project.id, project.title, str(e))
         raise

@@ -2362,12 +2362,40 @@ export const api = {
 
   // auth
   authStatus: () => req<{ authenticated: boolean }>("/api/auth/status"),
-  login: (password: string) =>
-    req<{ ok: boolean }>("/api/auth/login", {
+  login: (password: string, code?: string) =>
+    req<{ ok: boolean; mfa_required?: boolean }>("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify({ password }),
+      body: JSON.stringify(code ? { password, code } : { password }),
     }),
   logout: () => req<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  logoutAll: () => req<{ ok: boolean }>("/api/auth/logout-all", { method: "POST" }),
+  mfaStatus: () =>
+    req<{
+      enabled: boolean;
+      backup_codes_left: number;
+      enabled_at?: string;
+      session_hours: number;
+      active_sessions: number;
+    }>("/api/auth/mfa"),
+  mfaSetup: () =>
+    req<{ secret: string; otpauth_uri: string; qr_svg: string }>("/api/auth/mfa/setup", {
+      method: "POST",
+    }),
+  mfaEnable: (code: string) =>
+    req<{ ok: boolean; backup_codes: string[] }>("/api/auth/mfa/enable", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  mfaBackupCodes: (code: string) =>
+    req<{ ok: boolean; backup_codes: string[] }>("/api/auth/mfa/backup-codes", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  mfaDisable: (password: string, code: string) =>
+    req<{ ok: boolean }>("/api/auth/mfa/disable", {
+      method: "POST",
+      body: JSON.stringify({ password, code }),
+    }),
 
   // providers
   providerStatus: () => req<Record<string, any>>("/api/providers/status"),

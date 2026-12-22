@@ -1645,9 +1645,12 @@ function ShotRow({
           )}
         </div>
       </div>
-      {shot.error && (
+      {shot.error && (IN_FLIGHT.includes(shot.status) ? (
+        // A note while the clip is being sent (e.g. waiting for OpenRouter credit).
+        <div className="text-xs text-ink-400 mt-2">{shot.error}</div>
+      ) : (
         <div className="text-xs text-accent mt-2">Error: {shot.error}</div>
-      )}
+      ))}
     </div>
   );
 }

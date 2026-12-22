@@ -60,7 +60,7 @@ cleanup() {
     if [[ $rc -ne 0 ]]; then
         echo
         echo "===== docker compose logs (failure tail) =====" >&2
-        "${DC[@]}" logs --tail=200 backend worker 2>&1 || true
+        "${DC[@]}" logs --tail=200 backend worker render-worker 2>&1 || true
     fi
     "${DC[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
     rm -f .env
@@ -69,8 +69,8 @@ cleanup() {
 trap cleanup EXIT
 
 echo "verify-up: project=$PROJECT, timeout=${TIMEOUT}s, compose=$COMPOSE_FILE"
-echo "===== bringing up stack (backend + worker + redis) ====="
-"${DC[@]}" up -d --build backend worker redis
+echo "===== bringing up stack (backend + workers + redis) ====="
+"${DC[@]}" up -d --build backend worker render-worker redis
 
 echo "===== waiting for host-side /health (up to ${TIMEOUT}s) ====="
 deadline=$(( $(date +%s) + TIMEOUT ))

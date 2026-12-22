@@ -118,7 +118,7 @@ What it does, in order:
    `<target>/db/pre-restore-<time>.dump`, so a restore can itself be undone.
    If the database exists and that dump fails, the restore stops before it
    changes anything.
-3. **Stops** the backend, worker and frontend. Postgres keeps running.
+3. **Stops** the backend, both workers and the frontend. Postgres keeps running.
 4. **Restores:** recreates the database and loads the dump; and/or mirrors
    `<target>/data/` back into `./data`. Files added after the backup are removed.
 5. **Starts** the services again. Migrations run at boot, so a dump taken on

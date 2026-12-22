@@ -29,7 +29,7 @@ useful for demos, CI, and local development.
 
 ```bash
 cp .env.example .env          # MOCK_PROVIDERS=true is the default
-make up                       # builds and starts redis + backend + worker + frontend
+make up                       # builds and starts redis + backend + both workers + frontend
 make seed                     # creates demo Cast (Naina, Arjun, rooftop, 35mm) + sample project
 make smoke                    # drives the full mock pipeline end-to-end and asserts a playable MP4
 ```
@@ -234,8 +234,13 @@ Hosting and sizing notes: [docs/hosting.md](docs/hosting.md)
   marked `expired`. Compose scratch files are removed after every render.
 - **Queue** (`QUEUE_MODE=required` in the prod overlay): jobs never run
   inside a web worker. If Redis is down the API returns 503, and `/readyz`
-  reports not-ready until Redis answers and a worker is registered. Jobs get
-  `QUEUE_JOB_TIMEOUT_SECONDS` (default 4 h).
+  reports not-ready until Redis answers and every queue has a worker. Jobs get
+  `QUEUE_JOB_TIMEOUT_SECONDS` (default 4 h). Two workers run: `worker`
+  (`default`, `director`, `inspect`) and `render-worker` (`render`), which puts
+  whole videos together one at a time, so a long render never holds up other
+  jobs.
+- **Disk space**: an Ambient render starts only with room for 3x the finished
+  video plus 1 GB; otherwise it's refused with how much is needed and free.
 - **Video jobs** are event-driven. Every shot of a render is submitted in
   parallel and the worker returns; nothing sleeps in a poll loop. Each job
   is a `video_jobs` row with its own callback URL
@@ -627,6 +632,24 @@ chmod 600 .env  # secrets — owner-read only
 echo "Sign-in password: ${MVP_PASSWORD}"
 ```
 
+#### Two-step sign-in
+
+After the first sign-in, turn on two-step sign-in in **Settings → Security**:
+scan the QR code with an authenticator app, confirm one code, and save the
+backup codes. Sign-ins then need the password plus a 6-digit code (or a
+backup code, each usable once). Sessions last 12 hours and are tracked on
+the server, so signing out (or "Sign out everywhere") ends them for real.
+Sign-in attempts are limited per IP (10, then one every 3 minutes).
+
+The authenticator secret is encrypted with `SESSION_SECRET`: rotating that
+secret, or losing both the phone and the backup codes, locks the code step.
+Reset it from the server shell, then sign in with the password and set it up
+again:
+
+```bash
+docker compose exec backend python -m app.services.mfa reset
+```
+
 ### 4. Boot the prod stack
 
 The prod compose overlay swaps the frontend from `next dev` (HMR, source
@@ -705,7 +728,7 @@ S3_PRESIGN_TTL_SECONDS=3600
 
 # Install boto3 (optional extra):
 docker compose -f docker-compose.yml -f docker-compose.prod.yml \
-  build --build-arg PIP_EXTRA=".[s3]" backend worker
+  build --build-arg PIP_EXTRA=".[s3]" backend worker render-worker
 ```
 
 Boto3 picks credentials from the standard chain (env, ~/.aws,

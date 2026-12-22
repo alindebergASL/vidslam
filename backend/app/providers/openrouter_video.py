@@ -8,6 +8,7 @@ import httpx
 
 from ..config import get_settings
 from ..services import provider_keys
+from . import openrouter_errors as errors
 from .base import (
     ImageRef,
     JobStatus,
@@ -207,6 +208,22 @@ class OpenRouterVideoProvider(VideoProvider):
             can = audio_support(row)
             if can is False or model in _ALWAYS_AUDIO or (want and can is not True):
                 body.pop("generate_audio")
+        try:
+            data = self._post_video(body, model)
+        except httpx.TransportError as e:
+            raise errors.from_transport(e) from None
+        job_id = str(data.get("id") or "")
+        polling_url = data.get("polling_url") or f"{self._base}/videos/{job_id}"
+        return SubmittedJob(
+            provider="openrouter",
+            model=model,
+            job_id=job_id,
+            polling_url=polling_url,
+            raw={"duration": body["duration"]},
+        )
+
+    def _post_video(self, body: dict, model: str) -> dict:
+        """POST /videos; an error answer raises a typed OpenRouterError."""
         with httpx.Client(timeout=120.0) as client:
             r = client.post(f"{self._base}/videos", headers=self._headers(), json=body)
             if r.status_code == 400 and "generate_audio" in body and "generate_audio" in r.text:
@@ -220,24 +237,19 @@ class OpenRouterVideoProvider(VideoProvider):
                 body.pop("generate_audio")
                 r = client.post(f"{self._base}/videos", headers=self._headers(), json=body)
             if r.status_code >= 400:
-                raise RuntimeError(f"video submit {r.status_code}: {r.text[:500]}")
-            data = r.json()
-        job_id = str(data.get("id") or "")
-        polling_url = data.get("polling_url") or f"{self._base}/videos/{job_id}"
-        return SubmittedJob(
-            provider="openrouter",
-            model=model,
-            job_id=job_id,
-            polling_url=polling_url,
-            raw={"duration": body["duration"]},
-        )
+                raise errors.from_response(r)
+            return r.json()
 
     def poll(self, job: SubmittedJob) -> JobStatus:
         url = job.polling_url or f"{self._base}/videos/{job.job_id}"
-        with httpx.Client(timeout=30.0) as client:
-            r = client.get(url, headers=self._headers())
-            r.raise_for_status()
-            data = r.json()
+        try:
+            with httpx.Client(timeout=30.0) as client:
+                r = client.get(url, headers=self._headers())
+                if r.status_code >= 400:
+                    raise errors.from_response(r, "the job")
+                data = r.json()
+        except httpx.TransportError as e:
+            raise errors.from_transport(e, "the job") from None
         state = (data.get("status") or "").lower()
         if state == "completed":
             urls = data.get("unsigned_urls") or []
@@ -246,10 +258,12 @@ class OpenRouterVideoProvider(VideoProvider):
             return JobStatus(state="succeeded", progress=1.0, result_url=result,
                              cost=float(cost) if cost is not None else None)
         if state in ("failed", "cancelled", "expired"):
-            err = data.get("error")
-            if isinstance(err, dict):
-                err = err.get("message") or str(err)
-            return JobStatus(state="failed", error=str(err or f"video job {state}"))
+            kind, message = errors.job_failure(state, data.get("error"))
+            # A failed job can still report a cost (OpenRouter charges
+            # only what ran; usually nothing).
+            cost = (data.get("usage") or {}).get("cost")
+            return JobStatus(state="failed", error=message, kind=kind,
+                             cost=float(cost) if cost is not None else None)
         if state == "in_progress":
             return JobStatus(state="running", progress=float(data.get("progress") or 0.0))
         return JobStatus(state="queued")

@@ -176,13 +176,13 @@ def runs(monkeypatch):
     real = renderer._run
     out = {"cmds": [], "hook": None, "real": real}
 
-    def spy(cmd, timeout=None, should_stop=None):  # noqa: ANN001
+    def spy(cmd, timeout=None, should_stop=None, stall=None):  # noqa: ANN001
         out["cmds"].append(list(cmd))
         if out["hook"] is not None:
             got = out["hook"](cmd, timeout, should_stop)
             if got is not None:
                 return got
-        return real(cmd, timeout=timeout, should_stop=should_stop)
+        return real(cmd, timeout=timeout, should_stop=should_stop, stall=stall)
 
     monkeypatch.setattr(renderer, "_run", spy)
     return out

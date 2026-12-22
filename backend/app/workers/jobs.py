@@ -134,9 +134,10 @@ def render_ambient_job(project_id: int, claim_token: str = "", accept_seam: Opti
     (ambient.render_claim_token; a token from before that, with no seam
     prefix, passed its request's gate and counts as accepted). The web
     never passes `accept_seam` (a worker deployed earlier would reject the
-    keyword); when given, it wins. Without a token: queued by a batch after
-    its loop was made (nobody was asked), so a visible jump, or a join that
-    can't be measured, stops the render and asks (needs_look)."""
+    keyword); when given, it wins. A batch's token (ambient.BATCH_CLAIM; no
+    token in entries queued before that): queued after its loop was made
+    (nobody was asked), so a visible jump, or a join that can't be
+    measured, stops the render and asks (needs_look)."""
     from ..services import ambient
 
     db = SessionLocal()
@@ -147,7 +148,7 @@ def render_ambient_job(project_id: int, claim_token: str = "", accept_seam: Opti
                 db.rollback()
                 return
             db.commit()
-        if claim_token:
+        if claim_token and not claim_token.startswith(ambient.BATCH_CLAIM):
             accepted = ambient.claim_accepts_seam(claim_token) if accept_seam is None else accept_seam
             ambient.render_scene(db, project_id, accept_seam=accepted)
         else:
@@ -196,6 +197,12 @@ def generate_previews_job(preset_ids: list[str]) -> None:
 
 
 def ambient_batch_job(project_ids: list[int], render: bool = True) -> None:
+    from ..services.video_jobs import one_credit_wait
+
+    return one_credit_wait(_ambient_batch)(project_ids, render)
+
+
+def _ambient_batch(project_ids: list[int], render: bool = True) -> None:
     """Generate (and render) a batch of scenes sequentially, so a batch never
     floods the provider with parallel jobs."""
     from ..services import ambient
@@ -265,6 +272,16 @@ def check_video_job(job_id: int) -> None:
         db.close()
 
 
+def late_check_video_job(job_id: int) -> None:
+    from ..services import video_jobs
+
+    db = SessionLocal()
+    try:
+        video_jobs.late_check(db, job_id)
+    finally:
+        db.close()
+
+
 def complete_video_job(job_id: int, cost: float | None = None, result_url: str | None = None) -> None:
     from ..services import video_jobs
 
@@ -275,12 +292,12 @@ def complete_video_job(job_id: int, cost: float | None = None, result_url: str |
         db.close()
 
 
-def fail_video_job(job_id: int, error: str) -> None:
+def fail_video_job(job_id: int, error: str, cost: Optional[float] = None, kind: Optional[str] = None) -> None:
     from ..services import video_jobs
 
     db = SessionLocal()
     try:
-        video_jobs.fail(db, job_id, error)
+        video_jobs.fail_reported(db, job_id, error, cost=cost, kind=kind)
     finally:
         db.close()
 

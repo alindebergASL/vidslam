@@ -10,6 +10,33 @@ from typing import Callable
 from ..config import get_settings
 
 log = logging.getLogger("avs.queue")
+
+# The queues, and what runs them (docker-compose): `worker` drains default,
+# director and inspect, in that order; `render-worker` runs render, one job
+# at a time. QUEUE_MODE=required isn't ready until each has a worker.
+DEFAULT_QUEUE = "default"
+RENDER_QUEUE = "render"      # long, CPU-only compose work: never holds up the rest
+DIRECTOR_QUEUE = "director"  # reserved: nothing queues here yet
+LOW_QUEUE = "inspect"        # advisory side jobs: listed last, so drained last
+REQUIRED_QUEUES = (DEFAULT_QUEUE, DIRECTOR_QUEUE, LOW_QUEUE, RENDER_QUEUE)
+
+# Jobs that put a whole video together (FFmpeg only, no paid call). All of
+# them share the one serial render worker, so two composes never overlap:
+# not for memory, and not for one project's rows and files.
+RENDER_JOBS = frozenset({
+    "render_ambient_job",
+    "compose_render_job",
+    "recompose_project_job",
+    "recompose_after_regen_job",
+    "compose_hook_variant_job",
+})
+
+
+def queue_for(func: Callable) -> str:
+    """The queue a job function goes on."""
+    return RENDER_QUEUE if getattr(func, "__name__", "") in RENDER_JOBS else DEFAULT_QUEUE
+
+
 _settings = get_settings()
 _queue_singleton = None
 _redis_singleton = None
@@ -38,26 +65,33 @@ class QueueUnavailable(RuntimeError):
 
 
 def queue_status() -> dict:
-    """For /readyz: mode, whether Redis answers, how many RQ workers exist."""
+    """For /readyz: mode, whether Redis answers, how many RQ workers exist,
+    and which of REQUIRED_QUEUES have none (`unserved`). Required mode is
+    ready only when every queue has a worker: with the render worker dead,
+    renders would queue for ever behind a healthy-looking default worker."""
     mode = (get_settings().queue_mode or "auto").lower()
     if mode == "inline":
-        return {"mode": mode, "redis": False, "workers": 0, "ok": True}
+        return {"mode": mode, "redis": False, "workers": 0, "unserved": [], "ok": True}
     q = _try_redis_queue()
     workers = 0
+    served: set[str] = set()
     if q is not None:
         try:
             from rq import Worker
 
-            workers = len(Worker.all(connection=_redis_singleton))
+            found = Worker.all(connection=_redis_singleton)
+            workers = len(found)
+            served = {name for w in found for name in w.queue_names()}
         except Exception:  # noqa: BLE001
-            workers = 0
-    ok = True if mode == "auto" else (q is not None and workers > 0)
-    return {"mode": mode, "redis": q is not None, "workers": workers, "ok": ok}
+            workers, served = 0, set()
+    unserved = [name for name in REQUIRED_QUEUES if name not in served]
+    ok = True if mode == "auto" else (q is not None and not unserved)
+    return {"mode": mode, "redis": q is not None, "workers": workers, "unserved": unserved, "ok": ok}
 
 
 def enqueue(func: Callable, *args, **kwargs) -> str:
-    """Enqueue a function on RQ if Redis is available; otherwise run it inline
-    (QUEUE_MODE=auto) or refuse (QUEUE_MODE=required).
+    """Enqueue a function on its RQ queue (queue_for) if Redis is available;
+    otherwise run it inline (QUEUE_MODE=auto) or refuse (QUEUE_MODE=required).
 
     Returns a job identifier (RQ id or "inline:<func_name>").
     """
@@ -73,6 +107,9 @@ def enqueue(func: Callable, *args, **kwargs) -> str:
         except Exception:
             log.exception("inline job failed: %s", getattr(func, "__name__", str(func)))
         return f"inline:{getattr(func, '__name__', 'job')}"
+    name = queue_for(func)
+    if name != DEFAULT_QUEUE:
+        q = _try_low_queue(name) or q
     job = q.enqueue(func, *args, **kwargs, job_timeout=s.queue_job_timeout_seconds,
                     result_ttl=24 * 3600, failure_ttl=7 * 24 * 3600)
     return job.id
@@ -106,7 +143,6 @@ def queue_entry_state(job_id: str) -> str:
 
 # ---------- low-priority side jobs (advisory work off the render's path) ----------
 
-LOW_QUEUE = "inspect"  # workers list it after "default", so they drain it last
 _low_queues: dict = {}
 _bg_lock = threading.Lock()
 _bg_tasks: "queue_mod.Queue | None" = None
@@ -114,6 +150,7 @@ _bg_thread: "threading.Thread | None" = None
 
 
 def _try_low_queue(name: str):
+    """The RQ queue `name` (any but "default"), None without Redis."""
     if _try_redis_queue() is None:
         return None
     q = _low_queues.get(name)

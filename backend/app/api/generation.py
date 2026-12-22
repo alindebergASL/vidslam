@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from .. import models
 from ..db import get_db
 from ..schemas import ProjectStatusOut, RenderOut, ShotOut
-from ..services import content_mode, provider_gate, render_files
+from ..services import content_mode, provider_gate, provider_keys, render_files
 from ..services.preflight import run_preflight
 from ..services.ratelimit import rate_limit
 from ..services.safety import UnsafeScriptError, check_script, validate_script
@@ -258,10 +258,58 @@ def generate_video(
     from ..services.pipeline import render_plan as _render_plan
 
     # The reuse-aware estimate counts against the cap, not only what is spent.
-    require_budget_for(db, _render_plan(db, project)["total"])
+    plan = _render_plan(db, project)
+    require_budget_for(db, plan["total"])
+    _require_openrouter_headroom(db, project, plan, "this video")
     job_id = _enqueue_claimed(db, project, "generating", "Already making this video",
                               generate_video_job, project_id)
     return {"project_id": project_id, "job_id": job_id, "status": "enqueued"}
+
+
+def _require_openrouter_headroom(db: Session, project: models.VideoProject, plan: dict, what: str) -> None:
+    """402 before a batch of clips the OpenRouter credit or key limit can't
+    cover. Only the clips OpenRouter will bill count: each shot is priced on
+    its own route (a shot's model override can send it to another provider),
+    and a lip-sync shot on the OpenRouter avatar model."""
+    from ..services import openrouter_credit
+
+    due = openrouter_share(db, project, plan)
+    if due > 0:
+        openrouter_credit.require_headroom(due, what)
+
+
+def _reroll_plan(db: Session, project: models.VideoProject, shot_ids: list[int]) -> dict:
+    """A render plan (as openrouter_share reads it) of re-making `shot_ids`,
+    priced as render_plan prices a clip."""
+    from ..config import get_settings
+    from ..services import pipeline
+
+    rates = get_settings()
+    lipsync_on = pipeline._lipsync_available(db, project)
+    lines = []
+    for shot in project.shots:
+        if shot.id not in shot_ids:
+            continue
+        lipsync = shot.shot_type == "talking_head" and lipsync_on
+        seconds = float(shot.duration_seconds or 5.0)
+        cost = seconds * (rates.cost_avatar_per_second if lipsync else pipeline._video_rate(shot))
+        lines.append({"id": shot.id, "action": "generate", "lipsync": lipsync, "cost": round(cost, 4)})
+    return {"shots": lines, "total": round(sum(x["cost"] for x in lines), 4)}
+
+
+def openrouter_share(db: Session, project: models.VideoProject, plan: dict) -> float:
+    """The part of a render plan's clip cost that OpenRouter bills."""
+    from ..services import openrouter_credit as credit
+
+    shots = {s.id: s for s in project.shots}
+    total = 0.0
+    for line in plan.get("shots") or []:
+        shot = shots.get(line["id"])
+        if line["action"] != "generate" or shot is None:
+            continue
+        if credit.avatar_billed() if line["lipsync"] else credit.video_billed(db, shot.model_override or ""):
+            total += float(line["cost"])
+    return round(total, 4)
 
 
 @router.post("/projects/{project_id}/recompose", status_code=202, dependencies=[Depends(rate_limit("generation"))])
@@ -291,6 +339,18 @@ def _refuse_while_composing(db: Session, project: models.VideoProject) -> None:
                .first())
     if running is not None:
         raise HTTPException(409, "Already making this video")
+
+
+def _refuse_reroll_while_composing(db: Session, project: models.VideoProject) -> None:
+    """409 while the video is being put together, or waits for it: a re-roll
+    blanks its shot's clip, and on its own queue it would no longer wait
+    for the compose that still needs that clip. (While the shots are still
+    being made a re-roll is fine: the compose waits for every clip.)"""
+    R = models.Render
+    statuses = {st for (st,) in db.query(R.status).filter(R.project_id == project.id)}
+    composing = bool(statuses & {"rendering", "composing"})
+    if composing or (project.status == "generating" and "generating_shots" not in statuses):
+        raise HTTPException(409, "This video is being put together. Re-roll the shot when it's done.")
 
 
 @router.post("/projects/{project_id}/cancel")
@@ -453,6 +513,8 @@ def retry_render(project_id: int, db: Session = Depends(get_db)) -> dict:
     _check_own_voiceover(project, db, recompose=True)
 
     # Reset any failed shots so the pipeline's idempotent check doesn't skip them.
+    # (Kept, to put back if the OpenRouter credit check below refuses the run.)
+    was_failed = {s.id: (s.clip_path, s.error) for s in body_shots if s.status == "failed"}
     for s in body_shots:
         if s.status == "failed":
             s.status = "pending"
@@ -489,8 +551,17 @@ def retry_render(project_id: int, db: Session = Depends(get_db)) -> dict:
         voiceover, voiceover_cost = "reuse", 0.0
     else:
         voiceover, voiceover_cost = plan["voiceover"], plan["voiceover_cost"]
-        provider_gate.require_project(db, project)  # only the shots it resubmits
-        require_budget_for(db, plan["total"])
+        try:
+            provider_gate.require_project(db, project)  # only the shots it resubmits
+            require_budget_for(db, plan["total"])
+            _require_openrouter_headroom(db, project, plan, "this video")
+        except (HTTPException, provider_keys.ProviderUnavailable):
+            # Refused: the failed shots stay as they were (with their errors).
+            for s in body_shots:
+                if s.id in was_failed:
+                    s.status, (s.clip_path, s.error) = "failed", was_failed[s.id]
+            db.commit()
+            raise
         job_id = _enqueue_claimed(db, project, "generating", busy, generate_video_job, project_id)
         action = "resume"
     return {
@@ -561,10 +632,12 @@ def regenerate_shots_bulk(
     if not targets:
         raise HTTPException(422, "no regenerable shots in the selection")
     _refuse_while_hook_lab(db, project_id)
+    _refuse_reroll_while_composing(db, project)
     _refuse_stale_voice_reroll(db, project, [s for s in project.shots if s.id in set(targets)])
     provider_gate.require_project(db, project, shot_ids=set(targets))
     _check_shot_prompts([s for s in project.shots if s.id in set(targets)])
     _check_own_voiceover(project, db, recompose=True)  # the re-rolls end in a recompose
+    _require_openrouter_headroom(db, project, _reroll_plan(db, project, targets), "these clips")
     job_id = enqueue(regenerate_shots_bulk_job, project_id, targets)
     return {
         "project_id": project_id,
@@ -626,6 +699,7 @@ def regenerate_shot(
     # made from the scene picture on the Ambient page, never re-rolled here.
     _refuse_ambient(shot.project)
     _refuse_while_hook_lab(db, project_id)
+    _refuse_reroll_while_composing(db, shot.project)
     _refuse_stale_voice_reroll(db, shot.project, [shot], recompose=recompose)
     provider_gate.require_model("video", shot.model_override or None, db)
     _check_shot_prompts([shot])

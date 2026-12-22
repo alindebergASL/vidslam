@@ -423,6 +423,29 @@ def plan(project_id: int, body: VariantIdsIn, db: Session = Depends(get_db)) -> 
     return hook_lab.variant_plan(db, _owned(db, project_id, body.variant_ids))
 
 
+def _require_openrouter_headroom(db: Session, variants: list, priced: dict) -> None:
+    """402 before openings whose clips the OpenRouter credit or key limit
+    can't cover: a new shot 1 on an OpenRouter video model, and lip-sync
+    clips on the OpenRouter avatar model (the voice is not OpenRouter's)."""
+    from ..services import openrouter_credit as credit
+
+    due = 0.0
+    for v, r in zip(variants, priced["variants"], strict=True):
+        shot1 = r.get("shot1") or {}
+        if shot1.get("cost"):
+            if shot1.get("lipsync"):
+                routed = credit.avatar_billed()
+            else:
+                first = (db.get(models.Render, v.base_render_id).composition_json or {}).get("shots") or [{}]
+                shot = db.get(models.VideoShot, first[0].get("shot_id")) if first[0].get("shot_id") else None
+                routed = credit.video_billed(db, (shot.model_override if shot else "") or "")
+            due += float(shot1["cost"]) if routed else 0.0
+        if credit.avatar_billed():
+            due += sum(float(e.get("cost") or 0.0) for e in r.get("extra_lipsync") or [])
+    if due > 0:
+        credit.require_headroom(round(due, 4), "these openings")
+
+
 @router.post("/projects/{project_id}/hook-lab/make", status_code=202,
              dependencies=[Depends(rate_limit("generation")), Depends(budget_guard)])
 def make(project_id: int, body: VariantIdsIn, db: Session = Depends(get_db)) -> dict:
@@ -458,6 +481,7 @@ def make(project_id: int, body: VariantIdsIn, db: Session = Depends(get_db)) -> 
         if r["shot1"] and r["shot1"]["lipsync"] or r["extra_lipsync"]:
             provider_gate.require_model("lipsync")
     require_budget_for(db, priced["total"])
+    _require_openrouter_headroom(db, variants, priced)
     busy = "This video is busy right now (a render or other openings are being made). Try again when it is done."
     previous, token = claim_project(db, project, "generating", busy, hook_lab=True)
     ids = [v.id for v in variants]

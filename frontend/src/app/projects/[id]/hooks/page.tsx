@@ -354,6 +354,8 @@ function Inner() {
                         <span className="w-2 h-2 rounded-full bg-amber-300 animate-pulse shrink-0" aria-hidden />
                         {progressText(v) || STATUS_TEXT[v.status] || "Working…"}
                       </div>
+                      {/* A note while it is being made (e.g. waiting for OpenRouter credit). */}
+                      {v.error && <p className="text-[11px] text-ink-300 mt-1">{v.error}</p>}
                     </div>
                     {v.status !== "composing" && (
                       <button
