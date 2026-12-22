@@ -1138,6 +1138,36 @@ def _settle_project(db: Session, project: models.VideoProject, to: str) -> None:
     db.expire(project, ["status"])
 
 
+def _after_compose(db: Session, project_id: int, clips: Optional[list[ComposeClip]] = None) -> None:
+    """After a compose has ended and its outcome is committed: a re-roll
+    that landed meanwhile has left the project "regenerating" with nothing
+    more to wake it. With no clip still being made, the project is done if
+    this compose (`clips`, a finished one) used every shot's current clip;
+    otherwise the recompose is queued now."""
+    from sqlalchemy import update as sa_update
+
+    from . import video_jobs
+
+    project = db.get(models.VideoProject, project_id)
+    db.refresh(project)
+    if project.status != "regenerating" or video_jobs.pending_for(db, project_id=project_id) > 0:
+        return
+    for shot in project.shots:
+        db.refresh(shot)
+    if clips is not None:
+        try:
+            current = [c.path for c in shot_clips(project)]
+        except ValueError:
+            current = []
+        if current == [c.path for c in clips]:
+            db.execute(sa_update(models.VideoProject)
+                       .where(models.VideoProject.id == project_id, models.VideoProject.status == "regenerating")
+                       .values(status="completed").execution_options(synchronize_session=False))
+            db.commit()
+            return
+    maybe_recompose(db, project_id)
+
+
 def _fail_render(db: Session, render: models.Render, project: models.VideoProject, error: str, *,
                  composing: bool = False) -> None:
     render.status = "failed"
@@ -2745,16 +2775,20 @@ def compose_render(db: Session, render_id: int) -> models.Render:
         db.commit()
         _settle_render_cost(db, render)
         render_files.prune(db, project.id)
+        _after_compose(db, project.id, clips)
         return render
     except RenderCancelled:
+        # The project's status is the cancel's own (it wrote it): by now a
+        # Retry may have claimed the project again.
         render.status = "cancelled"
         render.error = ""
-        _settle_project(db, project, "cancelled")
         db.commit()
+        _after_compose(db, project.id)
         return render
     except Exception as e:  # noqa: BLE001
         log.exception("compose failed")
         _fail_render(db, render, project, str(e), composing=True)
+        _after_compose(db, project.id)
         raise
 
 
@@ -2810,10 +2844,28 @@ def regenerate_shot(
         # Backstop for the API's 409: an Ambient loop clip is made on the
         # Ambient page (from the scene picture), never re-rolled here.
         raise ValueError("an Ambient scene's clip can't be re-rolled as a storyboard shot")
-    if recompose:
-        project.status = "regenerating"
-        db.commit()
-    _submit_regen(db, project, shot, after="recompose" if recompose else "none")
+    if not recompose:
+        _submit_regen(db, project, shot, after="none")
+        return
+    # The same barrier as the bulk re-roll: until the clip is submitted,
+    # nothing may read "regenerating" with no clip pending as "all back".
+    project.status = "submitting"
+    db.commit()
+    try:
+        _submit_regen(db, project, shot, after="recompose")
+    finally:
+        _rerolls_submitted(db, project_id)
+
+
+def _rerolls_submitted(db: Session, project_id: int) -> None:
+    """Every re-roll of a request is submitted (or failed to be): recompose
+    when the last clip is back, or now if they all are already."""
+    db.rollback()
+    project = db.get(models.VideoProject, project_id)
+    db.refresh(project)
+    project.status = "regenerating"
+    db.commit()
+    maybe_recompose(db, project_id)
 
 
 @_one_credit_wait
@@ -2849,10 +2901,7 @@ def regenerate_shots_bulk(
             if kind_of(e) == CREDIT:
                 break
     if recompose and targets:
-        db.refresh(project)
-        project.status = "regenerating"
-        db.commit()
-        maybe_recompose(db, project_id)  # all already back (or every submit failed)
+        _rerolls_submitted(db, project_id)
     return submitted
 
 
@@ -3012,13 +3061,15 @@ def recompose_project(db: Session, project_id: int) -> models.Render:
         events.render_event(db, render, project, "completed")
         db.commit()
         render_files.prune(db, project.id)
+        _after_compose(db, project.id, clips)
         return render
     except RenderCancelled:
         log.info("recompose %s cancelled by user", render.id)
+        # As compose_render: the cancel wrote the project's status.
         render.status = "cancelled"
         render.error = ""
-        _settle_project(db, project, "cancelled")
         db.commit()
+        _after_compose(db, project.id)
         return render
     except Exception as e:  # noqa: BLE001
         log.exception("recompose failed")
@@ -3028,6 +3079,7 @@ def recompose_project(db: Session, project_id: int) -> models.Render:
             _settle_project(db, project, "failed")  # nothing else will move it on
         events.render_event(db, render, project, "failed", error=str(e))
         db.commit()
+        _after_compose(db, project.id)
         raise
 
 

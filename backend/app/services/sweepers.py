@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
-from sqlalchemy import func, update
+from sqlalchemy import and_, func, or_, update
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -235,9 +235,32 @@ def sweep_renders(db: Session, *, now: Optional[datetime] = None) -> dict:
             db.rollback()
             log.exception("composing stuck render %s failed", render.id)
 
+    # Re-rolls whose clips are all back with nothing left to recompose them
+    # (a worker that died between the two; "submitting": one that died while
+    # sending them, so only past the longest run). A render still going
+    # settles the project itself when it ends.
+    P = models.VideoProject
+    for project in (db.query(P).filter(or_(
+            and_(P.status == "regenerating", P.updated_at <= now - COMPOSE_GRACE),
+            and_(P.status == "submitting", P.updated_at <= now - limit)))
+            .order_by(P.id).limit(50).all()):
+        running = db.query(R.id).filter(R.project_id == project.id, R.status.notin_(DONE_RENDER),
+                                        R.hook_variant_id.is_(None)).first()
+        if running is not None or video_jobs.pending_for(db, project_id=project.id) > 0:
+            continue
+        try:
+            if project.status == "submitting":
+                db.execute(update(P).where(P.id == project.id, P.status == "submitting")
+                           .values(status="regenerating"))
+                db.commit()
+            pipeline.maybe_recompose(db, project.id)
+            out["projects"] += 1
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            log.exception("recomposing re-rolled project %s failed", project.id)
+
     # Projects claimed (planning / generating) whose job never ran or died
     # before it made a render row.
-    P = models.VideoProject
     for project in (db.query(P).filter(P.status.in_(("planning", "generating")), P.updated_at <= now - limit)
                     .order_by(P.id).limit(50).all()):
         running = db.query(R.id).filter(R.project_id == project.id, R.status.notin_(DONE_RENDER)).first()

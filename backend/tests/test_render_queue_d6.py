@@ -11,6 +11,7 @@ import pytest
 
 from .test_ambient import SHORT
 from .test_cancel_render import _planned
+from .test_video_webhooks import _hook, _jobs, _status, live_video  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -221,13 +222,13 @@ def test_a_reroll_is_refused_while_the_video_is_put_together(auth_client, monkey
         assert queued == ["regenerate_shot_job", "regenerate_shots_bulk_job"]
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_a_finishing_compose_leaves_a_rerolls_status_alone(auth_client, monkeypatch, fails):
-    """The re-roll was queued before the recompose and overtakes nothing:
-    its "regenerating" is what makes its clip recompose when it's back."""
+@pytest.mark.parametrize("pending, ends", [(1, "regenerating"), (0, "completed")])
+def test_a_finishing_compose_waits_for_a_reroll_only_while_its_clip_is_out(auth_client, monkeypatch, pending, ends):
+    """With the re-roll's clip still being made, "regenerating" stays: it is
+    what makes that clip recompose the video. With none out it is settled."""
     from app import models
     from app.db import SessionLocal
-    from app.services import pipeline
+    from app.services import pipeline, video_jobs
 
     pid = _planned(auth_client)
     auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
@@ -237,21 +238,14 @@ def test_a_finishing_compose_leaves_a_rerolls_status_alone(auth_client, monkeypa
         with SessionLocal() as other:
             other.get(models.VideoProject, pid).status = "regenerating"
             other.commit()
-        if fails:
-            raise RuntimeError("no")
         return real(db, project, render, *a, **kw)
 
     monkeypatch.setattr(pipeline, "_compose", compose)
+    monkeypatch.setattr(video_jobs, "pending_for", lambda *a, **kw: pending)
     with SessionLocal() as db:
-        if fails:
-            with pytest.raises(RuntimeError):
-                pipeline.recompose_project(db, pid)
-        else:
-            pipeline.recompose_project(db, pid)
+        assert pipeline.recompose_project(db, pid).status == "completed"
     with SessionLocal() as db:
-        assert db.get(models.VideoProject, pid).status == "regenerating"
-        last = db.query(models.Render).filter_by(project_id=pid).order_by(models.Render.id.desc()).first()
-        assert last.status == ("failed" if fails else "completed")
+        assert db.get(models.VideoProject, pid).status == ends
 
 
 # ---------- #86 follow-up ----------
@@ -332,3 +326,200 @@ def test_a_batch_render_still_stops_and_asks_about_the_join(auth_client, monkeyp
     monkeypatch.setattr(ambient, "render_scene", lambda db, pid, **kw: seen.append(kw))
     jobs.render_ambient_job(sid, claim_token=token)
     assert seen == [{"accept_seam": False, "batch": True}]
+
+
+# ---------- host review: nothing stays locked ----------
+
+
+@pytest.fixture
+def compose_later(monkeypatch):
+    """Composes wait, as on the render worker: run them with .run()."""
+    from app.workers import jobs, queue
+
+    waiting: list = []
+    real = queue.enqueue
+
+    def enqueue(func, *args, **kw):
+        if func.__name__ in queue.RENDER_JOBS:
+            waiting.append((func.__name__, args, kw))
+            return f"render-{len(waiting)}"
+        return real(func, *args, **kw)
+
+    monkeypatch.setattr(queue, "enqueue", enqueue)
+
+    def run():
+        while waiting:
+            name, args, kw = waiting.pop(0)
+            getattr(jobs, name)(*args, **kw)
+
+    return SimpleNamespace(waiting=waiting, run=run)
+
+
+def _project_status(pid):
+    from app import models
+    from app.db import SessionLocal
+
+    with SessionLocal() as db:
+        return db.get(models.VideoProject, pid).status
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_a_reroll_that_lands_before_the_last_shot_leaves_nothing_locked(auth_client, live_video, compose_later,  # noqa: F811
+                                                                        bulk):
+    pid = _planned(auth_client)
+    auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+    first, *rest = _jobs(project_id=pid)
+    assert rest, "needs two shots"
+    _hook(auth_client, first[1], first[2])
+    with_clip = next(s["id"] for s in _status(auth_client, pid)["shots"] if s["status"] == "completed")
+    if bulk:
+        r = auth_client.post(f"/api/projects/{pid}/shots/regenerate-bulk", json={"shot_ids": [with_clip]})
+    else:
+        r = auth_client.post(f"/api/projects/{pid}/shots/{with_clip}/regenerate")
+    assert r.status_code == 202, r.text
+    assert _project_status(pid) == "regenerating"
+    again = _jobs(project_id=pid)[-1]
+    _hook(auth_client, again[1], again[2])  # the new clip, with an original still out
+    for job in rest:
+        _hook(auth_client, job[1], job[2])
+    assert [n for n, *_ in compose_later.waiting] == ["compose_render_job"]
+    compose_later.run()
+    # That compose used the new clip: done, and not composed a second time.
+    assert _project_status(pid) == "completed" and compose_later.waiting == []
+
+
+def test_a_clip_that_lands_during_the_compose_is_composed_next(auth_client, monkeypatch, compose_later):
+    from app import models
+    from app.db import SessionLocal
+    from app.services import pipeline
+
+    pid = _planned(auth_client)
+    auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+    real = pipeline._compose
+
+    def compose(db, project, render, clips, *a, **kw):
+        out = real(db, project, render, clips, *a, **kw)
+        if not getattr(compose, "done", False):
+            compose.done = True
+            with SessionLocal() as other:  # a re-roll came and went meanwhile
+                p = other.get(models.VideoProject, pid)
+                shot = next(s for s in p.shots if s.id == clips[0].shot_id)
+                new = Path(shot.clip_path).with_name("rerolled.mp4")
+                new.write_bytes(Path(shot.clip_path).read_bytes())
+                shot.clip_path, p.status = str(new), "regenerating"
+                other.commit()
+        return out
+
+    monkeypatch.setattr(pipeline, "_compose", compose)
+    name, args, kw = compose_later.waiting.pop(0)
+    from app.workers import jobs
+
+    getattr(jobs, name)(*args, **kw)
+    assert [n for n, *_ in compose_later.waiting] == ["recompose_after_regen_job"]
+    compose_later.run()
+    assert _project_status(pid) == "completed"
+
+
+@pytest.mark.parametrize("status, minutes, freed", [("regenerating", 5, True), ("regenerating", 0, False),
+                                                    ("submitting", 5, False), ("submitting", 300, True)])
+def test_the_sweeper_frees_a_stranded_reroll(auth_client, status, minutes, freed):
+    from datetime import datetime, timedelta
+
+    from app.db import SessionLocal
+    from app.services import sweepers
+
+    pid = _planned(auth_client)
+    auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+    from app import models
+
+    with SessionLocal() as db:
+        db.query(models.VideoProject).filter_by(id=pid).update(
+            {"status": status, "updated_at": datetime.utcnow() - timedelta(minutes=minutes)})
+        db.commit()
+        sweepers.sweep_renders(db)
+    assert _project_status(pid) == ("completed" if freed else status)
+
+
+def test_a_reroll_that_cannot_be_sent_frees_the_project(auth_client, monkeypatch):
+    from app.db import SessionLocal
+    from app.services import pipeline
+
+    pid = _planned(auth_client)
+    auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+    shot = next(s["id"] for s in _status(auth_client, pid)["shots"])
+
+    def refuse(*a, **kw):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(pipeline, "_submit_regen", refuse)
+    with SessionLocal() as db, pytest.raises(RuntimeError):
+        pipeline.regenerate_shot(db, pid, shot)
+    assert _project_status(pid) == "completed"
+
+
+def test_a_cancelled_compose_leaves_a_retrys_claim_alone(auth_client, compose_later):
+    pid = _planned(auth_client)
+    auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+    assert auth_client.post(f"/api/projects/{pid}/cancel").json()["status"] == "cancelled"
+    r = auth_client.post(f"/api/projects/{pid}/retry")
+    assert r.status_code == 202, r.text
+    compose_later.run()  # the cancelled compose first, then the retry's own work
+    assert _project_status(pid) == "completed"
+
+
+# ---------- host review: leftovers and memory ----------
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_stopped_ambient_render_leaves_no_partial_video(auth_client, monkeypatch, cancelled):
+    from app.db import SessionLocal
+    from app.services import ambient, storage
+    from app.services.renderer import RenderStopped
+
+    sid = _scene(auth_client)
+    folder = storage.render_subdir(sid)
+
+    def compose(inputs):
+        for name in ("final.mp4", "final_level.mp4", "ambient_unit.mp4"):
+            (inputs.out_dir / name).write_bytes(b"x" * 1000)
+        raise RenderStopped("cancelled") if cancelled else RuntimeError("no")
+
+    monkeypatch.setattr(ambient, "compose_ambient", compose)
+    loop = {p.name for p in folder.iterdir()} - {"final.mp4", "final_level.mp4", "ambient_unit.mp4"}
+    with SessionLocal() as db:
+        if cancelled:
+            ambient.render_scene(db, sid, accept_seam=True)
+        else:
+            with pytest.raises(RuntimeError):
+                ambient.render_scene(db, sid, accept_seam=True)
+    assert {p.name for p in folder.iterdir()} == loop  # the loop and its beds stay
+
+
+def test_a_killed_renders_leftover_counts_as_free(auth_client, monkeypatch):
+    from app import models
+    from app.db import SessionLocal
+    from app.services import ambient, storage
+
+    sid = _scene(auth_client)
+    _free(monkeypatch, 1_074_000_000)  # 1 MB short of the 1.075 GB needed
+    with SessionLocal() as db:
+        project = db.get(models.VideoProject, sid)
+        with pytest.raises(ambient.NoRenderSpace):
+            ambient.require_render_space(db, project)
+        (storage.render_subdir(sid) / "final.mp4").write_bytes(b"\0" * 2_000_000)
+        ambient.require_render_space(db, project)
+
+
+def test_an_ffmpeg_killed_by_the_system_is_said_in_plain_words(tmp_path):
+    from app.services import renderer
+
+    cmd = ["sh", "-c", "echo raw ffmpeg text >&2; kill -9 $$"]
+    for kw in ({}, {"should_stop": lambda: False}):
+        rc, log = renderer._run(cmd, **kw)
+        assert rc == -9 and "ran out of memory" in log and "raw ffmpeg text" not in log
+    # A watched run takes ffmpeg's own options after the command's name.
+    script = tmp_path / "ffmpeg"
+    script.write_text("#!/bin/sh\necho raw ffmpeg text >&2; kill -9 $$\n")
+    script.chmod(0o755)
+    rc, log = renderer._run([str(script)], stall=30.0)
+    assert rc == -9 and "ran out of memory" in log

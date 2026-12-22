@@ -18,15 +18,24 @@ Each instance runs six containers:
 | --- | --- | --- |
 | frontend | Next.js pages | about 50 MB |
 | backend | API (uvicorn, 2 workers) | about 210 MB |
-| worker | RQ worker (`default`, `director`, `inspect`): generation, clip checks, joins, stories, preview copies | about 15 MB idle; up to about 1.4 GB joining a 4K loop |
-| render-worker | RQ worker (`render`): whole-video renders, one at a time, at half CPU weight | about 15 MB idle; up to about 1.4 GB for a 4K render |
+| worker | RQ worker (`default`, `director`, `inspect`): generation, clip checks, joins, stories, preview copies | about 15 MB idle; most when joining a long 4K loop (below) |
+| render-worker | RQ worker (`render`): whole-video renders, one at a time, at half CPU weight | about 15 MB idle, much more during a render |
 | postgres | Database | about 35 MB (dumps are about 120-270 KB compressed) |
 | redis | Job queue for the worker | about 8 MB |
 
-The two workers can run FFmpeg at the same time. Measured peaks on 2 CPUs: a 4K Ambient render 1.33 GB (0.38 GB
-at 1080p), a 4K join of six clips 1.38 GB (0.51 GB at 1080p), a 1080p storyboard video 0.30 GB. In production each
-worker is capped at 1.5 GB (`WORKER_MEM_LIMIT`, `RENDER_WORKER_MEM_LIMIT`), so both at their heaviest leave about
-1 GB of a 4 GB machine for the rest. FFmpeg uses more memory with more CPUs: raise the caps there.
+The two workers can run FFmpeg at the same time. In production each may use 1.5 GB of memory
+(`WORKER_MEM_LIMIT`, `RENDER_WORKER_MEM_LIMIT`), which leaves about 1 GB of a 4 GB machine for the rest. A job that
+needs more uses swap: it slows down but isn't killed while there's swap left, so keep a swap file. FFmpeg uses
+more memory with more CPUs.
+
+Joining a loop's clips needs the most, and grows with the number of clips. Peaks in the production image, with
+noisy synthetic clips:
+
+| Join | Peak memory |
+| --- | --- |
+| 6 x 5 s at 1080p | 0.88 GB |
+| 6 x 5 s at 4K | 2.1 GB |
+| 12 x 5 s at 4K (the longest loop) | over 3 GB |
 
 Media lives under `./data` on each instance's own disk (about 10 GB each). Backups go to S3 Files (see
 [backups.md](backups.md)).

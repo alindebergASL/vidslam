@@ -3199,7 +3199,9 @@ def require_render_space(db: Session, project: models.VideoProject) -> None:
     """Raise NoRenderSpace, in plain words, unless there's room for
     RENDER_SPACE_FACTOR times the finished video plus RENDER_SPACE_SPARE."""
     need = RENDER_SPACE_FACTOR * expected_render_bytes(db, project) + RENDER_SPACE_SPARE
-    free = disk.free_bytes(storage.render_subdir(project.id))
+    # What a killed render left behind counts as free: this one writes over it.
+    folder = storage.render_subdir(project.id)
+    free = disk.free_bytes(folder) + render_files.ambient_leftover_bytes(folder)
     if free < need:
         raise NoRenderSpace(disk.message(
             need, free, "Delete scenes, projects or stories you no longer need, make a shorter video, "
@@ -3365,10 +3367,11 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
         render_files.prune(db, project.id)
         return render
     except (RenderCancelled, RenderStopped):
+        # The cancel wrote the scene's status; it may be claimed again by now.
         render.status = "cancelled"
         render.error = ""
-        project.status = "cancelled"
         db.commit()
+        render_files.drop_ambient_leftovers(storage.render_subdir(project.id))
         return render
     except SeamJumpStop as e:
         # Not a fault (no alert, no retry): the render stops and says why;
@@ -3382,5 +3385,6 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
         project.status = "failed"
         events.render_event(db, render, project, "failed", error=str(e))
         db.commit()
+        render_files.drop_ambient_leftovers(storage.render_subdir(project.id))
         alerts.render_failed("ambient render", project.id, project.title, str(e))
         raise
