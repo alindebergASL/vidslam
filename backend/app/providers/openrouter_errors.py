@@ -59,6 +59,9 @@ class OpenRouterError(ProviderHTTPError):
         self.param = param
         self.what = what
         self.refused = kind == REFUSED
+        # The request itself, kept only with an in-flight-credit error: the
+        # clip is sent once more later, exactly as asked (video_jobs).
+        self.request: Optional[dict] = None
 
     @property
     def transient(self) -> bool:

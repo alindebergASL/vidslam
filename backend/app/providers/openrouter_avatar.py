@@ -64,7 +64,10 @@ class OpenRouterAvatarProvider:
             with httpx.Client(timeout=120.0) as client:
                 r = client.post(f"{self._base}/videos", headers=self._headers(), json=body)
                 if r.status_code >= 400:
-                    raise errors.from_response(r, "the talking-head clip")
+                    err = errors.from_response(r, "the talking-head clip")
+                    if err.in_flight:
+                        err.request = dict(body)
+                    raise err
                 job = r.json()
         except httpx.TransportError as e:
             raise errors.from_transport(e, "the talking-head clip") from None

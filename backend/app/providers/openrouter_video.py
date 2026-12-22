@@ -208,10 +208,21 @@ class OpenRouterVideoProvider(VideoProvider):
             can = audio_support(row)
             if can is False or model in _ALWAYS_AUDIO or (want and can is not True):
                 body.pop("generate_audio")
+        return self.send_body(body)
+
+    def send_body(self, body: dict) -> SubmittedJob:
+        """Send a ready request: a new one, or (the credit wait) one kept
+        from an earlier try, a lip-sync's included."""
+        body = dict(body)
+        model = str(body.get("model") or self.model)
         try:
             data = self._post_video(body, model)
         except httpx.TransportError as e:
             raise errors.from_transport(e) from None
+        except errors.OpenRouterError as e:
+            if e.in_flight:
+                e.request = dict(body)
+            raise
         job_id = str(data.get("id") or "")
         polling_url = data.get("polling_url") or f"{self._base}/videos/{job_id}"
         return SubmittedJob(
@@ -219,7 +230,7 @@ class OpenRouterVideoProvider(VideoProvider):
             model=model,
             job_id=job_id,
             polling_url=polling_url,
-            raw={"duration": body["duration"]},
+            raw={"duration": body["duration"]} if body.get("duration") else {},
         )
 
     def _post_video(self, body: dict, model: str) -> dict:
