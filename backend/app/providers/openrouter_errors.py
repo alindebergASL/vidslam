@@ -95,7 +95,7 @@ def _error_of(r: httpx.Response) -> dict:
     return err if isinstance(err, dict) else {}
 
 
-_ECHO = frozenset({"prompt", "negative_prompt", "input", "inputs", "request", "messages", "text", "script"})
+_ECHO = frozenset({"prompt", "negative_prompt", "input", "inputs", "request", "messages", "script"})
 
 
 def _texts(part: object) -> list[str]:

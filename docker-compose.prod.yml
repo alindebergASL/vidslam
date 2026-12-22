@@ -26,12 +26,14 @@
 #   S3_BUCKET               — strongly recommended: hour-long renders are
 #                             50–500 MB each; downloads redirect to S3
 #   RENDER_RETENTION_KEEP   — e.g. 3: keep the newest N renders per project
+#   WORKER_MEM_LIMIT / RENDER_WORKER_MEM_LIMIT — optional, default 1536m each;
+#                             raise them on a machine with more CPUs or memory
 #   ALERT_WEBHOOK_URL       — Slack/Discord webhook for failures
 #   YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET — optional, for publishing
 #
 # QUEUE_MODE=required (set below) makes the API return 503 instead of running
 # an hour-long job inside a web worker if Redis is down; /readyz also goes
-# not-ready until Redis answers and a worker is registered.
+# not-ready until Redis answers and every job queue has a worker.
 
 services:
   # Production database. SQLite (the dev default) is shared by several
@@ -94,6 +96,25 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
+    # The two workers run FFmpeg side by side; each is capped so that both at
+    # their heaviest still leave room for the site on 4 GB (docs/hosting.md).
+    mem_limit: ${WORKER_MEM_LIMIT:-1536m}
+
+  render-worker:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    volumes: !override
+      - ./data:/data
+    environment:
+      QUEUE_MODE: required
+      DATABASE_URL: postgresql+psycopg://avs:${POSTGRES_PASSWORD}@postgres:5432/avs
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    mem_limit: ${RENDER_WORKER_MEM_LIMIT:-1536m}
 
   frontend:
     restart: unless-stopped

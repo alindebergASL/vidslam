@@ -9,7 +9,7 @@
 #
 # What it does, in order:
 #   1. Takes a safety dump of the CURRENT database into <target>/db/pre-restore-*.dump
-#   2. Stops backend, worker and frontend (Postgres keeps running)
+#   2. Stops backend, both workers and frontend (Postgres keeps running)
 #   3. --db:   drops and recreates the database, then pg_restore's the dump
 #      --data: rsyncs <target>/data/ back into ./data
 #   4. Starts the services again. Migrations run at boot, so a dump from an
@@ -119,16 +119,16 @@ if [[ -n "$db" ]]; then
   fi
 fi
 
-log "stopping backend, worker and frontend"
-$SERVICES stop backend worker frontend
+log "stopping backend, workers and frontend"
+$SERVICES stop backend worker render-worker frontend
 
 # From here on a failure leaves the app STOPPED: bringing it back on a
 # half-restored database or media folder would serve (and write to) bad state.
 stopped_failure() {
   log "ERROR: restore failed at line $1: $2"
-  log "The backend, worker and frontend are left stopped."
+  log "The backend, workers and frontend are left stopped."
   [[ -n "$safety" ]] && log "To roll back to the data from before this restore: scripts/restore.sh --db $safety"
-  log "To retry: rerun the same restore. To start the app anyway: $COMPOSE up -d backend worker frontend"
+  log "To retry: rerun the same restore. To start the app anyway: $COMPOSE up -d backend worker render-worker frontend"
   rm -rf "$work"
   exit 1
 }
@@ -156,5 +156,5 @@ fi
 
 trap - ERR
 log "starting services"
-$SERVICES up -d backend worker frontend
+$SERVICES up -d backend worker render-worker frontend
 log "restore complete (migrations, if any, run as the backend starts)"

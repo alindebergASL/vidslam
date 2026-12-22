@@ -12,15 +12,21 @@ There are two deployments. Each runs on one EC2 instance in us-west-2 with the f
 | Main (vid) | t3.large (2 vCPU, 8 GB) | Also used for ambient video builds and release checks, which need the 8 GB (one out-of-memory kill at 8 GB before a 4 GB swap file was added). |
 | Clean (studio, `ADULT_FEATURES=false`) | t3a.medium (2 vCPU AMD EPYC 7571, 4 GB) since 2026-11-25, with a 4 GB swap file (swappiness 10) | Mostly idle: about 0.9 GB in use after start. Measured 1080p x264 encode at CRF 18: 8.0 fps (medium), 4.8 fps (slow). The public IP changed with the type change; DNS was updated. |
 
-Each instance runs five containers:
+Each instance runs six containers:
 
 | Container | Job | Typical memory |
 | --- | --- | --- |
 | frontend | Next.js pages | about 50 MB |
 | backend | API (uvicorn, 2 workers) | about 210 MB |
-| worker | RQ worker (`default`, `inspect`): renders, preview copies, generation polling | about 15 MB idle, much more during ffmpeg renders |
+| worker | RQ worker (`default`, `director`, `inspect`): generation, clip checks, joins, stories, preview copies | about 15 MB idle; up to about 1.4 GB joining a 4K loop |
+| render-worker | RQ worker (`render`): whole-video renders, one at a time, at half CPU weight | about 15 MB idle; up to about 1.4 GB for a 4K render |
 | postgres | Database | about 35 MB (dumps are about 120-270 KB compressed) |
 | redis | Job queue for the worker | about 8 MB |
+
+The two workers can run FFmpeg at the same time. Measured peaks on 2 CPUs: a 4K Ambient render 1.33 GB (0.38 GB
+at 1080p), a 4K join of six clips 1.38 GB (0.51 GB at 1080p), a 1080p storyboard video 0.30 GB. In production each
+worker is capped at 1.5 GB (`WORKER_MEM_LIMIT`, `RENDER_WORKER_MEM_LIMIT`), so both at their heaviest leave about
+1 GB of a 4 GB machine for the rest. FFmpeg uses more memory with more CPUs: raise the caps there.
 
 Media lives under `./data` on each instance's own disk (about 10 GB each). Backups go to S3 Files (see
 [backups.md](backups.md)).
@@ -68,7 +74,7 @@ its own database container, moved together, with an ARM CI job.
   database connection.
 - postgres and redis: technically shareable, but tiny, so sharing saves almost nothing and couples the sites'
   uptime.
-- **Redis trap.** Both deployments use the same RQ queue names (`default`, `inspect`) on Redis database 0. A shared
+- **Redis trap.** Both deployments use the same RQ queue names (`default`, `director`, `inspect`, `render`) on Redis database 0. A shared
   Redis must give each deployment its own database number, or its own queue names. Otherwise one site's worker
   runs the other site's jobs against the wrong database and files.
 - worker: the only container where sharing could pay off, because ffmpeg rendering is the heavy load. A shared or

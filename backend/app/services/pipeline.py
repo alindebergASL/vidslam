@@ -1123,10 +1123,29 @@ def stranded_status(project: models.VideoProject) -> str:
     return "failed"
 
 
-def _fail_render(db: Session, render: models.Render, project: models.VideoProject, error: str) -> None:
+def _settle_project(db: Session, project: models.VideoProject, to: str) -> None:
+    """A compose is over: the project's status becomes `to`, unless a re-roll
+    has taken the project meanwhile. Composes run on the render worker and
+    re-rolls on the default one, so they can overlap; writing over
+    "regenerating" would leave the new clip without its recompose."""
+    from sqlalchemy import update as sa_update
+
+    db.flush()
+    db.execute(sa_update(models.VideoProject)
+               .where(models.VideoProject.id == project.id,
+                      models.VideoProject.status.notin_(("submitting", "regenerating")))
+               .values(status=to).execution_options(synchronize_session=False))
+    db.expire(project, ["status"])
+
+
+def _fail_render(db: Session, render: models.Render, project: models.VideoProject, error: str, *,
+                 composing: bool = False) -> None:
     render.status = "failed"
     render.error = error[:800]
-    project.status = "failed"
+    if composing:
+        _settle_project(db, project, "failed")
+    else:
+        project.status = "failed"
     events.render_event(db, render, project, "failed", error=error)
     db.commit()
     alerts.render_failed("render", project.id, project.title, error)
@@ -2721,7 +2740,7 @@ def compose_render(db: Session, render_id: int) -> models.Render:
         _compose(db, project, render, clips, Path(render.audio_path) if render.audio_path else None,
                  timed, plan=plan, voice_fingerprint=render.voice_fingerprint or "")
         render.status = "completed"
-        project.status = "completed"
+        _settle_project(db, project, "completed")
         events.render_event(db, render, project, "completed")
         db.commit()
         _settle_render_cost(db, render)
@@ -2730,12 +2749,12 @@ def compose_render(db: Session, render_id: int) -> models.Render:
     except RenderCancelled:
         render.status = "cancelled"
         render.error = ""
-        project.status = "cancelled"
+        _settle_project(db, project, "cancelled")
         db.commit()
         return render
     except Exception as e:  # noqa: BLE001
         log.exception("compose failed")
-        _fail_render(db, render, project, str(e))
+        _fail_render(db, render, project, str(e), composing=True)
         raise
 
 
@@ -2989,7 +3008,7 @@ def recompose_project(db: Session, project_id: int) -> models.Render:
         _compose(db, project, render, clips, audio, timed, plan=plan, voice_fingerprint=audio_fp,
                  **(spoken or {}))
         render.status = "completed"
-        project.status = "completed"
+        _settle_project(db, project, "completed")
         events.render_event(db, render, project, "completed")
         db.commit()
         render_files.prune(db, project.id)
@@ -2998,7 +3017,7 @@ def recompose_project(db: Session, project_id: int) -> models.Render:
         log.info("recompose %s cancelled by user", render.id)
         render.status = "cancelled"
         render.error = ""
-        project.status = "cancelled"
+        _settle_project(db, project, "cancelled")
         db.commit()
         return render
     except Exception as e:  # noqa: BLE001
@@ -3006,7 +3025,7 @@ def recompose_project(db: Session, project_id: int) -> models.Render:
         render.status = "failed"
         render.error = str(e)[:800]
         if project.status == "generating":
-            project.status = "failed"  # nothing else will move it on
+            _settle_project(db, project, "failed")  # nothing else will move it on
         events.render_event(db, render, project, "failed", error=str(e))
         db.commit()
         raise

@@ -1,0 +1,265 @@
+"""D6: whole-video renders run on their own serial worker, readiness needs a
+worker on every queue, a render needs room on the disk, and a shot re-roll
+can't cut in on the compose that still needs its clip."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from .test_ambient import SHORT
+from .test_cancel_render import _planned
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class FakeQueue:
+    def __init__(self, name):
+        self.name, self.jobs = name, []
+
+    def enqueue(self, func, *args, **kw):
+        self.jobs.append((func.__name__, args))
+        return SimpleNamespace(id=f"{self.name}-{len(self.jobs)}")
+
+
+@pytest.fixture
+def queues(monkeypatch):
+    from app.workers import queue
+
+    made = {"default": FakeQueue("default")}
+    monkeypatch.setattr(queue, "_try_redis_queue", lambda: made["default"])
+    monkeypatch.setattr(queue, "_try_low_queue", lambda name: made.setdefault(name, FakeQueue(name)))
+    return made
+
+
+# ---------- routing ----------
+
+
+def test_every_render_job_exists_and_goes_on_the_render_queue(queues):
+    from app.workers import jobs, queue
+
+    for name in queue.RENDER_JOBS:
+        assert queue.enqueue(getattr(jobs, name), 1).startswith("render-")
+    assert {n for n, _ in queues["render"].jobs} == set(queue.RENDER_JOBS)
+    assert queues["default"].jobs == []
+
+
+@pytest.mark.parametrize("name", ["generate_video_job", "check_video_job", "complete_video_job", "fail_video_job",
+                                  "late_check_video_job", "generate_ambient_loop_job", "ambient_batch_job",
+                                  "regenerate_shot_job", "make_hook_variants_job", "story_render_job"])
+def test_generation_and_checks_stay_on_default(queues, name):
+    from app.workers import jobs, queue
+
+    assert queue.enqueue(getattr(jobs, name), 1).startswith("default-")
+    assert "render" not in queues
+
+
+# ---------- readiness ----------
+
+
+def _workers(monkeypatch, *lists):
+    import rq
+
+    from app.workers import queue
+
+    monkeypatch.setenv("QUEUE_MODE", "required")
+    from app import config
+
+    config.get_settings.cache_clear()
+    monkeypatch.setattr(queue, "_try_redis_queue", lambda: FakeQueue("default"))
+    found = [SimpleNamespace(queue_names=lambda q=q: list(q)) for q in lists]
+    monkeypatch.setattr(rq.Worker, "all", staticmethod(lambda connection=None: found))
+    return queue.queue_status()
+
+
+def test_not_ready_with_the_render_worker_dead(monkeypatch):
+    st = _workers(monkeypatch, ("default", "director", "inspect"))
+    assert st["workers"] == 1 and st["unserved"] == ["render"] and st["ok"] is False
+
+
+def test_not_ready_with_only_the_render_worker(monkeypatch):
+    st = _workers(monkeypatch, ("render",))
+    assert st["unserved"] == ["default", "director", "inspect"] and st["ok"] is False
+
+
+def test_ready_with_every_queue_served(monkeypatch):
+    st = _workers(monkeypatch, ("default", "director", "inspect"), ("render",))
+    assert st["unserved"] == [] and st["ok"] is True
+
+
+# ---------- deployment files ----------
+
+
+def test_the_compose_files_run_a_worker_for_every_queue():
+    from app.workers import queue
+
+    base, prod = (ROOT / "docker-compose.yml"), (ROOT / "docker-compose.prod.yml")
+    if not base.exists():
+        pytest.skip("the image has only backend/")
+    commands = re.findall(r"command: rq worker --url \S+ (.+)", base.read_text())
+    assert commands == ["default director inspect", "render"]
+    assert {q for c in commands for q in c.split()} == set(queue.REQUIRED_QUEUES)
+    # Production: the render worker is set up as the worker is.
+    blocks = {name: re.search(rf"\n  {name}:\n(.*?)(?=\n  \S|\n\S)", prod.read_text(), re.S).group(1)
+              for name in ("worker", "render-worker")}
+    for block in blocks.values():
+        for part in ("QUEUE_MODE: required", "@postgres:5432/avs", "volumes: !override", "postgres:\n", "mem_limit:"):
+            assert part in block
+    # A restore must stop everything that writes to the database and media.
+    restore = (ROOT / "scripts" / "restore.sh").read_text()
+    assert "stop backend worker render-worker frontend" in restore
+
+
+# ---------- disk space ----------
+
+
+def _free(monkeypatch, n):
+    import shutil
+
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: SimpleNamespace(total=n, used=0, free=n))
+
+
+def _scene(auth_client):
+    scene = auth_client.post("/api/ambient", json={"config": SHORT, "generate": True}).json()
+    return scene["id"]
+
+
+def test_a_render_without_room_is_refused_and_claims_nothing(auth_client, monkeypatch):
+    sid = _scene(auth_client)
+    before = auth_client.get(f"/api/ambient/{sid}").json()["status"]
+    _free(monkeypatch, 1_000_000_000)
+    r = auth_client.post(f"/api/ambient/{sid}/render?accept_seam=true")
+    assert r.status_code == 409
+    said = r.json()["detail"]
+    assert "Not enough disk space to render: about 1.1 GB is needed and 1.0 GB is free." in said
+    assert "Delete scenes, projects or stories" in said
+    after = auth_client.get(f"/api/ambient/{sid}").json()
+    assert after["status"] == before and after["latest_render"] is None
+
+
+def test_the_worker_asks_again_before_any_work(auth_client, monkeypatch):
+    from app import models
+    from app.db import SessionLocal
+    from app.services import ambient
+
+    sid = _scene(auth_client)
+    _free(monkeypatch, 1_000_000_000)
+    monkeypatch.setattr(ambient, "compose_ambient", lambda *_: pytest.fail("composed without room"))
+    with SessionLocal() as db:
+        with pytest.raises(ambient.NoRenderSpace):
+            ambient.render_scene(db, sid, accept_seam=True)
+        render = db.query(models.Render).filter_by(project_id=sid).one()
+        assert render.status == "failed" and "Not enough disk space" in render.error
+        assert db.get(models.VideoProject, sid).status == "failed"
+
+
+def test_the_room_needed_follows_length_resolution_and_the_last_render(auth_client, tmp_path):
+    from app import models
+    from app.db import SessionLocal
+    from app.services import ambient
+
+    sid = _scene(auth_client)
+    with SessionLocal() as db:
+        project = db.get(models.VideoProject, sid)
+        project.target_duration_seconds = 3600
+        assert ambient.expected_render_bytes(db, project) == 4_500_000_000
+        project.ambient_config_json = {**project.ambient_config_json, "output_resolution": "4k"}
+        assert ambient.expected_render_bytes(db, project) == 13_500_000_000
+        # A finished 20 s render of 10 MB at this resolution: 0.5 MB/s.
+        final = tmp_path / "r.mp4"
+        final.write_bytes(b"\0" * 10_000_000)
+        r = models.Render(project_id=sid, status="completed", final_video_path=str(final),
+                          render_log="ambient: clips=1 unit=4.00s total=20s res=4k overlays=none\nmore")
+        db.add(r)
+        db.flush()
+        assert ambient.expected_render_bytes(db, project) == 1_800_000_000
+        # One at another resolution says nothing about this one.
+        r.render_log = r.render_log.replace("res=4k", "res=1080p")
+        db.flush()
+        assert ambient.expected_render_bytes(db, project) == 13_500_000_000
+
+
+# ---------- a re-roll next to a compose ----------
+
+
+def _state(pid, project_status, *render_statuses):
+    from app import models
+    from app.db import SessionLocal
+
+    with SessionLocal() as db:
+        db.get(models.VideoProject, pid).status = project_status
+        db.query(models.Render).filter_by(project_id=pid).delete()
+        for st in render_statuses:
+            db.add(models.Render(project_id=pid, status=st))
+        db.commit()
+        return next(s.id for s in db.get(models.VideoProject, pid).shots if s.shot_type != "end_card")
+
+
+@pytest.mark.parametrize("project_status, renders, refused", [
+    ("generating", ["rendering"], True),               # composing, or waiting for the render worker
+    ("generating", ["completed"], True),               # a recompose waiting: it has no render row yet
+    ("generating", ["generating_shots"], False),       # its shots are still being made
+    ("completed", ["completed"], False),
+])
+def test_a_reroll_is_refused_while_the_video_is_put_together(auth_client, monkeypatch, project_status, renders,
+                                                             refused):
+    from app.api import generation
+
+    queued: list = []
+    pid = _planned(auth_client)
+    shot = _state(pid, project_status, *renders)
+    monkeypatch.setattr(generation, "enqueue", lambda f, *a, **k: queued.append(f.__name__) or "q1")
+    one = auth_client.post(f"/api/projects/{pid}/shots/{shot}/regenerate")
+    many = auth_client.post(f"/api/projects/{pid}/shots/regenerate-bulk", json={"shot_ids": [shot]})
+    if refused:
+        assert one.status_code == many.status_code == 409 and queued == []
+        assert "being put together" in one.json()["detail"]
+    else:
+        assert one.status_code == many.status_code == 202
+        assert queued == ["regenerate_shot_job", "regenerate_shots_bulk_job"]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_finishing_compose_leaves_a_rerolls_status_alone(auth_client, monkeypatch, fails):
+    """The re-roll was queued before the recompose and overtakes nothing:
+    its "regenerating" is what makes its clip recompose when it's back."""
+    from app import models
+    from app.db import SessionLocal
+    from app.services import pipeline
+
+    pid = _planned(auth_client)
+    auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+    real = pipeline._compose
+
+    def compose(db, project, render, *a, **kw):
+        with SessionLocal() as other:
+            other.get(models.VideoProject, pid).status = "regenerating"
+            other.commit()
+        if fails:
+            raise RuntimeError("no")
+        return real(db, project, render, *a, **kw)
+
+    monkeypatch.setattr(pipeline, "_compose", compose)
+    with SessionLocal() as db:
+        if fails:
+            with pytest.raises(RuntimeError):
+                pipeline.recompose_project(db, pid)
+        else:
+            pipeline.recompose_project(db, pid)
+    with SessionLocal() as db:
+        assert db.get(models.VideoProject, pid).status == "regenerating"
+        last = db.query(models.Render).filter_by(project_id=pid).order_by(models.Render.id.desc()).first()
+        assert last.status == ("failed" if fails else "completed")
+
+
+# ---------- #86 follow-up ----------
+
+
+def test_a_refusal_in_a_text_field_is_read():
+    from app.providers import openrouter_errors as errors
+
+    kind, msg = errors.job_failure("failed", {"message": "Video generation failed",
+                                              "text": "Rejected by content moderation."})
+    assert kind == "refused" and "content moderation" in msg

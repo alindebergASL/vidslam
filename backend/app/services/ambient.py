@@ -45,7 +45,7 @@ from ..schemas.ambient import (
     SoundPresetOut,
 )
 from ..schemas.api import RenderOut, ShotOut
-from . import alerts, events, loop_health, loop_point, render_files, storage
+from . import alerts, disk, events, loop_health, loop_point, render_files, storage
 from .image_settings import best_image_settings
 from .model_registry import active_model as _active_model
 from .model_registry import switched_off as _switched_off
@@ -3139,6 +3139,46 @@ def _stop_for_seam(db: Session, project: models.VideoProject, render: models.Ren
     return render
 
 
+# What a finished Ambient video takes per second, before this scene has one
+# to go by: hours exported at 1080p came to 2.8-6.3 GB, so the middle of
+# that. 4K takes about 3x (the same take rendered at both: 2.8x).
+RENDER_BYTES_PER_SECOND = {"1080p": 1_250_000, "4k": 3_750_000}
+RENDER_SPACE_FACTOR = 3
+RENDER_SPACE_SPARE = 1_000_000_000
+_RENDERED = re.compile(r"\btotal=(\d+)s res=(\S+)")
+
+
+class NoRenderSpace(RuntimeError):
+    """Too little free disk for this render: nothing was started."""
+
+
+def expected_render_bytes(db: Session, project: models.VideoProject) -> int:
+    """About how large the scene's finished video will be: its newest
+    render's size per second at the same resolution when that file is still
+    here, else RENDER_BYTES_PER_SECOND."""
+    seconds = float(project.target_duration_seconds or 0)
+    resolution = _config_of(project).output_resolution
+    R = models.Render
+    for r in (db.query(R).filter(R.project_id == project.id, R.status == "completed")
+              .order_by(R.id.desc()).limit(5)):
+        made = _RENDERED.search((r.render_log or "").split("\n", 1)[0])
+        path = Path(r.final_video_path) if r.final_video_path else None
+        if made and made.group(2) == resolution and int(made.group(1)) > 0 and path and path.is_file():
+            return int(path.stat().st_size / int(made.group(1)) * seconds)
+    return int(RENDER_BYTES_PER_SECOND.get(resolution, RENDER_BYTES_PER_SECOND["1080p"]) * seconds)
+
+
+def require_render_space(db: Session, project: models.VideoProject) -> None:
+    """Raise NoRenderSpace, in plain words, unless there's room for
+    RENDER_SPACE_FACTOR times the finished video plus RENDER_SPACE_SPARE."""
+    need = RENDER_SPACE_FACTOR * expected_render_bytes(db, project) + RENDER_SPACE_SPARE
+    free = disk.free_bytes(storage.render_subdir(project.id))
+    if free < need:
+        raise NoRenderSpace(disk.message(
+            need, free, "Delete scenes, projects or stories you no longer need, make a shorter video, "
+                        "or ask for more space."))
+
+
 def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
                  batch: bool = False) -> models.Render:
     """Tile the loop clip to the full target duration under the music bed.
@@ -3211,6 +3251,9 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
 
     try:
         _check_cancel(db, render)
+        # Asked again here: a batch never asked, and the disk may have
+        # filled while this render waited its turn.
+        require_render_space(db, project)
         if cfg.source == "video" and loop_health.unmeasured(project):
             loop_health.measure_quietly(db, project.id)  # local, a few seconds
             db.refresh(project)
