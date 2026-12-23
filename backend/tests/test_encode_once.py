@@ -169,6 +169,35 @@ def test_a_still_picture_renders(tmp_path):
     assert "video check: 192 pictures" in out.log and "colour within 0 of 255" in out.log
 
 
+# ---------- memory at 4K ----------
+
+
+@pytest.mark.parametrize("b_frames,dissolve,offset", [(72, 1.0, 0), (72, 0.7, 60), (30, 0.625, 5), (12, 3.0, 0)])
+def test_a_change_of_take_reads_the_old_take_only_for_the_dissolve(tmp_path, b_frames, dissolve, offset):
+    """Same pictures as mixing the two takes all the way through."""
+    a, b = _clip(tmp_path / "a.mp4"), _clip(tmp_path / "b.mp4", "testsrc=s=320x180:r=24:d=3")
+    token = r._RATE.set(Fraction(24))
+    try:
+        r._transition_piece(a, b, tmp_path / "t.mp4", b_frames=b_frames, dissolve=dissolve, a_offset=offset,
+                            x264=r._lossless_args())
+        whole = (f"[0:v]trim=start_frame={offset}:end_frame={offset + b_frames},setpts=PTS-STARTPTS[a];"
+                 f"[1:v]trim=end_frame={b_frames},setpts=PTS-STARTPTS[b];"
+                 f"[a][b]blend=all_expr='{r._dissolve_expr(dissolve)}':shortest=1,format=yuv420p[v]")
+    finally:
+        r._RATE.reset(token)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", str(a), "-i", str(b),
+                    "-filter_complex", whole, "-map", "[v]", *r._LOSSLESS, str(tmp_path / "w.mp4")], check=True)
+    made = _pictures(tmp_path / "t.mp4")
+    assert len(made) == b_frames + 1 and made == _pictures(tmp_path / "w.mp4")
+
+
+def test_only_4k_is_held_to_few_threads():
+    big, usual = r._video_args(2160, grain=False, gop=48), r._video_args(1080, grain=False, gop=48)
+    assert big[big.index("-threads") + 1] == "2" and "stitchable=1:sync-lookahead=0" in big
+    assert "-threads" not in usual and "stitchable=1" in usual
+    assert r._reading(2160) == ["-threads", "1"] and r._reading(1080) == []
+
+
 # ---------- one header for all the pieces ----------
 
 

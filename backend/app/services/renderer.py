@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from ..config import get_settings
 from . import video_check
@@ -1249,8 +1249,9 @@ def _encode_normalized(
     return log
 
 
-def _dissolve_expr(cf: float, fps: Optional[float] = None) -> str:
-    """`blend` expression for a linear A→B dissolve over `cf` seconds.
+def _dissolve_expr(cf: float, fps: Optional[float] = None, *, start: str = "A", end: str = "B") -> str:
+    """`blend` expression for a linear A→B dissolve over `cf` seconds (or
+    from input `start` to input `end`).
 
     - Weight hits exactly 1 on the *last* dissolve frame (divide by
       cf − 1 frame), so what follows the dissolve continues B with no
@@ -1262,7 +1263,7 @@ def _dissolve_expr(cf: float, fps: Optional[float] = None) -> str:
     frame = 1.0 / (fps or _fps())
     span = max(frame, cf - frame)
     w = f"min(T/{span:.5f}\\,1)"
-    return f"A*(1-{w})+B*{w}+0.5"
+    return f"{start}*(1-{w})+{end}*{w}+0.5"
 
 
 def _three_ways(src: str, head: Optional[str]) -> str:
@@ -1334,9 +1335,10 @@ def loop_frames(length: float, loop_in: float, loop_out: float, crossfade: float
     return a, b, max(0, h)
 
 
-def _cut_piece(norm: Path, dst: Path, graph: str, x264: Optional[list[str]] = None) -> str:
+def _cut_piece(norm: Path, dst: Path, graph: str, x264: Optional[list[str]] = None,
+               reading: Sequence[str] = ()) -> str:
     """`graph` over `norm`, given twice (see _three_ways), as `dst`."""
-    twice = ["-i", str(norm)] * (2 if "[1:v]" in graph else 1)
+    twice = [*reading, "-i", str(norm)] * (2 if "[1:v]" in graph else 1)
     cmd = ["ffmpeg", "-y", *twice, "-filter_complex", graph, "-map", "[v]", "-an",
            *(x264 or _X264), "-r", _r(), str(dst)]
     rc, log = _run(cmd)
@@ -1346,7 +1348,7 @@ def _cut_piece(norm: Path, dst: Path, graph: str, x264: Optional[list[str]] = No
 
 
 def _make_seamless_unit(norm: Path, unit: Path, *, length: float, crossfade: float,
-                        x264: Optional[list[str]] = None) -> str:
+                        x264: Optional[list[str]] = None, reading: Sequence[str] = ()) -> str:
     """Make `norm` loop without a visible cut. Output length = length - crossfade.
 
     unit = clip[cf, L-cf)  ++  blend(clip[L-cf, L) → clip[0, cf))
@@ -1356,7 +1358,8 @@ def _make_seamless_unit(norm: Path, unit: Path, *, length: float, crossfade: flo
     rounding rather than `xfade`, whose fade truncates mixed pixels and left
     a one-frame brightness step at the start of every dissolve (measured:
     0.85 vs ~0.03 typical frame-to-frame luma delta)."""
-    return _cut_piece(norm, unit, seamless_unit_graph(length=length, crossfade=crossfade, head="1:v"), x264)
+    return _cut_piece(norm, unit, seamless_unit_graph(length=length, crossfade=crossfade, head="1:v"), x264,
+                      reading)
 
 
 def _frame_count(path: Path) -> int:
@@ -1538,6 +1541,7 @@ def _tile_and_mux(
     sound_volume: float = 0.6,
     video_vf: str = "",
     video_args: Optional[list[str]] = None,
+    reading: Sequence[str] = (),
     music_gain_db: float = 0.0,
     sound_gain_db: float = 0.0,
     mix_gain_db: float = 0.0,
@@ -1556,7 +1560,8 @@ def _tile_and_mux(
     listfile.write_text(
         "\n".join(f"file '{p.as_posix()}'" for p in pieces) + "\n", encoding="utf-8"
     )
-    cmd: list[str] = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listfile)]
+    cmd: list[str] = ["ffmpeg", "-y", *(reading if video_vf else ()), "-f", "concat", "-safe", "0", "-i",
+                      str(listfile)]
     # Each audio bed (music, nature sound) loops forever at its own volume;
     # with both, they're mixed. Fades apply to the mix.
     beds = [(p, g, v * 10 ** (mix_gain_db / 20.0))
@@ -1832,7 +1837,7 @@ def _correct(final: Path, total: float, m: dict, gain: float, ceiling: float, ro
 
 
 def _transition_piece(a: Path, b: Path, dst: Path, *, b_frames: int, dissolve: float,
-                      a_offset: int = 0, x264: Optional[list[str]] = None) -> str:
+                      a_offset: int = 0, x264: Optional[list[str]] = None, reading: Sequence[str] = ()) -> str:
     """`b` played from its start for `b_frames` frames, starting as `a` (from
     frame `a_offset`, where the previous piece left a) and dissolving into
     `b` over `dissolve` seconds.
@@ -1840,13 +1845,14 @@ def _transition_piece(a: Path, b: Path, dst: Path, *, b_frames: int, dissolve: f
     It starts exactly where the previous piece left off and, when that is
     b's full length, ends on b's last frame, where the next play of b
     starts, so it drops into the stream-copied tiling with no cut on either
-    side."""
+    side. `a` is read only for the dissolve; after it b passes untouched."""
+    n = max(1, min(b_frames, _at_least(dissolve)))
     flt = (
-        f"[0:v]trim=start_frame={a_offset}:end_frame={a_offset + b_frames},setpts=PTS-STARTPTS[a];"
+        f"[0:v]trim=start_frame={a_offset}:end_frame={a_offset + n},setpts=PTS-STARTPTS[a];"
         f"[1:v]trim=end_frame={b_frames},setpts=PTS-STARTPTS[b];"
-        f"[a][b]blend=all_expr='{_dissolve_expr(dissolve)}':shortest=1,format=yuv420p[v]"
+        f"[b][a]blend=all_expr='{_dissolve_expr(dissolve, start='B', end='A')}':repeatlast=0,format=yuv420p[v]"
     )
-    cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(a), "-i", str(b),
+    cmd = ["ffmpeg", "-y", *reading, "-stream_loop", "-1", "-i", str(a), *reading, "-i", str(b),
            "-filter_complex", flt, "-map", "[v]", "-an", *(x264 or _X264), "-r", _r(), str(dst)]
     rc, log = _run(cmd)
     if rc != 0:
@@ -1855,7 +1861,7 @@ def _transition_piece(a: Path, b: Path, dst: Path, *, b_frames: int, dissolve: f
 
 
 def _end_piece_from(sources: list[Path], dst: Path, *, frames: int, fade_in: float, fade_out: float,
-                    extra_vf: str = "", x264: Optional[list[str]] = None) -> str:
+                    extra_vf: str = "", x264: Optional[list[str]] = None, reading: Sequence[str] = ()) -> str:
     """`sources` played back to back, cut to `frames`, with the fades. Read
     one after the other through a list, so a long title over a short loop
     doesn't open the loop dozens of times; numbered afresh, so no rounding
@@ -1871,7 +1877,7 @@ def _end_piece_from(sources: list[Path], dst: Path, *, frames: int, fade_in: flo
     listfile = dst.with_name(f"{dst.stem}_list.txt")
     listfile.write_text("".join(f"file '{p.as_posix()}'\n" for p in sources), encoding="utf-8")
     try:
-        rc, log = _run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listfile), "-vf", flt, "-an",
+        rc, log = _run(["ffmpeg", "-y", *reading, "-f", "concat", "-safe", "0", "-i", str(listfile), "-vf", flt, "-an",
                         *(x264 or _X264), "-r", _r(), str(dst)])
     finally:
         listfile.unlink(missing_ok=True)
@@ -1973,7 +1979,8 @@ class _Pieces:
             extra_vf: str = "") -> Path:
         dst = self.out / name
         self.logs.append(_end_piece_from([p.master for p in played], dst, frames=frames, fade_in=fade_in,
-                                         fade_out=fade_out, extra_vf=extra_vf, x264=self.args(played)))
+                                         fade_out=fade_out, extra_vf=extra_vf, x264=self.args(played),
+                                         reading=_reading(self.side)))
         return dst
 
 
@@ -1994,7 +2001,7 @@ def _variety_pieces(units: list[Loop], pieces: _Pieces, *, variety: str, total: 
         if kind == "part":
             u = replace(units[spec[1]], frames=length)
             pieces.logs.append(_end_piece_from([u.master], dst, frames=length, fade_in=0.0, fade_out=0.0,
-                                               x264=pieces.args([u], lossless=lossless)))
+                                               x264=pieces.args([u], lossless=lossless), reading=_reading(pieces.side)))
         else:
             _, p, o, v, _ = spec
             # Grain kept when either side needs it; keyframes as the take it
@@ -2003,7 +2010,7 @@ def _variety_pieces(units: list[Loop], pieces: _Pieces, *, variety: str, total: 
             pieces.logs.append(_transition_piece(
                 units[p].master, units[v].master, dst, b_frames=length,
                 dissolve=max(0.1, min(dissolve, length / _fps() / 2)), a_offset=o,
-                x264=pieces.args([look], lossless=lossless)))
+                x264=pieces.args([look], lossless=lossless), reading=_reading(pieces.side)))
         return dst
 
     def played(spec: Piece) -> Path:
@@ -2149,6 +2156,18 @@ def _gop_for(frames: int) -> int:
     return next((g for g in range(most, least - 1, -1) if frames % g == 0), frames)
 
 
+# A render worker has 1.5 GB and 2 CPUs. FFmpeg starts a thread or more per
+# core of the whole machine for every file it reads and writes, and each
+# holds whole pictures: a 4K dissolve came within 3% of the limit. These
+# limits don't change the pictures, or the time on 2 CPUs.
+BIG_SIDE = 1440
+
+
+def _reading(side: int) -> list[str]:
+    """Input options for a lossless copy whose shorter side is `side`."""
+    return ["-threads", "1"] if side > BIG_SIDE else []
+
+
 def _keys(keys: list[int]) -> list[str]:
     """Keyframes at these pictures: asked for a quarter of a picture early,
     so rounding can't put one on the picture after."""
@@ -2166,17 +2185,19 @@ def _video_args(side: int, *, grain: bool, gop: int, keys: Optional[list[int]] =
     stitchable: the stream's header doesn't depend on the settings, so the
     grain and standard pieces of one video share the only one an MP4 has
     (video_check.same_headers)."""
+    big = side > BIG_SIDE
     base = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast"]
     look = ["-crf", str(GRAIN_CRF.get(side, GRAIN_CRF_OTHER)), "-tune", "grain"] if grain else ["-crf", "20"]
     return [*base, *look, *BT709_TAGS, "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
-            "-flags", "+cgop", "-x264-params", "stitchable=1", *_keys(keys or [])]
+            "-flags", "+cgop", *(["-threads", "2"] if big else []),
+            "-x264-params", "stitchable=1" + (":sync-lookahead=0" if big else ""), *_keys(keys or [])]
 
 
 def _encode_loop(loop: Loop, dst: Path, *, side: int, grain: bool, slow: float) -> video_check.LoopSteps:
     """Encode a loop's lossless copy to `dst`, and measure its keyframes.
     One that isn't the same length, or has a keyframe anywhere else, would
     tile wrongly: refused."""
-    rc, log = _run(["ffmpeg", "-y", "-i", str(loop.master), "-an",
+    rc, log = _run(["ffmpeg", "-y", *_reading(side), "-i", str(loop.master), "-an",
                     *_video_args(side, grain=grain, gop=loop.gop), "-r", _r(), str(dst)])
     if rc != 0:
         raise RuntimeError(f"ffmpeg loop encode failed: {log[-2000:]}")
@@ -2221,15 +2242,16 @@ def _build_loop(clip: Path, out: Path, *, width: int, height: int, slow_factor: 
     if cut is not None:
         a, b, h = cut
         logs.append(_cut_piece(norm, master, loop_unit_graph(start_frame=a, end_frame=b, half=h, head="1:v"),
-                               _LOSSLESS))
+                               _LOSSLESS, _reading(side)))
         if stretch.get("intro") and a + h > 0:
             # The clip's own opening (the picture it starts on), straight
             # into the loop's first frame.
             opening = out / f"ambient_intro{end}_master.mp4"
             logs.append(_cut_piece(norm, opening, f"[0:v]trim=end_frame={a + h},setpts=PTS-STARTPTS,"
-                                                  "format=yuv420p[v]", _LOSSLESS))
+                                                  "format=yuv420p[v]", _LOSSLESS, _reading(side)))
     elif crossfade > 0 and length > (2 * crossfade + 0.5):
-        logs.append(_make_seamless_unit(norm, master, length=length, crossfade=crossfade, x264=_LOSSLESS))
+        logs.append(_make_seamless_unit(norm, master, length=length, crossfade=crossfade, x264=_LOSSLESS,
+                                        reading=_reading(side)))
     else:
         os.replace(norm, master)
     norm.unlink(missing_ok=True)  # as large as the loop, and nothing reads it again
@@ -2487,7 +2509,7 @@ def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
     def mux(music: Optional[Path], sound: Optional[Path]) -> str:
         return _tile_and_mux(tiles, final, total=total, music_unit=music, music_volume=inputs.music_volume,
                              fade=fade, sound_unit=sound, sound_volume=inputs.sound_volume, video_vf=video_vf,
-                             video_args=video_args,
+                             video_args=video_args, reading=_reading(min(width, height)),
                              music_gain_db=music_gain, sound_gain_db=sound_gain, mix_gain_db=mix_gain)
 
     try:
