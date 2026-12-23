@@ -9,11 +9,13 @@ import shutil
 import subprocess
 import time
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Optional
 
+from ..config import get_settings
+from . import video_check
 from .captions import CaptionTiming, write_ass
 
 # Defaults for 9:16 short-form output.
@@ -1008,6 +1010,9 @@ def _make_thumbnail(src: Path, dst: Path) -> str:
     return log
 
 
+THUMBNAIL_BYTES = 2_000_000  # the most YouTube takes
+
+
 def _jpeg_frame(src: Path, dst: Path, source: list[str], vf: str = "null") -> tuple[int, str]:
     """One frame of `src` (`source`: its input arguments, with the seek) as
     a JPEG in its true colours, through RGB: FFmpeg's own JPEGs keep the
@@ -1020,7 +1025,10 @@ def _jpeg_frame(src: Path, dst: Path, source: list[str], vf: str = "null") -> tu
                         f"{_with_colour(vf, src)},format=rgb24", "-update", "1", str(png)])
         if rc == 0 and png.is_file():
             with Image.open(png) as im:
-                im.convert("RGB").save(dst, "JPEG", quality=92)
+                for quality in (92, 85, 75):
+                    im.convert("RGB").save(dst, "JPEG", quality=quality)
+                    if dst.stat().st_size < THUMBNAIL_BYTES:
+                        break
         return rc, log
     finally:
         png.unlink(missing_ok=True)
@@ -1257,13 +1265,22 @@ def _dissolve_expr(cf: float, fps: Optional[float] = None) -> str:
     return f"A*(1-{w})+B*{w}+0.5"
 
 
-def seamless_unit_graph(*, length: float, crossfade: float, src: str = "0:v", out: str = "v") -> str:
+def _three_ways(src: str, head: Optional[str]) -> str:
+    """The clip as [a], [b] and [c] (its opening). With `head`, the opening
+    is read from that second input of the same clip: split from one, every
+    frame of the dissolve waits in memory until the clip's end (about 12 MB
+    each at 4K)."""
+    return f"[{src}]split=2[a][b];[{head}]null[c];" if head else f"[{src}]split=3[a][b][c];"
+
+
+def seamless_unit_graph(*, length: float, crossfade: float, src: str = "0:v", out: str = "v",
+                        head: Optional[str] = None) -> str:
     """filter_complex text for the seamless loop unit (see _make_seamless_unit).
     Separate from the encode so tests can verify the dissolve on decoded
     frames, without encoder keyframes muddying the measurement."""
     cf = crossfade
     return (
-        f"[{src}]split=3[a][b][c];"
+        _three_ways(src, head) +
         f"[a]trim=start={cf:.4f}:end={length - cf:.4f},setpts=PTS-STARTPTS[mid];"
         f"[b]trim=start={length - cf:.4f}:end={length:.4f},setpts=PTS-STARTPTS[tl];"
         f"[c]trim=start=0:end={cf:.4f},setpts=PTS-STARTPTS[hd];"
@@ -1273,7 +1290,7 @@ def seamless_unit_graph(*, length: float, crossfade: float, src: str = "0:v", ou
 
 
 def loop_unit_graph(*, start_frame: int, end_frame: int, half: int, src: str = "0:v", out: str = "v",
-                    fps: Optional[float] = None) -> str:
+                    fps: Optional[float] = None, head: Optional[str] = None) -> str:
     """filter_complex text for a loop unit cut from frames [start, end) of a
     longer clip, the dissolve centred on the join (`half` frames each side):
 
@@ -1289,7 +1306,7 @@ def loop_unit_graph(*, start_frame: int, end_frame: int, half: int, src: str = "
         return f"[{src}]trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS,format=yuv420p[{out}]"
     cf = 2 * h / fps
     return (
-        f"[{src}]split=3[a][b][c];"
+        _three_ways(src, head) +
         f"[a]trim=start_frame={a + h}:end_frame={b - h},setpts=PTS-STARTPTS[mid];"
         f"[b]trim=start_frame={b - h}:end_frame={b + h},setpts=PTS-STARTPTS[tl];"
         f"[c]trim=start_frame={a - h}:end_frame={a + h},setpts=PTS-STARTPTS[hd];"
@@ -1318,11 +1335,13 @@ def loop_frames(length: float, loop_in: float, loop_out: float, crossfade: float
 
 
 def _cut_piece(norm: Path, dst: Path, graph: str, x264: Optional[list[str]] = None) -> str:
-    cmd = ["ffmpeg", "-y", "-i", str(norm), "-filter_complex", graph, "-map", "[v]", "-an",
+    """`graph` over `norm`, given twice (see _three_ways), as `dst`."""
+    twice = ["-i", str(norm)] * (2 if "[1:v]" in graph else 1)
+    cmd = ["ffmpeg", "-y", *twice, "-filter_complex", graph, "-map", "[v]", "-an",
            *(x264 or _X264), "-r", _r(), str(dst)]
     rc, log = _run(cmd)
     if rc != 0:
-        raise RuntimeError(f"ffmpeg loop-point piece failed: {log[-2000:]}")
+        raise RuntimeError(f"ffmpeg loop piece failed: {log[-2000:]}")
     return log
 
 
@@ -1337,33 +1356,7 @@ def _make_seamless_unit(norm: Path, unit: Path, *, length: float, crossfade: flo
     rounding rather than `xfade`, whose fade truncates mixed pixels and left
     a one-frame brightness step at the start of every dissolve (measured:
     0.85 vs ~0.03 typical frame-to-frame luma delta)."""
-    flt = seamless_unit_graph(length=length, crossfade=crossfade)
-    cmd = [
-        "ffmpeg", "-y", "-i", str(norm),
-        "-filter_complex", flt, "-map", "[v]", "-an",
-        *(x264 or _X264), "-r", _r(), str(unit),
-    ]
-    rc, log = _run(cmd)
-    if rc != 0:
-        raise RuntimeError(f"ffmpeg loop-unit failed: {log[-2000:]}")
-    return log
-
-
-def _faded_copy(unit: Path, dst: Path, *, unit_len: float, fade_in: float, fade_out: float,
-                extra_vf: str = "") -> str:
-    parts: list[str] = [extra_vf] if extra_vf else []
-    if fade_in > 0:
-        parts.append(f"fade=t=in:st=0:d={fade_in:.3f}")
-    if fade_out > 0:
-        parts.append(f"fade=t=out:st={max(0.0, unit_len - fade_out):.3f}:d={fade_out:.3f}")
-    cmd = ["ffmpeg", "-y", "-i", str(unit)]
-    if parts:
-        cmd += ["-vf", ",".join(parts)]
-    cmd += ["-an", *_X264, "-r", _r(), str(dst)]
-    rc, log = _run(cmd)
-    if rc != 0:
-        raise RuntimeError(f"ffmpeg fade piece failed: {log[-2000:]}")
-    return log
+    return _cut_piece(norm, unit, seamless_unit_graph(length=length, crossfade=crossfade, head="1:v"), x264)
 
 
 def _frame_count(path: Path) -> int:
@@ -1374,14 +1367,6 @@ def _frame_count(path: Path) -> int:
     if rc != 0 or not text.isdigit() or int(text) < 1:
         raise RuntimeError(f"{path.name} holds no readable picture: {said[-500:]}")
     return int(text)
-
-
-def _end_piece(unit: Path, dst: Path, *, unit_frames: int, frames: int,
-               fade_in: float, fade_out: float, extra_vf: str = "") -> str:
-    """The last `frames` of the tiled video, i.e. the unit (twice over if
-    needed) cut to that, with the fade-out ending exactly at its end."""
-    return _end_piece_from([unit] * (1 if frames <= unit_frames else 2), dst, frames=frames,
-                           fade_in=fade_in, fade_out=fade_out, extra_vf=extra_vf)
 
 
 # Equal-power (quarter-sine) curves for every audio crossfade. The two sides
@@ -1552,6 +1537,7 @@ def _tile_and_mux(
     sound_unit: Optional[Path] = None,
     sound_volume: float = 0.6,
     video_vf: str = "",
+    video_args: Optional[list[str]] = None,
     music_gain_db: float = 0.0,
     sound_gain_db: float = 0.0,
     mix_gain_db: float = 0.0,
@@ -1563,7 +1549,9 @@ def _tile_and_mux(
     (RenderStalled) and Cancel."""
     # A timer changes every frame, so the tiled video is re-encoded once;
     # otherwise it is stream-copied.
-    vcodec = ["-vf", video_vf, *_X264, "-r", _r()] if video_vf else ["-c:v", "copy"]
+    # with a keyframe wherever a piece has one (each loop's start).
+    vcodec = (["-vf", video_vf, *(video_args or _X264), "-force_key_frames", "source", "-r", _r()]
+              if video_vf else ["-c:v", "copy"])
     listfile = out.parent / "ambient_concat.txt"
     listfile.write_text(
         "\n".join(f"file '{p.as_posix()}'" for p in pieces) + "\n", encoding="utf-8"
@@ -1844,7 +1832,7 @@ def _correct(final: Path, total: float, m: dict, gain: float, ceiling: float, ro
 
 
 def _transition_piece(a: Path, b: Path, dst: Path, *, b_frames: int, dissolve: float,
-                      a_offset: int = 0) -> str:
+                      a_offset: int = 0, x264: Optional[list[str]] = None) -> str:
     """`b` played from its start for `b_frames` frames, starting as `a` (from
     frame `a_offset`, where the previous piece left a) and dissolving into
     `b` over `dissolve` seconds.
@@ -1859,32 +1847,34 @@ def _transition_piece(a: Path, b: Path, dst: Path, *, b_frames: int, dissolve: f
         f"[a][b]blend=all_expr='{_dissolve_expr(dissolve)}':shortest=1,format=yuv420p[v]"
     )
     cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(a), "-i", str(b),
-           "-filter_complex", flt, "-map", "[v]", "-an", *_X264, "-r", _r(), str(dst)]
+           "-filter_complex", flt, "-map", "[v]", "-an", *(x264 or _X264), "-r", _r(), str(dst)]
     rc, log = _run(cmd)
     if rc != 0:
         raise RuntimeError(f"ffmpeg ambient transition failed: {log[-2000:]}")
     return log
 
 
-def _end_piece_from(sources: list[Path], dst: Path, *, frames: int,
-                    fade_in: float, fade_out: float, extra_vf: str = "") -> str:
-    """`sources` played back to back, cut to `frames`, with the fades."""
-    n, length = len(sources), frames / _fps()
-    flt = "".join(f"[{i}:v]" for i in range(n)) + (f"concat=n={n}:v=1:a=0," if n > 1 else "")
-    # By frame count: a duration rounded to the millisecond (6.4667 s → 6.467)
-    # let one more frame through, the faded-to-black one after the fade-out.
-    flt += f"trim=end_frame={max(1, frames)},setpts=PTS-STARTPTS"
+def _end_piece_from(sources: list[Path], dst: Path, *, frames: int, fade_in: float, fade_out: float,
+                    extra_vf: str = "", x264: Optional[list[str]] = None) -> str:
+    """`sources` played back to back, cut to `frames`, with the fades. Read
+    one after the other through a list, so a long title over a short loop
+    doesn't open the loop dozens of times; numbered afresh, so no rounding
+    of a source's length adds or drops a picture."""
+    length, r = frames / _fps(), _RATE.get()
+    flt = (f"setpts=N*{r.denominator}/{r.numerator}/TB,trim=end_frame={max(1, frames)},setpts=PTS-STARTPTS")
     if extra_vf:
         flt += "," + extra_vf
     if fade_in > 0:
         flt += f",fade=t=in:st=0:d={fade_in:.3f}"
     if fade_out > 0:
         flt += f",fade=t=out:st={max(0.0, length - fade_out):.3f}:d={fade_out:.3f}"
-    cmd = ["ffmpeg", "-y"]
-    for src in sources:
-        cmd += ["-i", str(src)]
-    cmd += ["-filter_complex", flt + "[v]", "-map", "[v]", "-an", *_X264, "-r", _r(), str(dst)]
-    rc, log = _run(cmd)
+    listfile = dst.with_name(f"{dst.stem}_list.txt")
+    listfile.write_text("".join(f"file '{p.as_posix()}'\n" for p in sources), encoding="utf-8")
+    try:
+        rc, log = _run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listfile), "-vf", flt, "-an",
+                        *(x264 or _X264), "-r", _r(), str(dst)])
+    finally:
+        listfile.unlink(missing_ok=True)
     if rc != 0:
         raise RuntimeError(f"ffmpeg end piece failed: {log[-2000:]}")
     return log
@@ -1942,39 +1932,103 @@ def variety_plan(variety: str, lengths: list[int], total: int) -> list[Piece]:
     return pieces
 
 
-def _variety_pieces(units: list[Path], lengths: list[int], out: Path, *, variety: str,
-                    total: int, fade: float, dissolve: float, title_vf: str = "",
-                    title_seconds: float = 0.0) -> tuple[list[Path], list[str]]:
-    """Files that cover exactly `total` frames for a multi-variant scene
-    (see variety_plan; `lengths` in frames too). Transitions and cut-short plays are encoded once each;
+@dataclass
+class Loop:
+    """One seamless loop (or a stretch cut from one, or a change of take):
+    its lossless copy, and the finished encode that the video repeats."""
+
+    path: Path
+    master: Path
+    frames: int
+    gop: int
+    grain: bool = False
+    # The clip's own opening, which leads into the first play.
+    intro: Optional["Loop"] = None
+
+
+class _Pieces:
+    """Writes the pieces of one Ambient video, every picture encoded once,
+    from the lossless copies. `lossless`: the whole video is encoded later
+    (a timer), so the pieces stay lossless."""
+
+    def __init__(self, out: Path, *, side: int, logs: list[str], lossless: bool = False) -> None:
+        self.out, self.side, self.logs, self.lossless = out, side, logs, lossless
+
+    def play(self, loop: Loop) -> Path:
+        return loop.master if self.lossless else loop.path
+
+    def args(self, played: list[Loop], *, lossless: bool = False) -> list[str]:
+        """The encode for these played back to back: as the loops
+        themselves, with a keyframe at each start and wherever a loop has
+        its own."""
+        keys, at = [], 0
+        for p in played:
+            keys += [at + k for k in range(0, p.frames, p.gop)]
+            at += p.frames
+        if lossless or self.lossless:
+            return _lossless_args(keys)
+        return _video_args(self.side, grain=any(p.grain for p in played), gop=max(p.gop for p in played), keys=keys)
+
+    def end(self, played: list[Loop], name: str, *, frames: int, fade_in: float = 0.0, fade_out: float = 0.0,
+            extra_vf: str = "") -> Path:
+        dst = self.out / name
+        self.logs.append(_end_piece_from([p.master for p in played], dst, frames=frames, fade_in=fade_in,
+                                         fade_out=fade_out, extra_vf=extra_vf, x264=self.args(played)))
+        return dst
+
+
+def _variety_pieces(units: list[Loop], pieces: _Pieces, *, variety: str, total: int, fade: float,
+                    dissolve: float, title_vf: str = "", title_seconds: float = 0.0) -> list[Path]:
+    """Files that cover exactly `total` frames for a multi-variant scene (see
+    variety_plan). Transitions and cut-short plays are encoded once each;
     whole plays of a unit are stream-copied."""
-    logs: list[str] = []
+    plan = variety_plan(variety, [u.frames for u in units], total)
+    plens = [spec[-1] for spec in plan]
     made: dict[tuple, Path] = {}
-    pieces: list[Path] = []
-    plens: list[int] = []
-    for spec in variety_plan(variety, lengths, total):
-        length = spec[-1]
-        if spec[0] == "unit":
-            path = units[spec[1]]
+    masters: dict[tuple, Loop] = {}
+
+    def write(spec: Piece, *, lossless: bool = False) -> Path:
+        kind, length = spec[0], spec[-1]
+        name = f"ambient_{'_'.join(str(x) for x in spec)}{'_master' if lossless else ''}.mp4"
+        dst = pieces.out / name
+        if kind == "part":
+            u = replace(units[spec[1]], frames=length)
+            pieces.logs.append(_end_piece_from([u.master], dst, frames=length, fade_in=0.0, fade_out=0.0,
+                                               x264=pieces.args([u], lossless=lossless)))
         else:
-            if spec not in made:
-                dst = out / f"ambient_{'_'.join(str(x) for x in spec)}.mp4"
-                if spec[0] == "part":
-                    logs.append(_end_piece_from([units[spec[1]]], dst, frames=length, fade_in=0.0, fade_out=0.0))
-                else:
-                    _, p, o, v, _ = spec
-                    cf = max(0.1, min(dissolve, length / _fps() / 2))
-                    logs.append(_transition_piece(units[p], units[v], dst, b_frames=length, dissolve=cf,
-                                                  a_offset=o))
-                made[spec] = dst
-            path = made[spec]
-        pieces.append(path)
-        plens.append(length)
+            _, p, o, v, _ = spec
+            # Grain kept when either side needs it; keyframes as the take it
+            # turns into.
+            look = replace(units[v], frames=length, grain=units[p].grain or units[v].grain)
+            pieces.logs.append(_transition_piece(
+                units[p].master, units[v].master, dst, b_frames=length,
+                dissolve=max(0.1, min(dissolve, length / _fps() / 2)), a_offset=o,
+                x264=pieces.args([look], lossless=lossless)))
+        return dst
+
+    def played(spec: Piece) -> Path:
+        if spec[0] == "unit":
+            return pieces.play(units[spec[1]])
+        if spec not in made:
+            made[spec] = write(spec)
+        return made[spec]
+
+    def lossless(spec: Piece) -> Loop:
+        """`spec` as a source for the opening or end piece, which are
+        encoded from lossless pictures too."""
+        if spec[0] == "unit":
+            return units[spec[1]]
+        if spec not in masters:
+            v = spec[1] if spec[0] == "part" else spec[3]
+            grain = units[v].grain or (spec[0] == "trans" and units[spec[1]].grain)
+            path = write(spec, lossless=True)
+            masters[spec] = Loop(path, path, spec[-1], units[v].gop, grain)
+        return masters[spec]
 
     # The end piece: the last piece cut to what's left (with the fade-out
     # ending at `total`), absorbing the piece before it if too little is left.
     remainder = total - sum(plens[:-1])
-    tail_from = len(pieces) - 1
+    tail_from = len(plan) - 1
     if tail_from >= 1 and remainder < _full_fade(fade):
         tail_from -= 1
         remainder += plens[tail_from]
@@ -1987,17 +2041,20 @@ def _variety_pieces(units: list[Path], lengths: list[int], out: Path, *, variety
         if n_head > tail_from:
             tail_from, remainder = 0, total
     head_in_tail = tail_from == 0
-    end = out / "ambient_tail.mp4"
-    logs.append(_end_piece_from(pieces[tail_from:], end, frames=remainder,
-                                fade_in=fade if head_in_tail else 0.0, fade_out=fade,
-                                extra_vf=title_vf if head_in_tail else ""))
-    body = pieces[:tail_from]
-    if body and (fade > 0 or title_vf):
-        head = out / "ambient_head.mp4"
-        logs.append(_end_piece_from(body[:n_head], head, frames=sum(plens[:n_head]), fade_in=fade,
-                                    fade_out=0.0, extra_vf=title_vf))
-        body = [head, *body[n_head:]]
-    return [*body, end], logs
+    end = pieces.end([lossless(x) for x in plan[tail_from:]], "ambient_tail.mp4", frames=remainder,
+                     fade_in=fade if head_in_tail else 0.0, fade_out=fade,
+                     extra_vf=title_vf if head_in_tail else "")
+    body: list[Path] = []
+    if tail_from:
+        if fade > 0 or title_vf:
+            body = [pieces.end([lossless(x) for x in plan[:n_head]], "ambient_head.mp4",
+                               frames=sum(plens[:n_head]), fade_in=fade, extra_vf=title_vf)]
+        else:
+            n_head = 0
+        body += [played(x) for x in plan[n_head:tail_from]]
+    for m in masters.values():
+        m.path.unlink(missing_ok=True)
+    return [*body, end]
 
 
 def _at_least(seconds: float) -> int:
@@ -2010,225 +2067,288 @@ def _full_fade(fade: float) -> int:
     return _at_least(fade + 0.5)
 
 
-def _single_unit_pieces(unit: Path, unit_frames: int, out: Path, *, total: int,
-                        fade_seconds: float, logs: list[str], title_vf: str = "",
-                        title_seconds: float = 0.0, intro: Optional[Path] = None,
-                        intro_frames: int = 0) -> tuple[list[Path], int, float]:
-    """Pieces covering exactly `total` frames for one loop unit (after
-    `intro`, when given: the clip's own opening, which leads straight into
-    the unit)."""
-    if intro is not None and intro_frames > 0:
-        return _intro_unit_pieces(unit, unit_frames, out, total=total, fade_seconds=fade_seconds, logs=logs,
-                                  title_vf=title_vf, title_seconds=title_seconds, intro=intro,
-                                  intro_frames=intro_frames)
-    # Tile plan. The pieces cover exactly `total`: head (fade-in), plain
-    #    units, and an end piece cut to the remaining time whose fade-out
-    #    ends at `total`. (Fading the last full unit instead got cut off
-    #    whenever repeats × unit overshot total.)
-    fade = max(0.0, min(fade_seconds, unit_frames / _fps() / 2.5, total / _fps() / 2.5))
-    full, remainder = divmod(total, unit_frames)
-    if remainder == 0:  # lands on a unit boundary
-        full, remainder = full - 1, unit_frames
+def _single_unit_pieces(unit: Loop, pieces: _Pieces, *, total: int, fade_seconds: float, title_vf: str = "",
+                        title_seconds: float = 0.0) -> tuple[list[Path], int, float]:
+    """Pieces covering exactly `total` frames for one loop, after its intro
+    when it has one (the clip's own opening, which leads straight into it):
+    an opening piece with the fade-in and the title, plain copies of the
+    loop, and an end piece with the fade-out. Returns them, how many times
+    the loop plays, and the fade."""
+    fade = max(0.0, min(fade_seconds, unit.frames / _fps() / 2.5, total / _fps() / 2.5))
+    intro = [unit.intro] if unit.intro is not None else []
+    intro_frames = sum(i.frames for i in intro)
+    # The title can outlast one loop (an 8 s title over a 5 s loop): the
+    # opening spans as many loops as it needs. Without an intro it is at
+    # least one, and exists only for a fade-in or a title.
+    opening = fade > 0 or bool(title_vf)
+    need = max(_at_least(title_seconds) if title_vf else 0, _at_least(fade), 0 if intro else 1)
+    n = max(0, math.ceil((need - intro_frames) / unit.frames)) if opening else 0
+    head_frames = intro_frames + n * unit.frames
+    rest = total - head_frames
+    if rest < _full_fade(fade) or rest < 1:
+        # A short video, or a title that reaches its end: one piece.
+        k = max(0, math.ceil((total - intro_frames) / unit.frames))
+        single = pieces.end([*intro, *([unit] * k)], "ambient_single.mp4", frames=total, fade_in=fade,
+                            fade_out=fade, extra_vf=title_vf)
+        return [single], (1 if intro else k), fade
+    full, remainder = divmod(rest, unit.frames)
+    if remainder == 0:  # lands on a loop's boundary
+        full, remainder = full - 1, unit.frames
     if full >= 1 and remainder < _full_fade(fade):
-        # Too little left for a full fade: the end piece absorbs one unit.
-        full, remainder = full - 1, remainder + unit_frames
-    repeats = full + 1
-    if full == 0:
-        single = out / "ambient_single.mp4"
-        logs.append(_end_piece(unit, single, unit_frames=unit_frames, frames=remainder, fade_in=fade, fade_out=fade,
-                               extra_vf=title_vf))
-        pieces = [single]
+        # Too little left for a full fade: the end piece absorbs one loop.
+        full, remainder = full - 1, remainder + unit.frames
+    end = pieces.end([unit] * math.ceil(remainder / unit.frames), "ambient_tail.mp4", frames=remainder,
+                     fade_out=fade)
+    if opening:
+        first = [pieces.end([*intro, *([unit] * n)], "ambient_head.mp4", frames=head_frames, fade_in=fade,
+                            extra_vf=title_vf)]
     else:
-        end = out / "ambient_tail.mp4"
-        logs.append(_end_piece(unit, end, unit_frames=unit_frames, frames=remainder, fade_in=0.0, fade_out=fade))
-        # The title can outlast one unit: the opening piece is then that
-        # many units, encoded once.
-        n = max(1, math.ceil(_at_least(title_seconds) / unit_frames)) if title_vf else 1
-        if n > full:
-            # The title runs into the end piece (a short video): one piece.
-            single = out / "ambient_single.mp4"
-            logs.append(_end_piece_from([unit] * math.ceil(total / unit_frames), single, frames=total,
-                                        fade_in=fade, fade_out=fade, extra_vf=title_vf))
-            pieces = [single]
-        elif fade > 0 or title_vf:
-            head = out / "ambient_head.mp4"
-            logs.append(_end_piece_from([unit] * n, head, frames=n * unit_frames, fade_in=fade,
-                                        fade_out=0.0, extra_vf=title_vf))
-            pieces = [head, *([unit] * (full - n)), end]
-        else:
-            pieces = [*([unit] * full), end]
-    return pieces, repeats, fade
+        first = [pieces.end([i], i.path.name, frames=i.frames) for i in intro]
+    return [*first, *([pieces.play(unit)] * full), end], n + full + 1, fade
 
 
-# Grain pulse. At _X264 (veryfast, crf 20) a still, grainy picture keeps
-# its grain on the keyframe each tiled unit starts with and smooths it away
-# in the frames after, so the loop "breathes" at every repeat (measured on a
-# real rain take: 16-18x a normal frame step at each join; moving scenes
-# ~1.2x). A unit whose own wrap (last frame → first) steps more than
-# GRAIN_PULSE_RATIO times its median step is rebuilt from the source with
-# grain kept (_X264_GRAIN: 3.4-4.4x on the rain take, at ~3.7x the bytes),
-# so most scenes keep today's size.
+# Every picture of an Ambient video is encoded once, from a lossless working
+# copy: fast to write and read, and small in memory (FFV1 at 4K took nearly
+# all of a render worker's 1.5 GB). A keyframe is stored whole and the
+# pictures after it as changes, so on a still, grainy picture each one shows
+# as a step ("breathing"). They are therefore placed by _gop_for, on the
+# loop's own start, and never where the encoder would like one.
+# The copies get none but the ones asked for (-g: x264's own is every 250
+# pictures), because a timer's encode repeats theirs.
+_LOSSLESS = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-qp", "0", *BT709_TAGS,
+             "-g", "1000000", "-sc_threshold", "0"]
+
+# Grain pulse. At crf 20 a still, grainy picture keeps its grain on the
+# keyframes and smooths it away in the pictures after them. A loop that
+# steps into any keyframe (its own wrap included) by more than
+# GRAIN_PULSE_RATIO times its usual step is encoded again with its grain
+# kept, at the larger GRAIN_CRF; 3x is when to try, not a pass mark, so the
+# better of the two is kept and a render never fails for it. On a real rain
+# take: 6x -> 2.8x at about twice the size, at crf 16.
 GRAIN_PULSE_RATIO = 3.0
-_X264_GRAIN = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "21",
-               "-tune", "grain", *BT709_TAGS]
-_STEP_FLOOR = 0.02  # grey levels: a frozen picture's median step is ~0
+# The grain encode costs 2-4x the size: only for at least this much less.
+GRAIN_WORTH = 0.8
+# By the picture's shorter side. 4K keeps 21: not measured on a real 4K
+# rain take, where 16 would be very large.
+GRAIN_CRF = {1080: 16}
+GRAIN_CRF_OTHER = 21
+
+# A player that seeks decodes from the keyframe before: a long loop gets
+# more, at equal parts of it.
+GOP_MOST_SECONDS = 20.0
+GOP_LEAST_SECONDS = 4.0
 
 
-def unit_wrap_ratio(unit: Path, *, width: int = 320, height: int = 180) -> float:
-    """Step across the unit's own wrap (its last frame → its first, what
-    every tiled repeat shows) over its median frame-to-frame step, on grey
-    frames. 0.0 when it can't be decoded."""
-    rc, raw = _run_bytes(["ffmpeg", "-v", "error", "-i", str(unit), "-vf",
-                          f"scale={width}:{height},format=gray", "-f", "rawvideo", "-"])
-    n = width * height
-    if rc != 0 or len(raw) < 3 * n:
-        return 0.0
-    frames = [raw[i:i + n] for i in range(0, len(raw) - n + 1, n)]
-
-    def step(a: bytes, b: bytes) -> float:
-        return sum(abs(x - y) for x, y in zip(a[::7], b[::7], strict=True)) / len(a[::7])
-
-    steps = sorted(step(a, b) for a, b in zip(frames, frames[1:], strict=False))
-    med = max(steps[len(steps) // 2], _STEP_FLOOR)
-    return step(frames[-1], frames[0]) / med
+def _gop_for(frames: int) -> int:
+    """How far apart a loop's keyframes are: the whole loop, or for a long
+    one its largest equal part of GOP_MOST_SECONDS at most (if there is one
+    that isn't tiny: a loop of a prime length has none)."""
+    most, least = int(GOP_MOST_SECONDS * _fps()), int(GOP_LEAST_SECONDS * _fps())
+    if frames <= most:
+        return frames
+    return next((g for g in range(most, least - 1, -1) if frames % g == 0), frames)
 
 
-def _run_bytes(cmd: list[str]) -> tuple[int, bytes]:
-    try:
-        p = subprocess.run(cmd, capture_output=True, timeout=300)
-    except (OSError, subprocess.TimeoutExpired):
-        return -1, b""
-    return p.returncode, p.stdout
+def _keys(keys: list[int]) -> list[str]:
+    """Keyframes at these pictures: asked for a quarter of a picture early,
+    so rounding can't put one on the picture after."""
+    at = ",".join(f"{max(0.0, (k - 0.25) / _fps()):.6f}" for k in keys)
+    return ["-force_key_frames", at] if keys else []
 
 
-def _build_unit(clip: Path, norm: Path, unit: Path, *, width: int, height: int, slow_factor: float,
-                extra_vf: str, crossfade: float, logs: list[str], label: str = "",
-                stretch: Optional[dict] = None) -> float:
-    """Normalize `clip` and make its seamless unit; rebuilt with grain kept
-    when the unit pulses at its wrap (see GRAIN_PULSE_RATIO). Returns the
-    normalized length.
+def _lossless_args(keys: Optional[list[int]] = None) -> list[str]:
+    return [*_LOSSLESS, *_keys(keys or [])]
+
+
+def _video_args(side: int, *, grain: bool, gop: int, keys: Optional[list[int]] = None) -> list[str]:
+    """The finished encode of a picture whose shorter side is `side`:
+    keyframes every `gop` pictures and at `keys`, nowhere else.
+    stitchable: the stream's header doesn't depend on the settings, so the
+    grain and standard pieces of one video share the only one an MP4 has
+    (video_check.same_headers)."""
+    base = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast"]
+    look = ["-crf", str(GRAIN_CRF.get(side, GRAIN_CRF_OTHER)), "-tune", "grain"] if grain else ["-crf", "20"]
+    return [*base, *look, *BT709_TAGS, "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
+            "-flags", "+cgop", "-x264-params", "stitchable=1", *_keys(keys or [])]
+
+
+def _encode_loop(loop: Loop, dst: Path, *, side: int, grain: bool, slow: float) -> video_check.LoopSteps:
+    """Encode a loop's lossless copy to `dst`, and measure its keyframes.
+    One that isn't the same length, or has a keyframe anywhere else, would
+    tile wrongly: refused."""
+    rc, log = _run(["ffmpeg", "-y", "-i", str(loop.master), "-an",
+                    *_video_args(side, grain=grain, gop=loop.gop), "-r", _r(), str(dst)])
+    if rc != 0:
+        raise RuntimeError(f"ffmpeg loop encode failed: {log[-2000:]}")
+    frames, keys = video_check.key_pictures(dst)
+    if frames != loop.frames or keys != list(range(0, frames, loop.gop)):
+        raise video_check.VideoCheckFailed(
+            f"the loop came out with {frames} pictures of {loop.frames}, keyframes at {keys[:8]}, not every {loop.gop}")
+    return video_check.loop_steps(dst, slow=slow)
+
+
+def _build_loop(clip: Path, out: Path, *, width: int, height: int, slow_factor: float, extra_vf: str,
+                crossfade: float, logs: list[str], index: int = 0, stretch: Optional[dict] = None) -> Loop:
+    """Normalize `clip`, make its seamless loop losslessly, and encode that
+    once; again with grain kept when it pulses at a keyframe (see
+    GRAIN_PULSE_RATIO).
 
     `stretch`: a found loop stretch ({"in", "out"} clip seconds, optional
-    "usable_end" and "intro": a path for the clip's opening). The unit is
-    cut from it (loop_unit_graph) with the same encode, grain check and
-    colour as a whole-clip unit; on success "frames" (start, end, half) and
-    "intro_len" are filled in. A stretch that doesn't fit leaves "frames"
-    None and the whole clip is looped."""
+    "usable_end", and "intro": keep the clip's opening). The loop is cut
+    from it (loop_unit_graph); a stretch that doesn't fit is logged and the
+    whole clip is looped."""
     slow = slow_factor if slow_factor and abs(slow_factor - 1.0) > 1e-3 else 1.0
+    end = f"_{index}" if index else ""
+    label = f" {index + 1}" if index else ""
+    side = min(width, height)
+    norm, path = out / f"ambient_norm{end}.mp4", out / f"ambient_unit{end}.mp4"
+    master = out / f"ambient_unit{end}_master.mp4"
 
-    def make(x264: list[str]) -> float:
-        logs.append(_encode_normalized(clip, norm, width=width, height=height, slow_factor=slow_factor,
-                                       extra_vf=extra_vf, x264=x264))
-        length = _probe_duration(norm)
-        if length <= 0.5:
-            raise RuntimeError(f"normalized loop clip{label} is empty or unreadable")
-        frames = None
-        if stretch is not None:
-            end = stretch.get("usable_end")
-            frames = loop_frames(length, float(stretch["in"]) * slow, float(stretch["out"]) * slow, crossfade,
-                                 usable_end=None if end is None else float(end) * slow)
-            stretch["frames"], stretch["intro_len"] = frames, 0.0
-            if frames is None:
-                logs.append(f"loop point {stretch['in']}-{stretch['out']}s unusable; looping the whole clip")
-        if frames is not None:
-            a, b, h = frames
-            logs.append(_cut_piece(norm, unit, loop_unit_graph(start_frame=a, end_frame=b, half=h), x264))
-            intro = stretch.get("intro")
-            if intro is not None and a + h > 0:
-                # The clip's own opening (the picture it starts on), straight
-                # into the unit's first frame.
-                logs.append(_cut_piece(norm, intro, f"[0:v]trim=end_frame={a + h},setpts=PTS-STARTPTS,"
-                                                    "format=yuv420p[v]", x264))
-                stretch["intro_len"] = (a + h) / _fps()
-        elif crossfade > 0 and length > (2 * crossfade + 0.5):
-            logs.append(_make_seamless_unit(norm, unit, length=length, crossfade=crossfade, x264=x264))
-        else:
-            shutil.copyfile(norm, unit)
-        return length
-
-    length = make(_X264)
-    ratio = unit_wrap_ratio(unit)
-    if ratio <= GRAIN_PULSE_RATIO:
-        logs.append(f"grain check{label}: wrap {ratio:.2f}x median step, kept standard encode")
-        return length
-    keep = unit.with_name(unit.stem + "_std" + unit.suffix)
-    keep_norm = norm.with_name(norm.stem + "_std" + norm.suffix)
-    shutil.copyfile(unit, keep)
-    shutil.copyfile(norm, keep_norm)
-    # A found stretch's intro is encoded with its unit: kept and put back with it.
-    intro = stretch.get("intro") if stretch is not None else None
-    std_frames = stretch.get("frames") if stretch is not None else None
-    std_intro_len = stretch.get("intro_len") if stretch is not None else None
-    keep_intro = None
-    if intro is not None and Path(intro).exists():
-        keep_intro = Path(intro).with_name(Path(intro).stem + "_std" + Path(intro).suffix)
-        shutil.copyfile(intro, keep_intro)
-    grain_len = make(_X264_GRAIN)
-    grain = unit_wrap_ratio(unit)
-    if grain and grain < ratio * 0.8:
-        logs.append(f"grain check{label}: wrap {ratio:.2f}x median step -> {grain:.2f}x with grain kept "
-                    "(crf 21, tune grain)")
-        keep.unlink(missing_ok=True)
-        keep_norm.unlink(missing_ok=True)
-        if keep_intro is not None:
-            keep_intro.unlink(missing_ok=True)
-        return grain_len
-    # Not the encoder (e.g. the clip's own seam): the smaller file wins.
-    os.replace(keep, unit)
-    os.replace(keep_norm, norm)
-    if keep_intro is not None:
-        os.replace(keep_intro, intro)
+    logs.append(_encode_normalized(clip, norm, width=width, height=height, slow_factor=slow_factor,
+                                   extra_vf=extra_vf, x264=_LOSSLESS))
+    length = _probe_duration(norm)
+    if length <= 0.5:
+        raise RuntimeError(f"normalized loop clip{label} is empty or unreadable")
+    logs.append(_colour_note(clip, norm, width=width, height=height, label=label))
+    cut = None
     if stretch is not None:
-        stretch["frames"], stretch["intro_len"] = std_frames, std_intro_len
-    logs.append(f"grain check{label}: wrap {ratio:.2f}x, grain encode {grain:.2f}x did not help; "
-                "kept standard encode")
-    return length
+        usable = stretch.get("usable_end")
+        cut = loop_frames(length, float(stretch["in"]) * slow, float(stretch["out"]) * slow, crossfade,
+                          usable_end=None if usable is None else float(usable) * slow)
+        if cut is None:
+            logs.append(f"loop point {stretch['in']}-{stretch['out']}s unusable; looping the whole clip")
+    opening = None
+    if cut is not None:
+        a, b, h = cut
+        logs.append(_cut_piece(norm, master, loop_unit_graph(start_frame=a, end_frame=b, half=h, head="1:v"),
+                               _LOSSLESS))
+        if stretch.get("intro") and a + h > 0:
+            # The clip's own opening (the picture it starts on), straight
+            # into the loop's first frame.
+            opening = out / f"ambient_intro{end}_master.mp4"
+            logs.append(_cut_piece(norm, opening, f"[0:v]trim=end_frame={a + h},setpts=PTS-STARTPTS,"
+                                                  "format=yuv420p[v]", _LOSSLESS))
+    elif crossfade > 0 and length > (2 * crossfade + 0.5):
+        logs.append(_make_seamless_unit(norm, master, length=length, crossfade=crossfade, x264=_LOSSLESS))
+    else:
+        os.replace(norm, master)
+    norm.unlink(missing_ok=True)  # as large as the loop, and nothing reads it again
+
+    frames = _frame_count(master)
+    loop = Loop(path, master, frames, _gop_for(frames))
+    std = _encode_loop(loop, path, side=side, grain=False, slow=slow)
+    if std.worst <= GRAIN_PULSE_RATIO:
+        logs.append(f"grain check{label}: {std}, kept standard encode")
+    else:
+        kept = path.with_name(f"{path.stem}_grain{path.suffix}")
+        grain = _encode_loop(loop, kept, side=side, grain=True, slow=slow)
+        crf = GRAIN_CRF.get(side, GRAIN_CRF_OTHER)
+        if grain.worst < std.worst * GRAIN_WORTH:
+            sizes = f"{kept.stat().st_size / max(1, path.stat().st_size):.1f}x the size"
+            os.replace(kept, path)
+            loop.grain = True
+            logs.append(f"grain check{label}: {std} -> {grain} with grain kept (crf {crf}, tune grain, {sizes})")
+        else:
+            # Not the encoder (e.g. the clip's own seam): the smaller file wins.
+            kept.unlink(missing_ok=True)
+            logs.append(f"grain check{label}: {std}, grain encode {grain} did not help; kept standard encode")
+    if opening is not None:
+        # Its own encode is written only if the video starts on it bare.
+        loop.intro = Loop(out / f"ambient_intro{end}.mp4", opening, _frame_count(opening), loop.gop, loop.grain)
+    logs.append(_likeness_note(loop, label))
+    return loop
+
+
+def _colour_note(clip: Path, norm: Path, *, width: int, height: int, label: str) -> str:
+    """The first picture as the take has it against the working copy, area by
+    area, each read by its own colour tag. Logged, never a failure: a
+    watermark, or HDR brought to normal range, differs on purpose."""
+    try:
+        was = video_check.area_colours(clip, [0], vf=fit_vf(width, height, _probe_size(clip), flags="lanczos"))
+        off = video_check.largest_area_difference(was, video_check.area_colours(norm, [0]))
+    except video_check.VideoCheckFailed as e:
+        return f"video check: colour{label} not measured ({e})"
+    return f"video check: colour{label} within {off} of 255 of the take in every area"
+
+
+def _likeness_note(loop: Loop, label: str) -> str:
+    """The finished loop against its lossless copy (logged only)."""
+    like = video_check.ssim(loop.path, loop.master)
+    at = sorted({0, loop.frames // 3, 2 * loop.frames // 3, loop.frames - 1})
+    try:
+        off: object = video_check.largest_area_difference(video_check.area_colours(loop.path, at),
+                                                          video_check.area_colours(loop.master, at))
+    except video_check.VideoCheckFailed:
+        off = "?"
+    said = "?" if like is None else f"{like:.4f}"
+    return (f"video check: loop{label} {loop.frames} pictures, keyframe every {loop.gop}, SSIM {said}, "
+            f"areas within {off} of 255")
 
 
 def _render_log(logs: list[str], limit: int = 8000) -> str:
     """The stored render log: decisions worth keeping (the grain check,
     loudness and audio watchdog lines) first, then the tail of the ffmpeg output, so a long tile/mux
     log can't push them out."""
-    summary = [line for line in logs if line.startswith(("grain check", "loudness:", "audio watchdog:"))]
+    summary = [line for line in logs if line.startswith(("grain check", "video check", "loudness:", "audio watchdog:"))]
     tail = "\n".join(logs)[-limit:]
     return "\n".join(summary) + "\n...\n" + tail if summary else tail
 
 
-def _intro_unit_pieces(unit: Path, unit_frames: int, out: Path, *, total: int, fade_seconds: float,
-                       logs: list[str], title_vf: str, title_seconds: float, intro: Path,
-                       intro_frames: int) -> tuple[list[Path], int, float]:
-    """The intro, then units, then an end piece, covering exactly `total` frames.
-    The opening piece (intro, plus as many units as the title or the
-    fade-in needs) carries the fade-in and the title; plain units are
-    stream-copied after it."""
-    fade = max(0.0, min(fade_seconds, unit_frames / _fps() / 2.5, total / _fps() / 2.5))
-    need = _at_least(max(title_seconds if title_vf else 0.0, fade))
-    n = max(0, math.ceil((need - intro_frames) / unit_frames))
-    head_frames = intro_frames + n * unit_frames
-    rest = total - head_frames
-    if rest < _full_fade(fade):
-        # A short video: one piece, intro then as many units as it takes.
-        k = max(0, math.ceil((total - intro_frames) / unit_frames))
-        single = out / "ambient_single.mp4"
-        logs.append(_end_piece_from([intro, *([unit] * k)], single, frames=total,
-                                    fade_in=fade, fade_out=fade, extra_vf=title_vf))
-        return [single], 1, fade
-    full, remainder = divmod(rest, unit_frames)
-    if remainder == 0:  # lands on a unit boundary
-        full, remainder = full - 1, unit_frames
-    if full >= 1 and remainder < _full_fade(fade):
-        full, remainder = full - 1, remainder + unit_frames
-    full = max(0, full)
-    end = out / "ambient_tail.mp4"
-    logs.append(_end_piece(unit, end, unit_frames=unit_frames, frames=remainder, fade_in=0.0, fade_out=fade))
-    if fade > 0 or title_vf:
-        head = out / "ambient_head.mp4"
-        logs.append(_end_piece_from([intro, *([unit] * n)], head, frames=head_frames, fade_in=fade,
-                                    fade_out=0.0, extra_vf=title_vf))
-        opening = [head]
-    else:
-        opening = [intro, *([unit] * n)]
-    return [*opening, *([unit] * full), end], n + full + 1, fade
+@dataclass
+class ClipLength:
+    frames: int
+    rate: Fraction
+
+
+def clip_length(clip: Path) -> Optional[ClipLength]:
+    """How many pictures a clip has at the rate its render would use."""
+    info = _probe_video(clip)
+    seconds = _probe_duration(clip)
+    if info is None or seconds <= 0:
+        return None
+    rate = native_rate(float(info.fps or 0))
+    return ClipLength(math.ceil(seconds * rate), rate)
+
+
+def _drop_masters(units: list[Loop]) -> None:
+    """The lossless copies go as soon as nothing reads them: they can be
+    larger than the finished video."""
+    for u in units:
+        for x in (u, u.intro):
+            if x is not None and x.master != x.path:
+                x.master.unlink(missing_ok=True)
+
+
+# How fast the pass that draws a timer over the whole video goes, in
+# pictures a second, by the picture's shorter side: measured in the live
+# render worker on real rain and fire takes (the slower of the two).
+TIMER_SPEED = {
+    1080: {"lossless": 27.5, "lossless grain": 18.5, "finished": 36.0},
+    2160: {"lossless": 6.5, "lossless grain": 6.0, "finished": 6.5},
+}
+
+
+class RenderTooLong(RuntimeError):
+    """This render can't finish in the time a job has: nothing was started."""
+
+
+def timer_source(total: float, fps: float, *, side: int, grain: bool = False) -> str:
+    """What a video with a timer is encoded from: its "lossless" pieces, or
+    the "finished" ones (encoded twice, as every timer video used to be)
+    when only that ends in time. Neither: RenderTooLong."""
+    speed = TIMER_SPEED.get(side) or TIMER_SPEED[1080]
+    # The rest of the job (loops, sound, checks) needs time too.
+    room = min(_mux_timeout(total), 0.85 * get_settings().queue_job_timeout_seconds)
+    pictures = total * fps
+    if pictures / speed["lossless grain" if grain else "lossless"] <= room:
+        return "lossless"
+    if pictures / speed["finished"] <= room:
+        return "finished"
+    hours = pictures / speed["finished"] / 3600
+    raise RenderTooLong(
+        f"A timer has to be drawn on every picture, and for this video that would take about {hours:.1f} hours, "
+        "longer than a render may run. " + ("Use 1080p, a shorter video or no timer." if side > 1080 else
+                                            "Make the video shorter or turn the timer off."))
 
 
 def compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
@@ -2273,60 +2393,48 @@ def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
     #      seamless unit (needs room for the overlap on both sides of the
     #      trim), grain-checked at its wrap.
     cf = 0.0 if inputs.clip_is_periodic else max(0.0, inputs.crossfade_seconds)
-    norm = out / "ambient_norm.mp4"
-    unit = out / "ambient_unit.mp4"
     stretch: Optional[dict] = None
     if (inputs.loop_in is not None and inputs.loop_out is not None and not inputs.extra_clips
             and not inputs.clip_is_periodic):
         # A found loop stretch: times are the clip's own (the normalized clip
-        # may be slowed down; _build_unit scales them).
+        # may be slowed down; _build_loop scales them).
         stretch = {"in": inputs.loop_in, "out": inputs.loop_out, "usable_end": inputs.loop_usable_end,
-                   "intro": (out / "ambient_intro.mp4") if inputs.intro else None}
-    _build_unit(inputs.clip_path, norm, unit, width=width, height=height,
-                slow_factor=inputs.slow_factor, extra_vf=wm_vf, crossfade=cf, logs=logs,
-                stretch=stretch)
-    intro: Optional[Path] = None
-    if stretch is not None and stretch.get("frames") is not None and stretch.get("intro_len"):
-        intro = stretch["intro"]
-    unit_frames = _frame_count(unit)
-    unit_len = unit_frames / _fps()
+                   "intro": inputs.intro}
+    # 2b. Less repetition: a loop per extra clip, and a plan that moves
+    #     between them (see _variety_pieces).
+    units = [_build_loop(clip, out, index=i, width=width, height=height, slow_factor=inputs.slow_factor,
+                         extra_vf=wm_vf, crossfade=cf, logs=logs, stretch=stretch if i == 0 else None)
+             for i, clip in enumerate([inputs.clip_path, *inputs.extra_clips])]
+    unit = units[0]
+    grain = any(u.grain for u in units)
 
     # Everything below is planned in whole frames, so the pieces add up to
     # the video's length exactly at any rate (29.97 fps included).
     total = float(inputs.total_seconds)
     total_frames = max(1, round(Fraction(inputs.total_seconds) * (_RATE.get() or FPS)))
-    pieces: list[Path]
-    if inputs.extra_clips:
-        # 2b. Less repetition: a seamless unit per extra clip, then a slot
-        #     plan that moves between them (see _variety_pieces).
-        units, lengths = [unit], [unit_frames]
-        for i, clip in enumerate(inputs.extra_clips, start=1):
-            n_i = out / f"ambient_norm_{i}.mp4"
-            u_i = out / f"ambient_unit_{i}.mp4"
-            _build_unit(clip, n_i, u_i, width=width, height=height, slow_factor=inputs.slow_factor,
-                        extra_vf=wm_vf, crossfade=cf, logs=logs, label=f" {i + 1}")
-            units.append(u_i)
-            lengths.append(_frame_count(u_i))
-        fade = max(0.0, min(inputs.fade_seconds, min(lengths) / _fps() / 2.5, total / 2.5))
-        # The title is drawn on the opening piece (a unit, or the whole
-        # video when it is shorter than one).
-        title_secs = min(inputs.title_seconds, max(1.0, total - 0.3))
-        title_vf = title_filter(out, inputs.overlay_title.strip(), height=height, width=width,
-                                seconds=title_secs)
-        pieces, plogs = _variety_pieces(units, lengths, out, variety=inputs.variety, total=total_frames,
-                                        fade=fade, dissolve=inputs.transition_seconds, title_vf=title_vf,
-                                        title_seconds=title_secs)
-        logs.extend(plogs)
-        repeats = len(pieces)
+    video_vf = timer_filter(out, inputs.timer, total=total, height=height, position=inputs.timer_position)
+    source = timer_source(total, _fps(), side=min(width, height), grain=grain) if video_vf else ""
+    pieces = _Pieces(out, side=min(width, height), logs=logs, lossless=source == "lossless")
+
+    # 3. The opening and end pieces. The title is drawn on the opening one
+    #    (a loop, or the whole video when it is shorter than one).
+    title_secs = min(inputs.title_seconds, max(1.0, total - 0.3))
+    title_vf = title_filter(out, inputs.overlay_title.strip(), height=height, width=width, seconds=title_secs)
+    tiles: list[Path]
+    if len(units) > 1:
+        shortest = min(u.frames for u in units) / _fps()
+        fade = max(0.0, min(inputs.fade_seconds, shortest / 2.5, total / 2.5))
+        tiles = _variety_pieces(units, pieces, variety=inputs.variety, total=total_frames, fade=fade,
+                                dissolve=inputs.transition_seconds, title_vf=title_vf, title_seconds=title_secs)
+        repeats = len(tiles)
     else:
-        title_secs = min(inputs.title_seconds, max(1.0, total - 0.3))
-        title_vf = title_filter(out, inputs.overlay_title.strip(), height=height, width=width,
-                                seconds=title_secs)
-        pieces, repeats, fade = _single_unit_pieces(unit, unit_frames, out, total=total_frames,
-                                                    fade_seconds=inputs.fade_seconds, logs=logs,
-                                                    title_vf=title_vf, title_seconds=title_secs,
-                                                    intro=intro,
-                                                    intro_frames=_frame_count(intro) if intro else 0)
+        tiles, repeats, fade = _single_unit_pieces(unit, pieces, total=total_frames,
+                                                   fade_seconds=inputs.fade_seconds, title_vf=title_vf,
+                                                   title_seconds=title_secs)
+    if not pieces.lossless:
+        _drop_masters(units)
+    if video_vf:
+        logs.append(f"video check: timer encoded from the {source} pieces")
 
     # 4. Music unit (optional).
     music_unit: Optional[Path] = None
@@ -2368,15 +2476,18 @@ def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
         check_bed_gaps(n, u, g + 20 * math.log10(min(1.0, v)) + mix_gain)
 
     # 5. Tile + mux. The tail piece's fade-out lands at the end of the last
-    #    repeat; -t trims any overshoot past `total` (stream-copy cuts land
-    #    on packet boundaries, so expect ≤1 frame of slack). A mix that
+    #    repeat; the pieces add up to `total` to the frame. A mix that
     #    stalls is tried once more with MP3 copies of the beds.
     final = out / "final.mp4"
-    video_vf = timer_filter(out, inputs.timer, total=total, height=height, position=inputs.timer_position)
+    video_args = _video_args(min(width, height), grain=grain and pieces.lossless, gop=max(u.gop for u in units))
+
+    if not video_vf:  # copied into one file: they must fit its one header
+        video_check.same_headers(tiles)
 
     def mux(music: Optional[Path], sound: Optional[Path]) -> str:
-        return _tile_and_mux(pieces, final, total=total, music_unit=music, music_volume=inputs.music_volume,
+        return _tile_and_mux(tiles, final, total=total, music_unit=music, music_volume=inputs.music_volume,
                              fade=fade, sound_unit=sound, sound_volume=inputs.sound_volume, video_vf=video_vf,
+                             video_args=video_args,
                              music_gain_db=music_gain, sound_gain_db=sound_gain, mix_gain_db=mix_gain)
 
     try:
@@ -2396,6 +2507,14 @@ def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
         audio, alogs = check_final_audio(final, total, raised_db=mix_gain)
         logs.extend(alogs)
 
+    # 5c. The finished picture, proved against its pieces (VideoCheckFailed).
+    logs.extend(video_check.check_delivered(final, tiles, frames=total_frames, fps=_fps(), copied=not video_vf))
+    _drop_masters(units)
+    for name, bed in (("music", music_unit), ("nature sound", sound_unit)):
+        steps = video_check.sound_wrap(bed) if bed is not None else None
+        if steps is not None:
+            logs.append(f"video check: {name} changes {steps[0]:.1f} dB across its loop point (usually {steps[1]:.1f})")
+
     # 6. Thumbnail — sample past the fade-in so it isn't a black frame.
     thumb = out / "thumb.jpg"
     rc, tlog = _jpeg_frame(final, thumb, ["-ss", f"{min(fade + 1.0, max(0.0, total - 0.5)):.2f}",
@@ -2407,8 +2526,8 @@ def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
     return AmbientRenderOutputs(
         final_video_path=final,
         thumbnail_path=thumb,
-        unit_path=unit,
-        unit_seconds=unit_len,
+        unit_path=unit.path,
+        unit_seconds=unit.frames / _fps(),
         repeats=repeats,
         log=_render_log(logs),
         audio=audio,

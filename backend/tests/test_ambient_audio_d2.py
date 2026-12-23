@@ -291,7 +291,7 @@ def test_each_bed_is_limited_on_its_own_before_the_mix(tmp_path, monkeypatch):
     real = renderer._run
 
     def spy(cmd, timeout=None, should_stop=None, stall=None):  # noqa: ANN001
-        if "-stream_loop" in cmd:
+        if "-stream_loop" in cmd and "-filter_complex" in cmd:
             graphs.append(cmd[cmd.index("-filter_complex") + 1])
         return real(cmd, timeout=timeout, should_stop=should_stop, stall=stall)
 
