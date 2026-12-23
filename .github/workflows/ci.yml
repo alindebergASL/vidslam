@@ -53,6 +53,32 @@ jobs:
           TEST_SHARD: ${{ matrix.shard }}/6
         run: pytest -q -n auto --timeout=300 --timeout_method=thread --durations=15
 
+  # Renders run on the backend image's own FFmpeg, not the runner's: how it
+  # reads colour tags and places frames differs between versions. Built
+  # without a cache, so a new FFmpeg in the image is noticed here.
+  render-in-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the backend image
+        run: |
+          for try in 1 2 3; do
+            docker build -t backend-under-test backend && exit 0
+            sleep 15
+          done
+          exit 1
+
+      - name: Colour and frame-count tests on the image's FFmpeg
+        # With a render worker's limits.
+        run: |
+          docker run --rm --cpus 2 --memory 1536m -e MOCK_PROVIDERS=true backend-under-test sh -c \
+            'ffmpeg -version | head -1 &&
+             python -m pytest -q --timeout=300 --timeout_method=thread --durations=10 \
+               tests/test_render_colour.py tests/test_render_colour_known.py \
+               tests/test_ambient_frames.py tests/test_grain_pulse.py'
+
   backend-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 45

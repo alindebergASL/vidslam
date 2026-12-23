@@ -36,16 +36,17 @@ def _coded(path: Path, box: tuple[int, int, int, int], frame: int = 0) -> tuple[
     return (sum(ys) / len(ys), sum(U[k] for k in cs) / len(cs), sum(V[k] for k in cs) / len(cs))
 
 
-def _space(path: Path) -> str:
-    return json.loads(subprocess.run(
-        ["ffprobe", "-v", "quiet", "-print_format", "json", "-select_streams", "v:0",
-         "-show_entries", "stream=color_space", str(path)], capture_output=True, check=True).stdout)["streams"][0].get(
-        "color_space", "")
+def _tags(path: Path) -> tuple[str, ...]:
+    st = json.loads(subprocess.run(
+        ["ffprobe", "-v", "quiet", "-print_format", "json", "-select_streams", "v:0", "-show_entries",
+         "stream=color_space,color_primaries,color_transfer,color_range", str(path)],
+        capture_output=True, check=True).stdout)["streams"][0]
+    return tuple(st.get(k, "") for k in ("color_space", "color_primaries", "color_transfer", "color_range"))
 
 
 def _assert_709(path: Path, box, frame: int = 0) -> None:
     got = _coded(path, box, frame)
-    assert _space(path) == "bt709"
+    assert _tags(path) == ("bt709", "bt709", "bt709", "tv")
     assert max(abs(a - b) for a, b in zip(got, BT709, strict=True)) <= 1.0, \
         f"coded {tuple(round(v, 1) for v in got)}, want {BT709} (132/81/169 = BT.601 data under a 709 tag)"
 
@@ -110,3 +111,49 @@ def test_rgb_video_source_codes_known_colour_as_bt709(tmp_path, codec, pix, ext,
     else:
         assert previews._make(src, dst)[0] == dst  # (path, ffmpeg rc) since #62
     _assert_709(dst, (128, 60, 64, 60))
+
+
+# ---------- a whole Ambient render ----------
+
+LEFT = (16, 500, 64, 64)  # the picture itself: no title, watermark or timer there
+
+
+def _still_loop(tmp_path: Path, name: str = "loop.mp4") -> Path:
+    img, loop = tmp_path / "still.png", tmp_path / name
+    Image.new("RGB", (1280, 720), KNOWN).save(img)
+    r.render_image_drift_clip(img, loop, seconds=2, width=640, height=360)
+    return loop
+
+
+def _ambient(tmp_path: Path, clip: Path, **kw) -> Path:
+    return r.compose_ambient(r.AmbientRenderInputs(
+        project_id=1, out_dir=tmp_path / "out", clip_path=clip, fade_seconds=0.0,
+        **{"total_seconds": 7, **kw})).final_video_path
+
+
+@pytest.mark.parametrize("timer", ["none", "countdown"])
+def test_picture_to_clip_with_title_and_watermark_codes_known_colour(tmp_path, timer):
+    """A picture made into a clip, looped with every overlay: the opening
+    piece (title), a tiled loop and the end piece all keep the colour."""
+    out = _ambient(tmp_path, _still_loop(tmp_path), clip_is_periodic=True, overlay_title="Rain",
+                   title_seconds=1.5, watermark="Name", timer=timer)
+    for frame in (0, 30, 75, 130, 205):
+        _assert_709(out, LEFT, frame=frame)
+
+
+def test_a_change_of_take_codes_known_colour(tmp_path):
+    a, b = _still_loop(tmp_path, "a.mp4"), _still_loop(tmp_path, "b.mp4")
+    out = _ambient(tmp_path, a, extra_clips=[b], variety="takes", crossfade_seconds=0.3, transition_seconds=0.5,
+                   total_seconds=5)
+    for frame in (0, 55, 65, 110, 145):  # each take, and inside the dissolves between them
+        _assert_709(out, LEFT, frame=frame)
+
+
+def test_an_untagged_bt601_take_is_converted(tmp_path):
+    src = tmp_path / "src.mp4"  # untagged: read as BT.601, as cameras and older generators write it
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c={HEX}:s=320x180:r=30:d=2",
+                    "-vf", "scale=out_color_matrix=bt601:out_range=tv,format=yuv420p", "-c:v", "libx264",
+                    "-crf", "10", str(src)], check=True)
+    out = _ambient(tmp_path, src, crossfade_seconds=0.3, total_seconds=4)
+    for frame in (0, 60, 115):
+        _assert_709(out, LEFT, frame=frame)

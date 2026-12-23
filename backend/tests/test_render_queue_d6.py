@@ -510,6 +510,46 @@ def test_a_killed_renders_leftover_counts_as_free(auth_client, monkeypatch):
         ambient.require_render_space(db, project)
 
 
+def test_a_killed_renders_leftovers_go_before_the_next_one_starts(auth_client, monkeypatch):
+    """They're counted as free space, and the next render may not use the
+    same names, so they have to be gone."""
+    from app.db import SessionLocal
+    from app.services import ambient, storage
+
+    sid = _scene(auth_client)
+    folder = storage.render_subdir(sid)
+    old = ("final.mp4", "ambient_intro.mp4", "ambient_intro_std.mp4", "ambient_trans_0_0_1_90.mp4",
+           "ambient_music_unit_retry.mp3")
+    for name in old:
+        (folder / name).write_bytes(b"x")
+    seen = []
+
+    def compose(inputs):
+        seen.extend(n for n in old if (inputs.out_dir / n).exists())
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(ambient, "compose_ambient", compose)
+    with SessionLocal() as db, pytest.raises(RuntimeError, match="no"):
+        ambient.render_scene(db, sid, accept_seam=True)
+    assert seen == []
+
+
+def test_the_stored_log_keeps_the_renders_decisions(auth_client, monkeypatch):
+    """The grain check's line comes first in a long log; storing only the
+    log's end lost it."""
+    from app.db import SessionLocal
+    from app.services import ambient, renderer
+
+    sid = _scene(auth_client)
+    real = renderer._tile_and_mux
+    monkeypatch.setattr(renderer, "_tile_and_mux", lambda *a, **k: real(*a, **k) + "\n" + "x" * 20000)
+    with SessionLocal() as db:
+        render = ambient.render_scene(db, sid, accept_seam=True)
+        first, rest = render.render_log.split("\n", 1)
+    assert ambient._RENDERED.search(first)
+    assert "grain check" in rest
+
+
 def test_an_ffmpeg_killed_by_the_system_is_said_in_plain_words(tmp_path):
     from app.services import renderer
 
