@@ -77,7 +77,8 @@ jobs:
             'ffmpeg -version | head -1 &&
              python -m pytest -q --timeout=300 --timeout_method=thread --durations=10 \
                tests/test_render_colour.py tests/test_render_colour_known.py \
-               tests/test_ambient_frames.py tests/test_grain_pulse.py'
+               tests/test_ambient_frames.py tests/test_grain_pulse.py \
+               tests/test_encode_once.py'
 
   backend-checks:
     runs-on: ubuntu-latest
