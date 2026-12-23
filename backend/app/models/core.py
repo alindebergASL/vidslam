@@ -401,12 +401,23 @@ class HookVariant(Base):
 # --- Asset Studio (image/clip generation that produces reusable assets) ---
 
 
+class StudioFolder(Base):
+    """A folder for Studio results (AssetGenerationJob.folder_id). Only for
+    finding things: nothing else reads it. Migration 0013."""
+
+    __tablename__ = "studio_folders"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(60))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
 class AssetGenerationJob(Base):
     __tablename__ = "asset_generation_jobs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    owner_kind: Mapped[str] = mapped_column(String(20), default="avatar")  # avatar|ingredient
-    owner_id: Mapped[int] = mapped_column(Integer)
+    owner_kind: Mapped[str] = mapped_column(String(20), default="avatar")  # avatar|ingredient|none
+    owner_id: Mapped[int] = mapped_column(Integer)  # 0 for none
     output_kind: Mapped[str] = mapped_column(String(20), default="image")  # image|video_clip
     # Requested clip length (video_clip only); the provider snaps it to what
     # the model supports.
@@ -462,6 +473,12 @@ class AssetGenerationJob(Base):
         nullable=True,
     )
     options_json: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # The Studio folder it is in (None = no folder; deleting a folder leaves
+    # its results). Migration 0013.
+    folder_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("studio_folders.id", name="fk_asset_generation_jobs_folder_id", ondelete="SET NULL"),
+        nullable=True, index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
 

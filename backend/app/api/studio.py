@@ -23,13 +23,19 @@ from ..schemas.api import (
     StudioBulkFavorite,
     StudioBulkFavoriteOut,
     StudioBulkIds,
+    StudioBulkMove,
+    StudioBulkMoveOut,
     StudioBulkSave,
     StudioBulkSaveOut,
     StudioContinueInfo,
     StudioContinueRequest,
+    StudioFolderIn,
+    StudioFolderOut,
+    StudioFoldersOut,
     StudioFrameRequest,
     StudioJobUpdate,
     StudioJoinRequest,
+    StudioMoved,
     StudioRemoveBackgroundRequest,
     StudioRetryRequest,
     StudioSaveRequest,
@@ -37,7 +43,7 @@ from ..schemas.api import (
     StudioUpscaleRequest,
 )
 from ..services import provider_gate
-from ..services.image_ops import NOBODY, owner_exists
+from ..services.image_ops import NOBODY, live_folder, owner_exists
 from ..services.model_registry import LOCAL_PREFIX
 from ..services.pipeline import (
     PICK_AN_OWNER,
@@ -54,6 +60,14 @@ from ..workers.queue import enqueue
 from .auth import require_auth
 
 router = APIRouter(dependencies=[Depends(require_auth)])
+
+
+def _check_folder(db: Session, folder_id: Optional[int]) -> None:
+    if folder_id is not None and live_folder(db, folder_id) is None:
+        raise HTTPException(404, FOLDER_GONE)
+
+
+FOLDER_GONE = "That folder was deleted"
 
 
 def _enqueue_jobs(db: Session, jobs: list[models.AssetGenerationJob]) -> list[models.AssetGenerationJob]:
@@ -139,6 +153,7 @@ def _create_jobs(db: Session, body: StudioRequest, output_kind: str, count: int,
     intent)."""
     if not owner_exists(db, body.owner_kind, body.owner_id):
         raise HTTPException(404, "owner not found")
+    _check_folder(db, body.folder_id)
     # The model's provider switched off in Settings: 409 before anything is queued.
     provider_gate.require_model("image" if output_kind == "image" else "video", body.model or None, db)
     _check_first_frame(db, output_kind, body.model or None, body.first_frame_job_id, body.first_frame_asset_id)
@@ -156,6 +171,7 @@ def _create_jobs(db: Session, body: StudioRequest, output_kind: str, count: int,
             provider_model=body.model or "",
             first_frame_job_id=body.first_frame_job_id,
             first_frame_asset_id=body.first_frame_asset_id,
+            folder_id=body.folder_id,
             # A clip keeps its sound choice (Retry and Try another model reuse
             # it), beside `options` (a continuation's intent).
             options_json=(options_with_audio(options, body.audio) if output_kind == "video_clip"
@@ -271,6 +287,8 @@ def list_jobs(
     owner_kind: Optional[Literal["avatar", "ingredient", "none"]] = None,
     owner_id: Optional[int] = None,
     status: Optional[Literal["completed", "failed", "active"]] = None,
+    folder_id: Optional[int] = None,
+    unsorted: bool = False,
     limit: int = Query(50, ge=1, le=200),
     before_id: Optional[int] = None,
     ids: Optional[str] = Query(None, description="comma-separated job ids (max 200); ignores other filters"),
@@ -280,6 +298,7 @@ def list_jobs(
     `before_id` pages back from the last id the caller has. `ids` fetches
     just those jobs (the page's batched poll), whatever the other filters."""
     Job = models.AssetGenerationJob
+    # `unsorted`: made for nobody and in no folder (_unsorted).
     if ids is not None:
         wanted: list[int] = []
         for part in ids.split(","):
@@ -308,6 +327,10 @@ def list_jobs(
         query = query.filter(Job.favorite.is_(True))
     if output_kind:
         query = query.filter(Job.output_kind == output_kind)
+    if folder_id is not None:
+        query = query.filter(Job.folder_id == folder_id)
+    if unsorted:
+        query = query.filter(*_unsorted())
     if owner_kind is not None:
         query = query.filter(Job.owner_kind == owner_kind, Job.owner_id == owner_id)
     if status == "completed":
@@ -530,6 +553,91 @@ def bulk_delete(body: StudioBulkIds, db: Session = Depends(get_db)) -> StudioBul
     return StudioBulkDeleteOut(deleted=deleted, missing=missing)
 
 
+# ---------- folders ----------
+
+
+def _unsorted() -> tuple:
+    """Results waiting to be sorted: for nobody and in no folder. A failed
+    one has nothing to sort."""
+    Job = models.AssetGenerationJob
+    return Job.folder_id.is_(None), Job.owner_kind == NOBODY, Job.status != "failed"
+
+
+def _folder_name(db: Session, name: str, but: Optional[int] = None) -> str:
+    """`name`, when no other folder has it (whatever the capitals)."""
+    if any(f.id != but and f.name.casefold() == name.casefold() for f in db.query(models.StudioFolder)):
+        raise HTTPException(409, f"You already have a folder called {name}")
+    return name
+
+
+def _folder(db: Session, folder_id: int) -> models.StudioFolder:
+    folder = db.get(models.StudioFolder, folder_id)
+    if folder is None:
+        raise HTTPException(404, FOLDER_GONE)
+    return folder
+
+
+@router.get("/folders", response_model=StudioFoldersOut)
+def list_folders(db: Session = Depends(get_db)) -> StudioFoldersOut:
+    """Every folder by name with how many results it holds, and the counts
+    of everything and of what is waiting to be sorted."""
+    Job = models.AssetGenerationJob
+    live = db.query(Job.folder_id, func.count(Job.id)).filter(Job.status != STUDIO_DELETED)
+    counts = dict(live.group_by(Job.folder_id).all())
+    folders = sorted(db.query(models.StudioFolder).all(), key=lambda f: (f.name.casefold(), f.id))
+    unsorted = db.query(func.count(Job.id)).filter(Job.status != STUDIO_DELETED, *_unsorted()).scalar()
+    return StudioFoldersOut(folders=[StudioFolderOut(id=f.id, name=f.name, count=counts.get(f.id, 0)) for f in folders],
+                            everything=sum(counts.values()), unsorted=unsorted or 0)
+
+
+@router.post("/folders", response_model=StudioFolderOut, status_code=201)
+def create_folder(body: StudioFolderIn, db: Session = Depends(get_db)) -> StudioFolderOut:
+    folder = models.StudioFolder(name=_folder_name(db, body.name))
+    db.add(folder)
+    db.commit()
+    return StudioFolderOut(id=folder.id, name=folder.name)
+
+
+@router.patch("/folders/{folder_id}", response_model=StudioFolderOut)
+def rename_folder(folder_id: int, body: StudioFolderIn, db: Session = Depends(get_db)) -> StudioFolderOut:
+    folder = _folder(db, folder_id)
+    folder.name = _folder_name(db, body.name, folder_id)
+    db.commit()
+    Job = models.AssetGenerationJob
+    count = db.query(func.count(Job.id)).filter(Job.folder_id == folder_id, Job.status != STUDIO_DELETED).scalar()
+    return StudioFolderOut(id=folder.id, name=folder.name, count=count or 0)
+
+
+def _move(db: Session, which, folder_id: Optional[int]) -> None:  # noqa: ANN001 — a filter
+    """`updated_at` is kept: the sweepers read it as activity."""
+    Job = models.AssetGenerationJob
+    db.query(Job).filter(which).update(
+        {Job.folder_id: folder_id, Job.updated_at: Job.updated_at}, synchronize_session=False)
+
+
+@router.delete("/folders/{folder_id}", status_code=204)
+def delete_folder(folder_id: int, db: Session = Depends(get_db)) -> None:
+    """The folder only: its results stay in Studio, in no folder."""
+    folder = _folder(db, folder_id)
+    Job = models.AssetGenerationJob
+    _move(db, Job.folder_id == folder_id, None)
+    db.delete(folder)
+    db.commit()
+
+
+@router.post("/jobs/bulk-move", response_model=StudioBulkMoveOut)
+def bulk_move(body: StudioBulkMove, db: Session = Depends(get_db)) -> StudioBulkMoveOut:
+    """Put results in a folder, or (null) take them out of theirs. Answers
+    the folder each was in. Who a result is for doesn't change."""
+    _check_folder(db, body.folder_id)
+    Job = models.AssetGenerationJob
+    was = dict(db.query(Job.id, Job.folder_id).filter(Job.id.in_(body.ids), Job.status != STUDIO_DELETED).all())
+    _move(db, Job.id.in_(list(was)), body.folder_id)
+    db.commit()
+    return StudioBulkMoveOut(moved=[StudioMoved(id=i, from_folder_id=was[i]) for i in body.ids if i in was],
+                             missing=[i for i in body.ids if i not in was])
+
+
 @router.post("/jobs/bulk-favorite", response_model=StudioBulkFavoriteOut)
 def bulk_favorite(body: StudioBulkFavorite, db: Session = Depends(get_db)) -> StudioBulkFavoriteOut:
     updated: list[int] = []
@@ -607,6 +715,7 @@ def retry_job(job_id: int, response: Response, body: Optional[StudioRetryRequest
         provider_model=model,
         first_frame_job_id=src.first_frame_job_id,
         first_frame_asset_id=src.first_frame_asset_id,
+        folder_id=src.folder_id,
         # A clip asks for sound as the one it remakes did, unless the body
         # says. A continuation run again stays one (and joins with its
         # original once finished, when it was asked to).
@@ -698,6 +807,7 @@ def character_sheet(body: CharacterSheetRequest, db: Session = Depends(get_db)) 
         refs = _sheet_references(db, avatar.id)
     if not refs:
         raise HTTPException(422, f"add a picture of {avatar.name} first")
+    _check_folder(db, body.folder_id)
     provider_gate.require_model("image", body.model or None, db)
     for view in body.views:
         _check_safety(_sheet_prompt(avatar, view, body.style), body.negative_prompt, "image")
@@ -712,6 +822,7 @@ def character_sheet(body: CharacterSheetRequest, db: Session = Depends(get_db)) 
             aspect_ratio=CHARACTER_SHEET_VIEWS[view][1],
             label=CHARACTER_SHEET_VIEWS[view][0],
             provider_model=body.model or "",
+            folder_id=body.folder_id,
             status="pending",
         )
         for view in body.views
@@ -892,6 +1003,7 @@ def frame_from_video(
     file: UploadFile = File(...),
     owner_kind: Literal["avatar", "ingredient", "none"] = Form(...),
     owner_id: int = Form(0),
+    folder_id: Optional[int] = Form(None),
     at: str = Form("first", max_length=20),
     db: Session = Depends(get_db),
 ) -> StudioJobOut:
@@ -908,12 +1020,13 @@ def frame_from_video(
     budget_guard()
     if not owner_exists(db, owner_kind, owner_id):
         raise HTTPException(404, "owner not found")
+    _check_folder(db, folder_id)
     if not video_ops.looks_like_video(file.content_type or "", file.filename or ""):
         raise HTTPException(422, video_ops.NOT_A_VIDEO)
     try:
         job = video_ops.frame_from_upload(
             db, owner_kind=owner_kind, owner_id=owner_id, file=file.file, filename=file.filename or "",
-            at=video_ops.parse_at(at), limit=get_settings().max_upload_bytes)
+            at=video_ops.parse_at(at), limit=get_settings().max_upload_bytes, folder_id=folder_id)
     except video_ops.OpError as e:
         raise HTTPException(e.status, e.message) from e
     out = _with_costs(db, [job])[0]
@@ -1084,6 +1197,7 @@ def continue_clip(job_id: int, body: StudioContinueRequest, db: Session = Depend
             negative_prompt=body.negative_prompt, model=model, duration_seconds=body.duration_seconds,
             aspect_ratio=video_ops.continue_aspect(src) or None, first_frame_job_id=frame.id,
             audio=video_ops.continue_audio(db, src) if body.audio is None else body.audio,
+            folder_id=live_folder(db, src.folder_id),
         )
         return _create_jobs(db, request, "video_clip", 1,
                             options=video_ops.continue_options(src.id, body.auto_join))
@@ -1121,6 +1235,7 @@ def upload_video(
     file: UploadFile = File(...),
     owner_kind: Literal["avatar", "ingredient", "none"] = Form(...),
     owner_id: int = Form(0),
+    folder_id: Optional[int] = Form(None),
     db: Session = Depends(get_db),
 ) -> StudioJobOut:
     """Keep a video from this device as a finished Studio clip owned by
@@ -1135,12 +1250,13 @@ def upload_video(
     budget_guard()
     if not owner_exists(db, owner_kind, owner_id):
         raise HTTPException(404, "owner not found")
+    _check_folder(db, folder_id)
     if not video_ops.looks_like_video(file.content_type or "", file.filename or ""):
         raise HTTPException(422, video_ops.NOT_A_VIDEO)
     try:
         job = video_ops.video_from_upload(
             db, owner_kind=owner_kind, owner_id=owner_id, file=file.file, filename=file.filename or "",
-            limit=get_settings().max_upload_bytes)
+            limit=get_settings().max_upload_bytes, folder_id=folder_id)
     except video_ops.OpError as e:
         raise HTTPException(e.status, e.message) from e
     out = _with_costs(db, [job])[0]
