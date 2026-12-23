@@ -24,6 +24,15 @@ import {
 import { TileMenu, TileMenuItem } from "@/components/TileMenu";
 import { UseInProjectDialog } from "@/components/UseInProjectDialog";
 import { FrameFromVideoDialog, UploadVideoDialog } from "@/components/FrameFromVideo";
+import {
+  NOBODY,
+  OwnerOptions,
+  assetOwner,
+  assetsOwner,
+  jobOwner,
+  ownerName,
+  parseOwner,
+} from "@/components/StudioOwner";
 import { ContinueClipDialog, clipPriceText, soundPriced } from "@/components/ContinueClipDialog";
 import { JoinClipsDialog } from "@/components/JoinClipsDialog";
 import {
@@ -110,8 +119,8 @@ const POLL_MS = 3000;
 /** Most ids one batched check may carry (the backend's limit). */
 const POLL_MAX_IDS = 200;
 
-/** The picture a clip starts from ("Animate this"). */
-type FirstFrame = { kind: "job" | "asset"; id: number; thumbUrl: string; label: string };
+/** The picture a clip starts from ("Animate this"). `owner`: who it is for, when known. */
+type FirstFrame = { kind: "job" | "asset"; id: number; thumbUrl: string; label: string; owner?: string };
 
 /** Ids of the jobs in `rows` that are still running. */
 function runningIds(rows: StudioJob[]): number[] {
@@ -131,6 +140,12 @@ function missingRefsText(n: number): string {
   return n === 1
     ? "1 reference picture was deleted, so it's left out"
     : `${n} reference pictures were deleted, so they're left out`;
+}
+
+/** Who a result is for, for its tile. */
+function forWhom(job: StudioJob, avatars: Avatar[], ingredients: Ingredient[]): string {
+  const name = ownerName(jobOwner(job), avatars, ingredients);
+  return name ? `For ${name}` : "Not assigned";
 }
 
 type Filter = "all" | "images" | "videos" | "characters" | "scenes" | "uploads";
@@ -177,7 +192,7 @@ type Tile = {
   assetId?: number;
   jobId?: number;
   job?: StudioJob;
-  ownerKind?: "avatar" | "ingredient";
+  ownerKind?: StudioJob["owner_kind"];
   asset?: Asset;
 };
 
@@ -275,7 +290,10 @@ function Studio() {
     if (libKind === "clips") out.output_kind = "video_clip";
     if (libKind === "failed") out.status = "failed";
     const [ok, oid] = ownerFilter.split(":");
-    if ((ok === "avatar" || ok === "ingredient") && Number(oid)) {
+    if (ownerFilter === NOBODY) {
+      out.owner_kind = "none";
+      out.owner_id = 0;
+    } else if ((ok === "avatar" || ok === "ingredient") && Number(oid)) {
       out.owner_kind = ok;
       out.owner_id = Number(oid);
     }
@@ -360,11 +378,18 @@ function Studio() {
         id: job.first_frame_job_id,
         thumbUrl: api.studioPreview(job.first_frame_job_id),
         label: `Studio #${job.first_frame_job_id}`,
+        owner: jobOwner(job),
       });
     } else if (job.output_kind === "video_clip" && job.first_frame_asset_id) {
       const a = assetById.get(job.first_frame_asset_id);
       if (a) {
-        setFirstFrame({ kind: "asset", id: a.id, thumbUrl: api.publicAsset(a.public_token), label: `Cast #${a.id}` });
+        setFirstFrame({
+          kind: "asset",
+          id: a.id,
+          thumbUrl: api.publicAsset(a.public_token),
+          label: `Cast #${a.id}`,
+          owner: assetOwner(a),
+        });
       } else {
         setFirstFrame(null);
         toast.info("The picture this clip started from was deleted, so it's left out", { duration: 5000 });
@@ -389,11 +414,23 @@ function Studio() {
   const animate = (item: { job?: StudioJob; asset?: Asset; assetId?: number; label: string }) => {
     if (item.job) {
       const j = item.job;
-      setFirstFrame({ kind: "job", id: j.id, thumbUrl: api.studioPreview(j.id), label: `Studio #${j.id}` });
+      setFirstFrame({
+        kind: "job",
+        id: j.id,
+        thumbUrl: api.studioPreview(j.id),
+        label: `Studio #${j.id}`,
+        owner: jobOwner(j),
+      });
     } else if (item.asset || item.assetId) {
       const a = item.asset || assetById.get(item.assetId!);
       if (!a) return;
-      setFirstFrame({ kind: "asset", id: a.id, thumbUrl: api.publicAsset(a.public_token), label: item.label });
+      setFirstFrame({
+        kind: "asset",
+        id: a.id,
+        thumbUrl: api.publicAsset(a.public_token),
+        label: item.label,
+        owner: assetOwner(a),
+      });
     } else {
       return;
     }
@@ -660,7 +697,7 @@ function Studio() {
         label:
           j.prompt.slice(0, 60) ||
           (j.operation === "upload_video" ? j.options?.upload || "Uploaded video" : `${j.output_kind} job`),
-        sub: `${j.output_kind}${j.audio === false ? " · no sound" : ""} · ${j.owner_kind} #${j.owner_id}`,
+        sub: `${isImage ? "Image" : "Clip"}${j.audio === false ? " · no sound" : ""} · ${forWhom(j, avatars, ingredients)}`,
         status: j.status,
         jobId: j.id,
         job: j,
@@ -668,7 +705,7 @@ function Studio() {
       });
     }
     return out;
-  }, [jobs, filter, showResults]);
+  }, [jobs, filter, showResults, avatars, ingredients]);
 
   const assetTiles = useMemo<Tile[]>(() => {
     const out: Tile[] = [];
@@ -1086,9 +1123,10 @@ function Studio() {
               value={ownerFilter}
               onChange={(e) => setOwnerFilter(e.target.value)}
               className="chip text-xs bg-ink-800 max-w-[180px] truncate"
-              aria-label="Filter by cast member"
+              aria-label="Filter by who it is for"
             >
-              <option value="">All cast</option>
+              <option value="">For: anyone</option>
+              <option value={NOBODY}>Nobody yet</option>
               {avatars.length > 0 && (
                 <optgroup label="Characters">
                   {avatars.map((a) => (
@@ -1213,8 +1251,8 @@ function Studio() {
             </div>
           ) : (
             <div className="text-ink-300 text-sm py-12 text-center">
-              Nothing yet. Add characters or scenes in <a href="/cast" className="underline">Cast</a>,
-              or use the prompt bar below to generate.
+              Nothing yet. Describe a picture or a clip in the prompt bar below to make one. You don&apos;t need a
+              character or scene first.
             </div>
           )
         ) : (
@@ -1551,7 +1589,8 @@ function TileCard({
         title: "Pick other clips to play after this one, as one new clip",
       });
     }
-    if (tile.status === "completed" && tile.imageUrl) {
+    // A result for nobody has no one to save it to: "Assign to…" asks.
+    if (tile.status === "completed" && tile.imageUrl && tile.ownerKind !== "none") {
       menu.push({
         label: "Save",
         onSelect: () => onQuickSave(job.id),
@@ -1586,7 +1625,7 @@ function TileCard({
         title: "Make it again with a different model; the original stays",
       });
     }
-    if (finished) {
+    if (finished && tile.ownerKind !== "none") {
       menu.push({
         label: "New project →",
         onSelect: () => onNewProject(job.id),
@@ -1867,28 +1906,13 @@ function PromptBar({
   // in place; otherwise switching kinds resets to that kind's first model.
   const wantModel = useRef<string | null>(null);
 
-  // Default upload target = first selected character → first selected
-  // ingredient → first avatar → first ingredient. Re-derived as the cast
-  // loads and as the user's reference selection changes — but only when
-  // the user hasn't already picked a target manually.
+  // Reference pictures live in Cast, so an upload needs a target: the first
+  // selected picture's character or scene, else the user picks one.
   useEffect(() => {
     if (uploadOwner) return;
-    const pick = () => {
-      for (const a of selectedAssets) {
-        if (a.owner_kind === "avatar" && a.avatar_id)
-          return `avatar:${a.avatar_id}`;
-      }
-      for (const a of selectedAssets) {
-        if (a.owner_kind === "ingredient" && a.ingredient_id)
-          return `ingredient:${a.ingredient_id}`;
-      }
-      if (avatars[0]) return `avatar:${avatars[0].id}`;
-      if (ingredients[0]) return `ingredient:${ingredients[0].id}`;
-      return "";
-    };
-    const next = pick();
-    if (next) setUploadOwner(next);
-  }, [avatars, ingredients, selectedAssets, uploadOwner]);
+    const next = assetsOwner(selectedAssets);
+    if (next !== NOBODY) setUploadOwner(next);
+  }, [selectedAssets, uploadOwner]);
 
   // A clip that starts from a picture: only models that can.
   const startsFromPicture = outputKind === "video_clip" && firstFrame !== null;
@@ -1980,48 +2004,26 @@ function PromptBar({
 
   const isImage = outputKind === "image";
 
-  // Who a generation is for: the first selected character; else the first
-  // selected ingredient; else the first avatar that exists; else the first ingredient.
-  const owner = useMemo((): { kind: "avatar" | "ingredient"; id: number } | null => {
-    let owner_kind: "avatar" | "ingredient" = "avatar";
-    let owner_id: number | undefined = undefined;
-    for (const a of selectedAssets) {
-      if (a.owner_kind === "avatar" && a.avatar_id) {
-        owner_kind = "avatar";
-        owner_id = a.avatar_id;
-        break;
-      }
-    }
-    if (!owner_id) {
-      for (const a of selectedAssets) {
-        if (a.owner_kind === "ingredient" && a.ingredient_id) {
-          owner_kind = "ingredient";
-          owner_id = a.ingredient_id;
-          break;
-        }
-      }
-    }
-    if (!owner_id) {
-      if (avatars[0]) {
-        owner_kind = "avatar";
-        owner_id = avatars[0].id;
-      } else if (ingredients[0]) {
-        owner_kind = "ingredient";
-        owner_id = ingredients[0].id;
-      }
-    }
-    return owner_id ? { kind: owner_kind, id: owner_id } : null;
-  }, [selectedAssets, avatars, ingredients]);
-  const sheetAvatar = owner?.kind === "avatar" ? avatars.find((a) => a.id === owner.id) || null : null;
+  // Who a generation is for: whoever the reference pictures or the starting
+  // picture belong to, else nobody. A pick in "For" wins until those change.
+  // An owner that isn't in Cast (deleted) counts as nobody.
+  const refsOwner = assetsOwner(selectedAssets);
+  const guess = refsOwner !== NOBODY ? refsOwner : (startsFromPicture && firstFrame?.owner) || NOBODY;
+  const [forPick, setForPick] = useState<string | null>(null);
+  useEffect(() => setForPick(null), [guess]);
+  const wanted = forPick ?? guess;
+  const forOwner = ownerName(wanted, avatars, ingredients) !== null ? wanted : NOBODY;
+  const owner = parseOwner(forOwner);
+  // A sheet is always of a character: the one this is for, else the newest (its window names them).
+  const sheetAvatar =
+    owner.kind === "avatar"
+      ? avatars.find((a) => a.id === owner.id) || null
+      : owner.kind === "none"
+      ? avatars[0] || null
+      : null;
 
   const submit = async () => {
     if (!prompt.trim()) return;
-    const owner_kind = owner?.kind || "avatar";
-    const owner_id = owner?.id;
-    if (!owner_id) {
-      setError("Create a Character or Scene first (Cast → New).");
-      return;
-    }
     if (startsFromPicture && frameModels.length === 0) {
       setError("None of your video models can start from a picture. Remove the picture or add a model that can.");
       return;
@@ -2036,8 +2038,8 @@ function PromptBar({
             : { first_frame_asset_id: firstFrame.id }
           : {};
       const body = {
-        owner_kind,
-        owner_id,
+        owner_kind: owner.kind,
+        owner_id: owner.id,
         prompt,
         reference_asset_ids: selectedRefs,
         aspect_ratio: aspect || null,
@@ -2241,7 +2243,7 @@ function PromptBar({
             value={aspect}
             onChange={(e) => setAspect(asAspect(e.target.value))}
             className="chip text-xs bg-ink-800"
-            title="Aspect ratio. Auto: characters 9:16, scenes 16:9"
+            title="Aspect ratio. Auto: pictures for a scene 16:9, other pictures 9:16; clips use the model's own"
             aria-label="Aspect ratio"
           >
             {ASPECTS.map((a) => (
@@ -2265,6 +2267,20 @@ function PromptBar({
               ))}
             </select>
           )}
+          <label
+            className="chip text-xs"
+            title="Who this is for. You can save a picture to a character or scene later."
+          >
+            For
+            <select
+              value={forOwner}
+              onChange={(e) => setForPick(e.target.value)}
+              className="bg-ink-800 text-ink-100 max-w-[130px] truncate"
+              aria-label="Who this is for"
+            >
+              <OwnerOptions avatars={avatars} ingredients={ingredients} />
+            </select>
+          </label>
           {sheetAvatar && (
             <button
               type="button"

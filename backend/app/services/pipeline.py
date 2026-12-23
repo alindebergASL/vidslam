@@ -28,6 +28,7 @@ from ..providers.refusals import ContentRefused, is_content_refusal, is_refusal_
 from ..schemas.storyboard import StoryboardPlan
 from . import alerts, events, fingerprints, render_files, storage, takes
 from .captions import CaptionTiming, chunks_to_timed
+from .image_ops import NOBODY
 from .model_registry import active_model as _active_model
 from .prompting import effective_negative
 from .renderer import RenderInputs, RenderOutputs, compose
@@ -328,6 +329,17 @@ UNKNOWN_CAST = 0
 # picture it was, or None} for each picture it was made from that has been
 # deleted since (remember_deleted_pictures).
 DELETED_PICTURES = "deleted_pictures"
+
+
+def disown_results(db: Session, avatar_id: int) -> None:
+    """Call when a character is deleted: its Studio results stay, made for
+    nobody, so they can still be run again and a character that is given
+    the same id later doesn't inherit them. The content filter sees them
+    as before (a character's picture nobody's mark covers). `updated_at`
+    is kept: the sweepers read it as activity. Committed with the delete."""
+    Job = models.AssetGenerationJob
+    db.query(Job).filter(Job.owner_kind == "avatar", Job.owner_id == avatar_id).update(
+        {Job.owner_kind: NOBODY, Job.owner_id: 0, Job.updated_at: Job.updated_at}, synchronize_session=False)
 
 
 def release_saved_results(db: Session, asset_ids: list[int]) -> None:
@@ -3467,11 +3479,12 @@ def run_studio_job(db: Session, job_id: int) -> models.AssetGenerationJob:
             job.provider = provider_label("image", model)
             job.provider_model = model
             db.commit()
-            # Characters are portraits (Studio's 9:16 tiles); scenes and
-            # objects are landscape. Without it Sogni made square images.
+            # Scenes and objects are landscape; characters, and pictures made
+            # for nobody, are portraits (Studio's 9:16 tiles). Without it
+            # Sogni made square images.
             from .image_settings import best_image_settings
 
-            aspect = job.aspect_ratio or ("9:16" if job.owner_kind == "avatar" else "16:9")
+            aspect = job.aspect_ratio or ("16:9" if job.owner_kind == "ingredient" else "9:16")
             data = image.generate(model=model, prompt=job.prompt, references=refs,
                                   negative_prompt=effective_negative("image", job.negative_prompt or ""),
                                   settings=best_image_settings(model, aspect) or None)
@@ -3554,6 +3567,9 @@ def run_studio_job(db: Session, job_id: int) -> models.AssetGenerationJob:
         raise
 
 
+PICK_AN_OWNER = "Pick a character or scene to save this picture to"
+
+
 def save_studio_result_as_asset(
     db: Session,
     job: models.AssetGenerationJob,
@@ -3580,6 +3596,8 @@ def save_studio_result_as_asset(
 
     kind = owner_kind or job.owner_kind
     oid = owner_id if owner_id is not None else job.owner_id
+    if kind == NOBODY:
+        raise ValueError(PICK_AN_OWNER)
     if asset_type is None:
         asset_type = "lifestyle" if kind == "avatar" else "reference"
     src = Path(job.result_path)

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@/components/Dialog";
+import { NOBODY, OwnerOptions, parseOwner } from "@/components/StudioOwner";
 import { api, Avatar, errorText, FRAME_VIDEO_MAX_MB, FrameAt, Ingredient, StudioJob } from "@/lib/api";
 
 /** A player's time to send for "Save this frame": to the microsecond,
@@ -32,13 +33,12 @@ export function FrameFromVideoDialog({
 }: {
   avatars: Avatar[];
   ingredients: Ingredient[];
-  /** "avatar:3" or "ingredient:5"; "" = the first character. */
+  /** "avatar:3" or "ingredient:5"; left out = nobody yet. */
   defaultOwner?: string;
   onClose: () => void;
   onSaved: (job: StudioJob) => void;
 }) {
-  const first = avatars[0] ? `avatar:${avatars[0].id}` : ingredients[0] ? `ingredient:${ingredients[0].id}` : "";
-  const [owner, setOwner] = useState(defaultOwner || first);
+  const [owner, setOwner] = useState(defaultOwner || NOBODY);
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   // The browser can't play some files (e.g. some phone videos): the first
@@ -49,9 +49,6 @@ export function FrameFromVideoDialog({
   const [error, setError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
-  useEffect(() => {
-    if (!owner && first) setOwner(first);
-  }, [first, owner]);
   useEffect(() => {
     if (!file) {
       setUrl(null);
@@ -65,16 +62,15 @@ export function FrameFromVideoDialog({
   }, [file]);
 
   const save = async (at: FrameAt) => {
-    if (!file || !owner) return;
+    if (!file) return;
     if (file.size > FRAME_VIDEO_MAX_MB * 1024 * 1024) {
       setError(`This video is larger than ${FRAME_VIDEO_MAX_MB} MB. Pick a shorter or smaller one.`);
       return;
     }
-    const [kind, id] = owner.split(":");
     setBusy(true);
     setError(null);
     try {
-      const job = await api.frameFromVideo(file, { kind: kind as "avatar" | "ingredient", id: Number(id) }, at);
+      const job = await api.frameFromVideo(file, parseOwner(owner), at);
       onSaved(job);
     } catch (e) {
       setError(errorText(e, "Couldn't save the frame"));
@@ -90,7 +86,7 @@ export function FrameFromVideoDialog({
         isn&apos;t kept. A safety check looks at the frame first (it costs a fraction of a cent), and frames that show
         anyone under 18 can&apos;t be saved.
       </p>
-      <OwnerSelect id="frame-owner" label="Save it for" avatars={avatars} ingredients={ingredients} value={owner} onChange={setOwner} />
+      <OwnerSelect id="frame-owner" label="Who is it for" avatars={avatars} ingredients={ingredients} value={owner} onChange={setOwner} />
       <div>
         <label className="label" htmlFor="frame-file">
           Video (MP4, MOV, WebM, MKV or AVI, up to {FRAME_VIDEO_MAX_MB} MB)
@@ -147,7 +143,7 @@ export function FrameFromVideoDialog({
         <button
           type="button"
           className="btn-ghost text-sm disabled:opacity-50"
-          disabled={!file || !owner || busy}
+          disabled={!file || busy}
           onClick={() => save("first")}
         >
           First frame
@@ -155,7 +151,7 @@ export function FrameFromVideoDialog({
         <button
           type="button"
           className="btn-ghost text-sm disabled:opacity-50"
-          disabled={!file || !owner || busy}
+          disabled={!file || busy}
           onClick={() => save("last")}
         >
           Last frame
@@ -163,7 +159,7 @@ export function FrameFromVideoDialog({
         <button
           type="button"
           className="btn-primary text-sm disabled:opacity-50"
-          disabled={!file || !owner || busy || !playable}
+          disabled={!file || busy || !playable}
           onClick={() => {
             videoRef.current?.pause();
             save(frameSeconds(videoRef.current ? videoRef.current.currentTime : time));
@@ -176,7 +172,7 @@ export function FrameFromVideoDialog({
   );
 }
 
-/** The character or scene a picture or clip from this device goes to. */
+/** Who a picture or clip from this device is for. */
 function OwnerSelect({
   id,
   label,
@@ -198,26 +194,8 @@ function OwnerSelect({
         {label}
       </label>
       <select id={id} className="input" value={value} onChange={(e) => onChange(e.target.value)}>
-        {avatars.length > 0 && (
-          <optgroup label="Characters">
-            {avatars.map((a) => (
-              <option key={`a${a.id}`} value={`avatar:${a.id}`}>
-                {a.name}
-              </option>
-            ))}
-          </optgroup>
-        )}
-        {ingredients.length > 0 && (
-          <optgroup label="Scenes and objects">
-            {ingredients.map((i) => (
-              <option key={`i${i.id}`} value={`ingredient:${i.id}`}>
-                {i.name}
-              </option>
-            ))}
-          </optgroup>
-        )}
+        <OwnerOptions avatars={avatars} ingredients={ingredients} />
       </select>
-      {!value && <p className="text-[11px] text-ink-400 mt-1">Add a character or scene in Cast first.</p>}
     </div>
   );
 }
@@ -239,32 +217,27 @@ export function UploadVideoDialog({
 }: {
   avatars: Avatar[];
   ingredients: Ingredient[];
-  /** "avatar:3" or "ingredient:5"; "" = the first character. */
+  /** "avatar:3" or "ingredient:5"; left out = nobody yet. */
   defaultOwner?: string;
   onClose: () => void;
   onSaved: (job: StudioJob) => void;
 }) {
-  const first = avatars[0] ? `avatar:${avatars[0].id}` : ingredients[0] ? `ingredient:${ingredients[0].id}` : "";
-  const [owner, setOwner] = useState(defaultOwner || first);
+  const [owner, setOwner] = useState(defaultOwner || NOBODY);
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!owner && first) setOwner(first);
-  }, [first, owner]);
 
   const upload = async () => {
-    if (!file || !owner) return;
+    if (!file) return;
     if (file.size > FRAME_VIDEO_MAX_MB * 1024 * 1024) {
       setError(TOO_LARGE);
       return;
     }
-    const [kind, id] = owner.split(":");
     setBusy(true);
     setError(null);
     try {
-      onSaved(await api.uploadVideo(file, { kind: kind as "avatar" | "ingredient", id: Number(id) }));
+      onSaved(await api.uploadVideo(file, parseOwner(owner)));
     } catch (e) {
       setError(errorText(e, "Couldn't upload the video"));
       setBusy(false);
@@ -278,7 +251,7 @@ export function UploadVideoDialog({
         its frames. A safety check looks at frames across the video first (it costs a fraction of a cent), and
         videos that show anyone under 18 can&apos;t be added.
       </p>
-      <OwnerSelect id="upload-owner" label="Add it to" avatars={avatars} ingredients={ingredients} value={owner} onChange={setOwner} />
+      <OwnerSelect id="upload-owner" label="Who is it for" avatars={avatars} ingredients={ingredients} value={owner} onChange={setOwner} />
       <div>
         <label className="label" htmlFor="upload-file">
           Video (MP4, MOV, WebM, MKV or AVI, up to {FRAME_VIDEO_MAX_MB} MB)
@@ -312,7 +285,7 @@ export function UploadVideoDialog({
         <button
           type="button"
           className="btn-primary text-sm disabled:opacity-50"
-          disabled={!file || !owner || busy}
+          disabled={!file || busy}
           onClick={upload}
         >
           {busy ? "Uploading…" : "Upload"}

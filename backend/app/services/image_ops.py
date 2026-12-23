@@ -21,6 +21,9 @@ OPS = ("remove_background", "upscale")
 KIND_OF = {"remove_background": "bg_removal", "upscale": "upscale"}
 FACTORS = (2, 4)
 STUDIO_DELETED = "deleted"
+# A Studio result made for nobody (or whose character was deleted): owner_kind
+# NOBODY, owner_id 0. It can be saved to a character or scene later.
+NOBODY = "none"
 
 
 class OpError(Exception):
@@ -73,6 +76,15 @@ def source_asset(db: Session, asset_id: int) -> models.Asset:
     if not asset.file_path or not Path(asset.file_path).exists():
         raise OpError(409, "That picture's file is missing")
     return asset
+
+
+def owner_exists(db: Session, kind: str, owner_id: int) -> bool:
+    """A Studio result can be made for this owner: a character, a scene or
+    object that is there, or nobody."""
+    if kind == NOBODY:
+        return owner_id == 0
+    model = {"avatar": models.Avatar, "ingredient": models.Ingredient}.get(kind)
+    return model is not None and db.get(model, owner_id) is not None
 
 
 def asset_owner(asset: models.Asset) -> tuple[str, int]:

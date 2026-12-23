@@ -536,9 +536,12 @@ export type LoopPlan = {
   picture_usable?: boolean;
 };
 
+/** Who a Studio result is for; "none" (id 0) = nobody yet. */
+export type StudioOwnerKind = "avatar" | "ingredient" | "none";
+
 export type StudioJob = {
   id: number;
-  owner_kind: "avatar" | "ingredient";
+  owner_kind: StudioOwnerKind;
   owner_id: number;
   output_kind: "image" | "video_clip";
   prompt: string;
@@ -554,7 +557,7 @@ export type StudioJob = {
   /** What the user asked to avoid (the Settings defaults are added server-side). */
   negative_prompt?: string;
   reference_asset_ids?: number[];
-  /** "" = the default for the owner (character 9:16, scene 16:9). */
+  /** "" = the default for the owner (scene 16:9, anyone else 9:16). */
   aspect_ratio?: string;
   /** Only on the create response: every job id the request made (incl. this one). */
   batch_ids?: number[];
@@ -713,7 +716,7 @@ export type StudioJobsQuery = {
   favorite?: boolean;
   output_kind?: "image" | "video_clip";
   /** Both or neither. */
-  owner_kind?: "avatar" | "ingredient";
+  owner_kind?: StudioOwnerKind;
   owner_id?: number;
   /** "active" = still pending/running; "completed" includes saved ones. */
   status?: "completed" | "failed" | "active";
@@ -753,7 +756,7 @@ export type CharacterSheetBody = {
 export type StudioAspect = "" | "9:16" | "16:9" | "1:1";
 
 export type StudioGenerateBody = {
-  owner_kind: "avatar" | "ingredient";
+  owner_kind: StudioOwnerKind;
   owner_id: number;
   prompt: string;
   negative_prompt?: string;
@@ -1758,7 +1761,7 @@ export const FRAME_VIDEO_MAX_MB = 50;
 async function postVideo(
   path: string,
   file: File,
-  owner: { kind: "avatar" | "ingredient"; id: number },
+  owner: { kind: StudioOwnerKind; id: number },
   fields: Record<string, string>,
   fallback: string,
 ): Promise<StudioJob> {
@@ -2962,11 +2965,11 @@ export const api = {
     req<StudioJob>(`/api/studio/jobs/${jobId}/continue`, { method: "POST", body: JSON.stringify(body) }),
   /** A new finished Studio clip: a video from this device (the picture safety
    *  check looks at frames across it first). */
-  uploadVideo: (file: File, owner: { kind: "avatar" | "ingredient"; id: number }) =>
+  uploadVideo: (file: File, owner: { kind: StudioOwnerKind; id: number }) =>
     postVideo("/api/studio/upload-video", file, owner, {}, "Couldn't upload the video. Please try again."),
   /** A new Studio picture: a frame of a video from this device (the video isn't kept;
    *  the picture safety check looks at the frame first). */
-  frameFromVideo: (file: File, owner: { kind: "avatar" | "ingredient"; id: number }, at: FrameAt) =>
+  frameFromVideo: (file: File, owner: { kind: StudioOwnerKind; id: number }, at: FrameAt) =>
     postVideo(
       "/api/studio/frame-from-video",
       file,
