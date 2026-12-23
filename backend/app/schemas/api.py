@@ -489,6 +489,8 @@ class StudioRequest(BaseModel):
     # Clips only: ask the video model for its own sound. Only models that
     # can make sound use it (others make a silent clip either way).
     audio: bool = True
+    # The Studio folder it goes in (404 when it was deleted).
+    folder_id: Optional[int] = None
 
 
 class StudioSaveRequest(BaseModel):
@@ -559,6 +561,7 @@ class StudioJobOut(BaseModel):
     source_job_id: Optional[int] = None
     source_asset_id: Optional[int] = None
     options: dict = Field(default_factory=dict, validation_alias=AliasChoices("options", "options_json"))
+    folder_id: Optional[int] = None  # the Studio folder it is in
     # A Sogni picture made from reference pictures runs on one of Sogni's
     # editors, not the picked model: the editor that really ran (its name
     # and id, from options["ran_on"]); null when the picked model ran.
@@ -628,6 +631,41 @@ class StudioBulkIds(BaseModel):
         if len(set(v)) != len(v):
             raise ValueError("ids must be unique")
         return v
+
+
+class StudioBulkMove(StudioBulkIds):
+    folder_id: Optional[int]  # null = out of its folder
+
+
+class StudioMoved(BaseModel):
+    id: int
+    from_folder_id: Optional[int]
+
+
+class StudioBulkMoveOut(BaseModel):
+    moved: list[StudioMoved]  # with the folder each was in, for Undo
+    missing: list[int]
+
+
+class StudioFolderIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _one_line(cls, v):
+        return " ".join(v.split()) if isinstance(v, str) else v
+
+
+class StudioFolderOut(BaseModel):
+    id: int
+    name: str
+    count: int = 0
+
+
+class StudioFoldersOut(BaseModel):
+    folders: list[StudioFolderOut]  # by name
+    everything: int
+    unsorted: int
 
 
 class StudioBulkFavorite(StudioBulkIds):
@@ -780,6 +818,7 @@ class CharacterSheetRequest(BaseModel):
     model: Optional[str] = None
     style: str = Field("", max_length=300)  # extra words, e.g. "studio photo, plain grey background"
     negative_prompt: str = ""
+    folder_id: Optional[int] = None  # the Studio folder they go in
 
     @field_validator("views")
     @classmethod

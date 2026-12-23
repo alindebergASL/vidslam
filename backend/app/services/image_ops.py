@@ -87,6 +87,13 @@ def owner_exists(db: Session, kind: str, owner_id: int) -> bool:
     return model is not None and db.get(model, owner_id) is not None
 
 
+def live_folder(db: Session, folder_id: Optional[int]) -> Optional[int]:
+    """`folder_id` while that Studio folder is there, else None."""
+    if folder_id is None or db.get(models.StudioFolder, folder_id) is None:
+        return None
+    return folder_id
+
+
 def asset_owner(asset: models.Asset) -> tuple[str, int]:
     if asset.owner_kind == "avatar" and asset.avatar_id is not None:
         return "avatar", int(asset.avatar_id)
@@ -321,9 +328,10 @@ def new_job(db: Session, op: str, model: Optional[str], factor: int, *,
     check_model(op, model)
     if op == "upscale":
         check_factor(model, factor)
+    folder_id = None
     if source_job_id is not None:
         src = source_job(db, source_job_id)
-        owner_kind, owner_id = src.owner_kind, src.owner_id
+        owner_kind, owner_id, folder_id = src.owner_kind, src.owner_id, src.folder_id
     elif source_asset_id is not None:
         owner_kind, owner_id = asset_owner(source_asset(db, source_asset_id))
     else:
@@ -340,7 +348,7 @@ def new_job(db: Session, op: str, model: Optional[str], factor: int, *,
         owner_kind=owner_kind, owner_id=owner_id, output_kind="image", prompt=prompt,
         negative_prompt="", reference_asset_ids_json=[], provider_model=model,
         label=default_label if label is None else label, operation=op,
-        source_job_id=source_job_id, source_asset_id=source_asset_id,
+        source_job_id=source_job_id, source_asset_id=source_asset_id, folder_id=folder_id,
         options_json={"factor": factor} if op == "upscale" else {}, status="pending",
     )
 

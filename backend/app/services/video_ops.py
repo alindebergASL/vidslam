@@ -88,7 +88,7 @@ from typing import BinaryIO, Optional, Union
 from sqlalchemy.orm import Session
 
 from .. import models
-from .image_ops import STUDIO_DELETED, OpError, owner_exists
+from .image_ops import STUDIO_DELETED, OpError, live_folder, owner_exists
 from .renderer import extract_frame_at
 
 OP = "extract_frame"
@@ -214,7 +214,8 @@ def new_clip_job(db: Session, src: models.AssetGenerationJob, at: At, *,
     return models.AssetGenerationJob(
         owner_kind=src.owner_kind, owner_id=src.owner_id, output_kind="image", prompt=label,
         negative_prompt="", reference_asset_ids_json=[], provider=PROVIDER, provider_model=LOCAL_MODEL,
-        label=label, operation=OP, source_job_id=src.id, options_json=options, status="pending",
+        label=label, operation=OP, source_job_id=src.id, options_json=options, folder_id=src.folder_id,
+        status="pending",
     )
 
 
@@ -444,7 +445,7 @@ def check_uploaded_frames(frames: list[tuple[Path, bytes]], label: str, *, video
 
 
 def frame_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: BinaryIO, filename: str,
-                      at: At, limit: int) -> models.AssetGenerationJob:
+                      at: At, limit: int, folder_id: Optional[int] = None) -> models.AssetGenerationJob:
     """Grab a frame from an uploaded video, check it, and store it as a
     finished Studio picture owned by `owner`. The video itself is deleted.
     The upload is read the one safe way (prepare_upload: refused before
@@ -465,13 +466,13 @@ def frame_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: Bina
         # No database connection is held while ffmpeg and the checks run.
         db.commit()
         return _frame_from_upload(db, owner_kind=owner_kind, owner_id=owner_id, file=file, filename=filename,
-                                  at=at, limit=limit, started=started)
+                                  at=at, limit=limit, started=started, folder_id=folder_id)
     finally:
         _upload_slots.release()
 
 
 def _frame_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: BinaryIO, filename: str,
-                       at: At, limit: int, started: float) -> models.AssetGenerationJob:
+                       at: At, limit: int, started: float, folder_id: Optional[int]) -> models.AssetGenerationJob:
     name = Path(filename or "video").name[:60] or "video"
     with tempfile.TemporaryDirectory(prefix="upload-") as tmp:
         raw = Path(tmp) / "upload"
@@ -500,7 +501,8 @@ def _frame_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: Bin
     job = models.AssetGenerationJob(
         owner_kind=owner_kind, owner_id=owner_id, output_kind="image", prompt=label, negative_prompt="",
         reference_asset_ids_json=[], provider=PROVIDER, provider_model=LOCAL_MODEL, label=label,
-        operation=OP, options_json={"at": at, "upload": name}, status="submitted",
+        operation=OP, options_json={"at": at, "upload": name}, folder_id=live_folder(db, folder_id),
+        status="submitted",
     )
     db.add(job)
     db.commit()
@@ -654,7 +656,7 @@ def new_join_job(sources: list[models.AssetGenerationJob], transition: str,
         prompt=label, negative_prompt="", reference_asset_ids_json=[], provider=PROVIDER,
         provider_model=JOIN_MODEL, label=label, operation=JOIN_OP, source_job_id=None,
         options_json={"job_ids": [s.id for s in sources], "transition": transition, "crossfade": crossfade},
-        status="pending",
+        folder_id=first.folder_id, status="pending",
     )
 
 
@@ -1276,7 +1278,7 @@ def _too_long(seconds: float) -> OpError:
 
 
 def video_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: BinaryIO, filename: str,
-                      limit: int) -> models.AssetGenerationJob:
+                      limit: int, folder_id: Optional[int] = None) -> models.AssetGenerationJob:
     """Keep an uploaded video as a finished Studio clip owned by `owner`,
     once frames across it passed the picture checks (see above). OpError
     for a file that isn't a readable video, too long, refused, or when too
@@ -1291,7 +1293,7 @@ def video_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: Bina
         # No database connection is held while ffmpeg and the checks run.
         db.commit()
         return _video_from_upload(db, owner_kind=owner_kind, owner_id=owner_id, file=file, filename=filename,
-                                  limit=limit, started=started)
+                                  limit=limit, started=started, folder_id=folder_id)
     finally:
         _upload_slots.release()
 
@@ -1368,7 +1370,7 @@ def prepare_upload(raw: Path, out: Path, step, *,
 
 
 def _video_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: BinaryIO, filename: str,
-                       limit: int, started: float) -> models.AssetGenerationJob:
+                       limit: int, started: float, folder_id: Optional[int]) -> models.AssetGenerationJob:
     from . import events, explicit_check, storage
 
     name = Path(filename or "video").name[:60] or "video"
@@ -1401,7 +1403,7 @@ def _video_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: Bin
         provider=PROVIDER, provider_model=UPLOAD_MODEL, label=UPLOAD_LABEL, operation=UPLOAD_OP,
         options_json={"upload": name, "has_audio": has_audio, "reencoded": True},
         result_path=str(path), result_width=size[0], result_height=size[1],
-        result_duration_seconds=round(length, 3), status="completed",
+        result_duration_seconds=round(length, 3), folder_id=live_folder(db, folder_id), status="completed",
     )
     try:
         db.add(job)
