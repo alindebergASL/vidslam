@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .test_frame_to_picture import (
     _ambient_mark,
+    _animated_from,
     _clip_row,
     _frame_of,
     _ingredient_with_picture,
@@ -303,6 +304,31 @@ def test_an_uploaded_clip_is_its_owners_picture_with_no_card_picture(auth_client
     joined = _join(auth_client, [scene_up["id"], _clip_row(tmp_path, bob, first_frame_asset_id=bob_pic)])
     ref, _cont = _continued(auth_client, joined["id"])
     assert _seen(ref) == FORCED
+
+
+def test_an_upload_made_for_nobody_keeps_the_filter(auth_client, tmp_path):
+    """Whose video it is isn't known, so neither it nor anything made from
+    it is taken for a new picture. A picture made from a prompt is one,
+    whoever it was made for."""
+    from app.db import SessionLocal
+    from app.models import core as models
+    from app.services import pipeline
+
+    bob, _bob_pic, *_rest = _cast()
+    up = _uploaded(auth_client, tmp_path, bob)
+    frame = _frame_of(auth_client, up["id"])
+    joined = _join(auth_client, [up["id"], _clip_row(tmp_path, bob)])
+    made = auth_client.post("/api/studio/generate-image", json={
+        "owner_kind": "avatar", "owner_id": bob, "prompt": "a quiet beach"}).json()["id"]
+    with SessionLocal() as db:
+        for row in db.query(models.AssetGenerationJob).all():
+            row.owner_kind, row.owner_id = "none", 0
+        db.commit()
+    for job_id in (up["id"], frame, joined["id"]):
+        assert _source(job_id) == (pipeline.UNKNOWN_CAST, None)
+    assert _source(made) == (None, None)
+    assert _seen(_animated_from(auth_client, frame, bob)) == FORCED
+    assert _seen(_animated_from(auth_client, made, bob)) == NEW_PICTURE
 
 
 def test_paid_checks_on_uploads_are_refused_past_the_budget(auth_client, tmp_path, monkeypatch):

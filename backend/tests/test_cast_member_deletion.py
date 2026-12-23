@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from .conftest import make_png_bytes
 
 
@@ -86,3 +88,27 @@ def test_project_still_renders_after_cast_member_deleted(auth_client):
     auth_client.post(f"/api/projects/{pid}/generate-video")
     st = auth_client.get(f"/api/projects/{pid}/status").json()
     assert st["project_status"] == "completed"
+
+
+@pytest.mark.parametrize("kind", ["avatar", "ingredient"])
+def test_a_cast_member_with_a_saved_studio_picture_can_be_deleted(auth_client, kind):
+    """The saved result's link to the Cast picture refused the delete. The
+    result stays in Studio and can be saved again, to someone else."""
+    path = "avatars" if kind == "avatar" else "ingredients"
+    body = {"name": "Doomed"} if kind == "avatar" else {"name": "Doomed", "kind": "scene"}
+    owner = auth_client.post(f"/api/{path}", json=body).json()["id"]
+    keeper = _avatar(auth_client, "Keeper")
+    job = auth_client.post("/api/studio/generate-image", json={
+        "owner_kind": kind, "owner_id": owner, "prompt": "a quiet beach"}).json()["id"]
+    r = auth_client.post(f"/api/studio/jobs/{job}/save", json={})
+    assert r.status_code < 300, r.text
+    saved = auth_client.get(f"/api/studio/jobs/{job}").json()
+    assert saved["status"] == "saved" and saved["result_asset_id"]
+
+    assert auth_client.delete(f"/api/{path}/{owner}").status_code == 204
+
+    left = auth_client.get(f"/api/studio/jobs/{job}").json()
+    assert (left["status"], left["result_asset_id"]) == ("completed", None)
+    r = auth_client.post(f"/api/studio/jobs/{job}/save", json={"owner_kind": "avatar", "owner_id": keeper})
+    assert r.status_code < 300, r.text
+    assert auth_client.get(f"/api/studio/jobs/{job}").json()["status"] == "saved"

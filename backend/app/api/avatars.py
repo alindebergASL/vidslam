@@ -110,9 +110,10 @@ def delete_avatar(avatar_id: int, db: Session = Depends(get_db)) -> None:
         models.VideoProject.primary_avatar_id == avatar_id
     ).update({models.VideoProject.primary_avatar_id: None}, synchronize_session=False)
     # Its pictures go with it: clips made from them remember they were its.
-    from ..services.pipeline import remember_deleted_pictures
+    from ..services.pipeline import release_saved_results, remember_deleted_pictures
 
     remember_deleted_pictures(db, list(a.assets))
+    release_saved_results(db, [x.id for x in a.assets])
     db.delete(a)
     db.commit()
     from ..services import content_mode
