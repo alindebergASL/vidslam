@@ -107,6 +107,19 @@ def test_keyframes_are_only_at_the_loops_starts(compose, name, starts):
     assert keys == starts
 
 
+@pytest.mark.parametrize("seconds,starts", [
+    (13, [0, 300, 600]),                  # x264's own spacing would add 250 and 550
+    (26.5, [0, 306, 612]),                # over 20 s: the loop's halves, 612 long
+])
+def test_a_timer_over_a_long_loop_adds_no_keyframes(tmp_path, seconds, starts):
+    clip = _clip(tmp_path / "c.mp4", f"testsrc2=s=320x180:r=24:d={seconds}")
+    out = r.compose_ambient(r.AmbientRenderInputs(
+        project_id=1, out_dir=tmp_path / "out", clip_path=clip, total_seconds=30, fade_seconds=0.5,
+        crossfade_seconds=0.5 if seconds == 13 else 1.0, timer="countdown"))
+    assert "from the lossless pieces" in out.log
+    assert _keys(out.final_video_path) == starts
+
+
 def test_a_long_loop_gets_keyframes_at_equal_parts():
     token = r._RATE.set(Fraction(24))
     try:

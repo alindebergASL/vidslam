@@ -2113,7 +2113,10 @@ def _single_unit_pieces(unit: Loop, pieces: _Pieces, *, total: int, fade_seconds
 # pictures after it as changes, so on a still, grainy picture each one shows
 # as a step ("breathing"). They are therefore placed by _gop_for, on the
 # loop's own start, and never where the encoder would like one.
-_LOSSLESS = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-qp", "0", *BT709_TAGS]
+# The copies get none but the ones asked for (-g: x264's own is every 250
+# pictures), because a timer's encode repeats theirs.
+_LOSSLESS = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-qp", "0", *BT709_TAGS,
+             "-g", "1000000", "-sc_threshold", "0"]
 
 # Grain pulse. At crf 20 a still, grainy picture keeps its grain on the
 # keyframes and smooths it away in the pictures after them. A loop that
