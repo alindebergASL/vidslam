@@ -15,7 +15,7 @@ import { ProjectSettingsCard } from "@/components/ProjectSettingsCard";
 import { AddShotDialog, DeleteShotDialog, DuplicateShotDialog, TakesDialog } from "@/components/ShotEditing";
 import { checkBlockedWhy, checkCostText, InspectionChip, useClipCheckSettings } from "@/components/InspectionChip";
 import { formatDuration, modeLabel, shotTypeLabel } from "@/lib/labels";
-import { api, Asset, ClipCheckSettings, CostEstimate, Project, RenderPlan, RenderPlanShot, Shot, ShotEdit, ShotEditImpact, Render, ApiError, errorText } from "@/lib/api";
+import { api, Asset, ClipCheckSettings, CostEstimate, Project, RenderPlan, RenderPlanShot, Shot, ShotEdit, ShotEditImpact, Render, ApiError, errorText, waitsForCredit } from "@/lib/api";
 import { firstSentence, replaceFirstSentence } from "@/lib/hook";
 import { useKeyboardShortcuts } from "@/lib/useKeyboardShortcuts";
 import { usePoll } from "@/lib/usePoll";
@@ -296,7 +296,7 @@ function Inner() {
   const cancelWaiting = async () => {
     try {
       const r = await api.cancelRender(projectId);
-      toast.info(r.action === "released" ? "Cancelled before it started" : "Nothing to cancel");
+      toast.info(r.action === "released" ? "Cancelled before it was sent" : "Nothing to cancel");
     } catch (e) {
       setError(errorText(e));
     }
@@ -532,6 +532,20 @@ function Inner() {
         (!render || ["completed", "failed", "cancelled", "expired"].includes(render.status)) && (
           <div className="card p-3 mb-6 flex items-center gap-3 text-sm" role="status">
             <span className="flex-1 text-ink-300">Waiting to start this video…</span>
+            <button className="btn-ghost text-xs" onClick={cancelWaiting}>
+              Cancel
+            </button>
+          </div>
+        )}
+
+      {/* A re-roll not sent yet: Cancel puts the clip it was to replace back. */}
+      {project.status !== "generating" &&
+        (!render || ["completed", "failed", "cancelled", "expired"].includes(render.status)) &&
+        project.shots.some(waitsForCredit) && (
+          <div className="card p-3 mb-6 flex items-center gap-3 text-sm" role="status">
+            <span className="flex-1 text-ink-300">
+              A new clip is waiting for OpenRouter credit. Nothing has been paid for it yet.
+            </span>
             <button className="btn-ghost text-xs" onClick={cancelWaiting}>
               Cancel
             </button>

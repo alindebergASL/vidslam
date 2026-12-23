@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { api, Render, Shot } from "@/lib/api";
+import { api, Render, Shot, waitsForCredit } from "@/lib/api";
 import { useToast } from "@/components/Toaster";
 
 // Friendly, ordered stages mapped from Render.status. The renderer moves through
@@ -49,7 +49,10 @@ export function GenerationProgress({
   const active = !["completed", "failed", "cancelled", "expired"].includes(render.status);
 
   // Clips already at the provider can't be stopped: they finish and are billed.
-  const inFlight = bodyShots.filter((s) => ["submitted", "polling", "running"].includes(s.status)).length;
+  // (One still waiting for credit hasn't been sent.)
+  const inFlight = bodyShots.filter(
+    (s) => ["submitted", "polling", "running"].includes(s.status) && !waitsForCredit(s),
+  ).length;
   const clips = (n: number) => `${n} clip${n === 1 ? "" : "s"}`;
 
   const cancel = async () => {

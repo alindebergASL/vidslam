@@ -60,12 +60,16 @@ class OpenRouterAvatarProvider:
         heygen = {k: v for k, v in {"voice_id": voice_id, "motion_prompt": motion_prompt}.items() if v}
         if heygen:
             body["provider"] = {"options": {"heygen": heygen}}
+        errors.check_hold(body, "the talking-head clip")
         try:
             with httpx.Client(timeout=120.0) as client:
                 r = client.post(f"{self._base}/videos", headers=self._headers(), json=body)
                 if r.status_code >= 400:
-                    raise errors.from_response(r, "the talking-head clip")
-                job = r.json()
+                    err = errors.from_response(r, "the talking-head clip")
+                    if err.in_flight:
+                        err.request = dict(body)
+                    raise err
+                job = errors.accepted(r, "the talking-head clip")
         except httpx.TransportError as e:
             raise errors.from_transport(e, "the talking-head clip") from None
         jid = str(job.get("id") or "")

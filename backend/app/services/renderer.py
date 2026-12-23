@@ -2444,17 +2444,25 @@ def on_frame_grid(seconds: float) -> float:
 
 def join_graph(lengths: list[float], *, crossfade: float, width: int, height: int,
                sizes: Optional[list[Optional[tuple[int, int]]]] = None,
-               colours: Optional[list[str]] = None) -> str:
+               colours: Optional[list[str]] = None,
+               first_frame: int = 0, last_frame: Optional[int] = None) -> str:
     """filter_complex text joining len(lengths) inputs with rounded linear
     dissolves of `crossfade` seconds; output label [out]. `sizes` (each
     input's width x height, if known) lets near-frame shapes fill (fit_vf);
     `colours` (each input's colour_chain) converts it to BT.709 first.
     Trims are by output frame: a length on the frame grid gives exactly
-    that many frames."""
+    that many frames. `first_frame` / `last_frame`: start the first input,
+    and end the last one, at this frame of theirs instead of its ends (a
+    part of a longer join)."""
     cf = crossfade
 
     def trim(start: float, end: float) -> str:
         return f"trim=start_frame={_frame_at(start)}:end_frame={_frame_at(end)}"
+
+    def body(i: int, start: float, end: float) -> str:
+        a = first_frame if i == 0 and first_frame else _frame_at(start)
+        b = last_frame if i == n - 1 and last_frame is not None else _frame_at(end)
+        return f"trim=start_frame={a}:end_frame={b}"
 
     n = len(lengths)
     sizes = list(sizes or []) + [None] * (n - len(sizes or []))
@@ -2475,7 +2483,7 @@ def join_graph(lengths: list[float], *, crossfade: float, width: int, height: in
                 f"tpad=stop_mode=clone:stop=1,format=yuv420p")
         parts.append(f"[{i}:v]{norm},split={len(outs)}{labels}" if len(outs) > 1 else f"[{i}:v]{norm}[b{i}]")
         parts[-1] = parts[-1].replace(f"[b{i}]", f"[bb{i}]")
-        parts.append(f"[bb{i}]{trim(head_in, L - tail_out)},setpts=PTS-STARTPTS[body{i}]")
+        parts.append(f"[bb{i}]{body(i, head_in, L - tail_out)},setpts=PTS-STARTPTS[body{i}]")
         if head_in:
             parts.append(f"[h{i}]{trim(0.0, cf)},setpts=PTS-STARTPTS[head{i}]")
         if tail_out:
@@ -2491,6 +2499,21 @@ def join_graph(lengths: list[float], *, crossfade: float, width: int, height: in
             order.append(f"[x{i}]")
     parts.append(f"{''.join(order)}concat=n={len(order)}:v=1:a=0,format=yuv420p[out]")
     return ";".join(parts)
+
+
+# FFmpeg opens every input of a join at once and keeps decoded frames of each,
+# so its memory grows with the number of clips: over 3 GB for twelve at 4K. A
+# longer join is made in parts of this many.
+JOIN_GROUP = 3
+
+
+def join_groups(n: int) -> list[tuple[int, int]]:
+    """The parts of a join of n clips, as (first, last) clip numbers. A clip
+    where one part ends begins the next: the cut falls in its middle, never
+    in a dissolve."""
+    if n <= JOIN_GROUP:
+        return [(0, n - 1)]
+    return [(i, min(i + JOIN_GROUP - 1, n - 1)) for i in range(0, n - 1, JOIN_GROUP - 1)]
 
 
 def join_segments(
@@ -2533,18 +2556,43 @@ def _join_segments(segments: list[Path], dst: Path, *, aspect_ratio: str, crossf
     # trims past the last frame and cut the dissolve short.
     lengths = [_probe_clip(p)[0] or _probe_duration(p) for p in segments]
     cf = max(0.0, min(crossfade, min(lengths) / 3.0))
-    graph = join_graph(lengths, crossfade=cf, width=width, height=height,
-                       sizes=[_probe_size(p) for p in segments],
-                       colours=[colour_chain(*probe_colour(p)) for p in segments])
-    prev = "out"
-    cmd = ["ffmpeg", "-y"]
-    for p in segments:
-        cmd += ["-i", str(p)]
-    cmd += ["-filter_complex", graph, "-map", f"[{prev}]", "-an",
-            *_X264, "-r", _r(), str(dst)]
-    rc, log = _run(cmd)
-    if rc != 0:
-        raise RuntimeError(f"ffmpeg segment join failed: {log[-2000:]}")
+    sizes = [_probe_size(p) for p in segments]
+    colours = [colour_chain(*probe_colour(p)) for p in segments]
+
+    def make(first: int, last: int, out: Path) -> None:
+        """Clips first..last as one file; from and to the middle of the ones
+        shared with the parts before and after."""
+        some = slice(first, last + 1)
+        graph = join_graph(lengths[some], crossfade=cf, width=width, height=height, sizes=sizes[some],
+                           colours=colours[some],
+                           first_frame=_frame_at(lengths[first] / 2) if first > 0 else 0,
+                           last_frame=_frame_at(lengths[last] / 2) if last < len(segments) - 1 else None)
+        cmd = ["ffmpeg", "-y"]
+        for p in segments[some]:
+            cmd += ["-i", str(p)]
+        rc, log = _run([*cmd, "-filter_complex", graph, "-map", "[out]", "-an", *_X264, "-r", _r(), str(out)])
+        if rc != 0:
+            raise RuntimeError(f"ffmpeg segment join failed: {log[-2000:]}")
+
+    groups = join_groups(len(segments))
+    if len(groups) == 1:
+        make(0, len(segments) - 1, dst)
+        return dst, _probe_duration(dst)
+    for old in dst.parent.glob("*_join[0-9]*.mp4"):
+        old.unlink(missing_ok=True)  # left by a worker killed in the middle of a join
+    parts = [dst.with_name(f"{dst.stem}_join{i}.mp4") for i in range(len(groups))]
+    listfile = dst.with_name(f"{dst.stem}_join.txt")
+    try:
+        for (first, last), part in zip(groups, parts, strict=True):
+            make(first, last, part)
+        # One encoder and one set of settings: the parts splice as they are.
+        listfile.write_text("".join(f"file '{p.resolve().as_posix()}'\n" for p in parts), encoding="utf-8")
+        rc, log = _run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listfile), "-c", "copy", str(dst)])
+        if rc != 0:
+            raise RuntimeError(f"ffmpeg segment join failed: {log[-2000:]}")
+    finally:
+        for p in (*parts, listfile):
+            p.unlink(missing_ok=True)
     return dst, _probe_duration(dst)
 
 

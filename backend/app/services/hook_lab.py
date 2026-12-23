@@ -115,18 +115,6 @@ if TYPE_CHECKING:
 log = logging.getLogger("avs.hook_lab")
 
 
-def _one_credit_wait(fn):
-    """video_jobs.one_credit_wait, looked up when called (no import cycle)."""
-    import functools
-
-    @functools.wraps(fn)
-    def run(*a, **kw):
-        from .video_jobs import one_credit_wait
-
-        return one_credit_wait(fn)(*a, **kw)
-
-    return run
-
 STYLES = ("question", "bold_claim", "stat", "story", "contrarian", "custom", "original")
 STYLE_LABELS = {
     "question": "Question", "bold_claim": "Bold claim", "stat": "Number or fact", "story": "Story",
@@ -1507,7 +1495,6 @@ def _fail(db: Session, variant: models.HookVariant, error: str) -> None:
     db.commit()
 
 
-@_one_credit_wait
 def make_variants(db: Session, project_id: int, variant_ids: list[int], *, claim: Optional[str] = None,
                   claim_token: Optional[str] = None, previous: str = "completed") -> None:
     """The job behind "Make videos": per variant (already claimed "making"
@@ -1528,7 +1515,6 @@ def make_variants(db: Session, project_id: int, variant_ids: list[int], *, claim
             return
         db.commit()
     from ..providers.openrouter_errors import CREDIT, kind_of
-    from .pipeline import RenderCancelled
 
     out_of_credit = ""
     try:
@@ -1549,9 +1535,7 @@ def make_variants(db: Session, project_id: int, variant_ids: list[int], *, claim
                     variant = db.get(models.HookVariant, vid)
                     if variant is not None and variant.status in RUNNING:
                         _fail(db, variant, str(e) or type(e).__name__)
-                    # A credit error stops the rest; a Stop of this opening
-                    # while it waited (raised from the credit error) doesn't.
-                    if kind_of(e) == CREDIT and not isinstance(e, RenderCancelled):
+                    if kind_of(e) == CREDIT:
                         out_of_credit = str(e) or "OpenRouter credit ran out."
     finally:
         if claim:
@@ -1664,12 +1648,11 @@ def submit_hook_shot(db: Session, project: models.VideoProject, variant: models.
                             reference_strategy=asked["strategy"],
                             duration_seconds=seconds, settings=_video_settings(project, callback))
 
-    return _sent(db, variant, video_jobs.submit(
+    return video_jobs.submit(
         db, purpose=PURPOSE_SHOT, ref_id=variant.id, project_id=project.id, render_id=render.id,
         context={"index": 0, "duration": seconds, "aspect": project.aspect_ratio or "", "audio": False,
                  "model": model, "inputs": _key(PURPOSE_SHOT, asked)}, start=start,
-        webhooks=uses_webhooks(model), model=model, on_wait=lambda text: _variant_note(db, variant, text),
-        still_wanted=_variant_wanted(project.id, variant.id, render.id)))
+        webhooks=uses_webhooks(model), model=model)
 
 
 def submit_hook_avatar(db: Session, project: models.VideoProject, variant: models.HookVariant, index: int,
@@ -1702,47 +1685,12 @@ def submit_hook_avatar(db: Session, project: models.VideoProject, variant: model
             script=text, aspect_ratio=project.aspect_ratio, motion_prompt=motion,
             duration_seconds=seconds, callback_url=callback)
 
-    return _sent(db, variant, video_jobs.submit(
+    return video_jobs.submit(
         db, purpose=PURPOSE_AVATAR, ref_id=variant.id, project_id=project.id, render_id=render.id,
         context={"index": index, "duration": seconds, "start": round(start, 3),
                  "aspect": project.aspect_ratio or "", "model": getattr(avatar, "model", ""),
                  "inputs": _key(PURPOSE_AVATAR, asked)},
-        start=start_fn, model=getattr(avatar, "model", ""), on_wait=lambda text: _variant_note(db, variant, text),
-        still_wanted=_variant_wanted(project.id, variant.id, render.id)))
-
-
-def _variant_wanted(project_id: int, variant_id: int, render_id: int):
-    """A clip that waited for OpenRouter credit is still sent only if the
-    opening's render wasn't cancelled and the opening is still being made."""
-    from ..db import SessionLocal
-    from .pipeline import _still_wanted
-
-    render_ok = _still_wanted(project_id, 0, render_id, PURPOSE_SHOT)
-
-    def wanted() -> bool:
-        if not render_ok():
-            return False
-        with SessionLocal() as probe:
-            v = probe.get(models.HookVariant, variant_id)
-            return v is not None and v.status == "making"
-
-    return wanted
-
-
-def _variant_note(db: Session, variant: models.HookVariant, text: str) -> None:
-    """Show why the opening is waiting (cleared once its clip is sent)."""
-    variant.error = text
-    db.commit()
-
-
-def _sent(db: Session, variant: models.HookVariant, job: models.VideoJob) -> models.VideoJob:
-    from .video_jobs import WAITING_FOR_CREDIT
-
-    db.refresh(variant)
-    if variant.error == WAITING_FOR_CREDIT:
-        variant.error = ""  # the wait for credit is over
-        db.commit()
-    return job
+        start=start_fn, model=getattr(avatar, "model", ""))
 
 
 # ---------- clips made in an earlier try ----------

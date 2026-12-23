@@ -7,7 +7,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional, Union
+from typing import Optional, Union
 
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -145,19 +145,6 @@ def _log_provider_call(
     db.commit()
     if status == "error":
         alerts.provider_error(provider, endpoint, str((response_summary or {}).get("error", "")))
-
-
-def _one_credit_wait(fn):
-    """video_jobs.one_credit_wait, looked up when called (no import cycle)."""
-    import functools
-
-    @functools.wraps(fn)
-    def run(*a, **kw):
-        from .video_jobs import one_credit_wait
-
-        return one_credit_wait(fn)(*a, **kw)
-
-    return run
 
 
 def _resolve_model(db: Session, model: str) -> str:
@@ -758,8 +745,8 @@ def submit_shot_clip(
     # A sogni/ or runware/ model is served by its provider whatever video model is active.
     per_model = routes_per_model("video", model)
     video = get_video(model) if per_model else get_video()
-    if purpose == "shot":
-        takes.ensure_current_take(db, shot)  # the clip being replaced stays selectable
+    # The clip being replaced stays selectable.
+    replaced = _replaced_by(db, shot, takes.ensure_current_take(db, shot)) if purpose == "shot" else None
     shot.status = "submitted"
     shot.error = note
     shot.clip_path = ""
@@ -802,14 +789,14 @@ def submit_shot_clip(
             db, purpose=purpose, ref_id=shot.id, project_id=project.id, render_id=render_id,
             # audio False: asked for no sound (stripped on download if a model adds it anyway).
             context={"after": after, **({"note": note} if note else {}), "audio": False,
+                     **({"replaced_take": replaced} if replaced else {}),
                      "aspect": project.aspect_ratio or "",
                      # The length asked for: a rate-card estimate prices it
                      # (Sogni and Runware record the length they snap to).
                      **({"duration": float(shot.duration_seconds or 5.0)}
                         if shot.provider == "openrouter" else {}),
                      **({"fingerprint": fingerprint} if fingerprint else {}), **(context or {})}, start=start,
-            webhooks=uses_webhooks(model), model=model, on_wait=lambda text: _shot_note(db, shot, text),
-            still_wanted=_still_wanted(project.id, shot.id, render_id, purpose),
+            webhooks=uses_webhooks(model), model=model,
         )
     except Exception as e:  # noqa: BLE001 — submit itself failed
         shot.status = "failed"
@@ -823,54 +810,173 @@ def submit_shot_clip(
                        request_summary={"model": model, "refs": len(refs), "shot": shot.id,
                                         "webhook": job.uses_webhook},
                        response_summary={"job": job.provider_job_id})
-    if shot.error != note:
-        shot.error = note  # the wait for credit is over
-        db.commit()
     return job
 
 
-def _still_wanted(project_id: int, shot_id: int, render_id: Optional[int], purpose: str) -> Callable[[], bool]:
-    """Whether a clip that waited for OpenRouter credit should still be
-    sent: its render wasn't cancelled meanwhile, and an Ambient clip's
-    chain still holds it (a new Generate or a stop supersedes it). Read in
-    a fresh session, so a cancel written by a web request is seen."""
-    def wanted() -> bool:
-        probe = SessionLocal()
-        try:
-            if render_id is not None:
-                render = probe.get(models.Render, render_id)
-                if render is None or render.status == "cancelled":
-                    return False
-            if purpose == "ambient_segment":
-                from .ambient import _CHAIN_KEY
+def _clip_wanted(job: models.VideoJob) -> bool:
+    """Whether a clip waiting for OpenRouter credit should still be sent:
+    its shot is still there and wasn't made again, and what it is for is
+    still going: its render (not cancelled, failed or finished; a Retry
+    moves the clip to the new one), its re-roll (the project is still
+    "regenerating"), or the Ambient chain that holds it. Read in a fresh
+    session, so a cancel written by a web request is seen."""
+    with SessionLocal() as probe:
+        shot = probe.get(models.VideoShot, job.ref_id)
+        if shot is None or _newer_job(probe, job):
+            return False
+        project = probe.get(models.VideoProject, job.project_id)
+        if project is None:
+            return False
+        if job.render_id is not None:
+            render = probe.get(models.Render, job.render_id)
+            return render is not None and render.status not in _DONE_RENDER
+        if job.purpose == "ambient_segment":
+            from .ambient import _CHAIN_KEY
 
-                project = probe.get(models.VideoProject, project_id)
-                chain = ((project.ambient_config_json or {}).get(_CHAIN_KEY) or {}) if project else {}
-                if shot_id not in (chain.get("segment_ids") or []):
-                    return False
-            return True
-        finally:
-            probe.close()
-
-    return wanted
-
-
-def _studio_wanted(job_id: int) -> Callable[[], bool]:
-    """A Studio clip that waited for credit is still sent only while its
-    job is still running (not cancelled or deleted meanwhile)."""
-    def wanted() -> bool:
-        with SessionLocal() as probe:
-            job = probe.get(models.AssetGenerationJob, job_id)
-            return job is not None and job.status in STUDIO_RUNNING
-
-    return wanted
+            chain = (project.ambient_config_json or {}).get(_CHAIN_KEY) or {}
+            return project.status == "generating" and shot.id in (chain.get("segment_ids") or [])
+        if (job.context_json or {}).get("after") == "recompose":
+            return project.status in ("submitting", "regenerating")
+        return True
 
 
-def _shot_note(db: Session, shot: models.VideoShot, text: str) -> None:
-    """Show `text` on a shot whose clip is being sent (shown as a note,
-    not an error, while the shot is in flight)."""
-    shot.error = text
-    db.commit()
+def waiting_clip_outdated(db: Session, job: models.VideoJob) -> bool:
+    """The shot (or, for lip-sync, the voiceover) was edited since this
+    unsent clip was asked for: sent as it is, it would only be made again."""
+    ctx = job.context_json or {}
+    shot = db.get(models.VideoShot, job.ref_id)
+    project = db.get(models.VideoProject, job.project_id)
+    if shot is None or project is None or not ctx.get("fingerprint"):
+        return False
+    db.refresh(shot)
+    db.refresh(project)
+    if (project.aspect_ratio or "") != (ctx.get("aspect") or ""):
+        return True
+    if job.render_id is not None:
+        render = db.get(models.Render, job.render_id)
+        return render is not None and _outdated_for(db, project, shot, render, ctx["fingerprint"])
+    # A re-roll: the shot's state when it was asked for ("" for a silent
+    # project's lip-sync, which has no voiceover to follow).
+    asked = ctx["asked_at"] if "asked_at" in ctx else ctx["fingerprint"]
+    return fingerprints.current_fingerprint(db, project, shot) != asked
+
+
+def make_waiting_clip_again(db: Session, old: models.VideoJob, wait: dict) -> None:
+    """Ask for a waiting clip's shot as it is now, for what the old one was
+    for. It joins the end of the line, with the time it has waited (`wait`,
+    the old one's) kept."""
+    ctx = old.context_json or {}
+    shot, project = db.get(models.VideoShot, old.ref_id), db.get(models.VideoProject, old.project_id)
+    after = ctx.get("after", "compose")
+    try:
+        if old.render_id is None:
+            _submit_regen(db, project, shot, after=after)
+        else:
+            render, note = db.get(models.Render, old.render_id), ""
+            if shot.shot_type == "talking_head":
+                ok = submit_talking_head(
+                    db, project, shot, plan=StoryboardPlan.model_validate(project.generated_plan_json),
+                    audio_path=render.audio_path, start=_shot_start(project, shot), render_id=render.id,
+                    voice_fingerprint=render.voice_fingerprint)
+                note = "" if ok is True else (ok or "")
+            else:
+                ok = False
+            if ok is not True:
+                shot = db.get(models.VideoShot, old.ref_id)
+                submit_shot_clip(db, project, shot, render_id=render.id, after=after, note=note)
+    except Exception as e:  # noqa: BLE001 — what waits for the shot hears why
+        db.rollback()
+        log.exception("asking again for the edited shot %s failed", old.ref_id)
+        shot = db.get(models.VideoShot, old.ref_id)
+        shot.status = "failed"
+        shot.error = f"could not remake the edited shot: {str(e)[:300]}"
+        db.commit()
+        _after_shot(db, old)
+        return
+    from . import video_jobs
+
+    new = _active_job_for(db, old.ref_id)
+    if new is not None:
+        if ctx.get("replaced_take"):
+            new.context_json = {**(new.context_json or {}), "replaced_take": ctx["replaced_take"]}
+        video_jobs.keep_waiting_time(new, wait)
+        db.commit()
+
+
+def _newer_job(db: Session, job: models.VideoJob) -> bool:
+    """The shot was made again since `job`: that newer clip stands."""
+    return (db.query(models.VideoJob.id)
+            .filter(models.VideoJob.ref_id == job.ref_id, models.VideoJob.id > job.id,
+                    models.VideoJob.purpose.in_(("shot", "avatar")),
+                    models.VideoJob.status != "failed").first()) is not None
+
+
+def _studio_wanted(job_id: int) -> bool:
+    """As _clip_wanted, for a Studio clip (not cancelled or deleted)."""
+    with SessionLocal() as probe:
+        job = probe.get(models.AssetGenerationJob, job_id)
+        return job is not None and job.status in STUDIO_RUNNING
+
+
+def on_waiting_clip_dropped(db: Session, job: models.VideoJob) -> None:
+    """A shot's clip was taken out of the credit line. The shot isn't left
+    "submitted" with no job: a re-roll gets the clip back that it was to
+    replace; for a render it failed. Nothing is made in its place (a
+    lip-sync doesn't fall back to the video model)."""
+    shot = db.get(models.VideoShot, job.ref_id)
+    if shot is None or _newer_job(db, job):
+        return
+    ctx = job.context_json or {}
+    take = db.get(models.ShotTake, ctx["replaced_take"]) if ctx.get("replaced_take") else None
+    if job.render_id is None and take is not None and take.shot_id == shot.id and Path(take.clip_path).is_file():
+        takes.use(db, shot, take)
+    else:
+        shot.status = "failed"
+        shot.error = job.error
+        db.commit()
+    _after_shot(db, job)
+
+
+def cancel_waiting_rerolls(db: Session, project: models.VideoProject) -> int:
+    """Cancel, with no render running: take the project's unsent re-rolls
+    ("Regenerate clip only" included) out of the credit line, stop a bulk
+    re-roll that is still sending, and give the project back unless a sent
+    re-roll is still being made (that one recomposes the video when it
+    lands). Returns how many things were stopped."""
+    from sqlalchemy import update as sa_update
+
+    from . import video_jobs
+
+    P = models.VideoProject
+    waiting = [j for j in video_jobs.waiting_for(db, project_id=project.id) if j.render_id is None]
+    sending = project.status == "submitting"
+    if not waiting and not sending:
+        return 0
+    if project.status in ("submitting", "regenerating"):
+        # First, so that dropping the last one doesn't start a recompose.
+        out = [j for j in video_jobs.pending(db, project_id=project.id)
+               if j.render_id is None and (j.context_json or {}).get("after") == "recompose"
+               and not video_jobs.is_waiting(j)]
+        done = (db.query(models.Render.id).filter(models.Render.project_id == project.id,
+                                                  models.Render.hook_variant_id.is_(None),
+                                                  models.Render.status == "completed").first())
+        db.execute(sa_update(P).where(P.id == project.id, P.status == project.status)
+                   .values(status="regenerating" if out else "completed" if done else "cancelled")
+                   .execution_options(synchronize_session=False))
+        db.commit()
+    dropped = sum(video_jobs.drop_waiting(db, j) == "dropped" for j in waiting)
+    return dropped or int(sending)
+
+
+def _replaced_by(db: Session, shot: models.VideoShot, take: Optional[models.ShotTake]) -> Optional[int]:
+    """The take a new clip of `shot` is to replace: its current one, or,
+    when that is an unsent clip's, the one that was to replace."""
+    from . import video_jobs
+
+    if take is not None:
+        return take.id
+    old = _active_job_for(db, shot.id)
+    return (old.context_json or {}).get("replaced_take") if old is not None and video_jobs.is_waiting(old) else None
 
 
 def on_shot_clip_ready(db: Session, job: models.VideoJob) -> None:
@@ -915,6 +1021,24 @@ def on_shot_clip_ready(db: Session, job: models.VideoJob) -> None:
     inspector.queue_auto_check(db, db.get(models.VideoShot, job.ref_id) or shot)
 
 
+def _outdated_for(db: Session, project: models.VideoProject, shot: models.VideoShot, render: models.Render,
+                  made_from: str) -> bool:
+    """Whether a clip made from `made_from` (its fingerprint) differs from
+    what `render` would ask for now. A render keeps the voiceover it was
+    made with, so its lip-sync is compared with that one, never with the
+    project's voice by now: asked for again, it would only come out the
+    same, and be bought again every time it lands."""
+    if not made_from:
+        return False
+    if shot.provider != "lipsync":
+        return fingerprints.video_fingerprint(project, shot) != made_from
+    portrait = _hero_portrait(db, project)
+    now = fingerprints.lipsync_fingerprint(project, shot, voice=render.voice_fingerprint or "",
+                                           start=_shot_start(project, shot),
+                                           portrait_id=portrait.id if portrait else None)
+    return bool(now) and now != made_from
+
+
 def _remake_outdated(db: Session, job: models.VideoJob, shot: models.VideoShot) -> bool:
     """A clip that was still being made when its shot (or, for lip-sync, the
     voiceover) was edited lands out of date. A render waiting on it must not
@@ -923,10 +1047,14 @@ def _remake_outdated(db: Session, job: models.VideoJob, shot: models.VideoShot) 
     if (job.context_json or {}).get("after", "compose") != "compose" or not job.render_id:
         return False
     render = db.get(models.Render, job.render_id)
-    if render is None or render.status != "generating_shots" or not fingerprints.shot_is_stale(shot):
+    if render is None or render.status != "generating_shots":
         return False
     project = db.get(models.VideoProject, render.project_id)
     if project is None:
+        return False
+    db.refresh(project)
+    if not (fingerprints.aspect_changed(shot, project)
+            or _outdated_for(db, project, shot, render, shot.clip_fingerprint or "")):
         return False
     log.info("shot %s: the clip that just landed was made from older settings; making it again", shot.id)
     try:
@@ -958,11 +1086,7 @@ def on_shot_clip_failed(db: Session, job: models.VideoJob) -> None:
     shot = db.get(models.VideoShot, job.ref_id)
     if shot is None:
         return
-    newer = (db.query(models.VideoJob.id)
-             .filter(models.VideoJob.ref_id == job.ref_id, models.VideoJob.id > job.id,
-                     models.VideoJob.purpose.in_(("shot", "avatar")),
-                     models.VideoJob.status != "failed").first())
-    if newer is not None:
+    if _newer_job(db, job):
         # The shot was made again since (an old job that was stuck and is
         # failed late by the sweeper): its newer clip stands.
         return
@@ -972,7 +1096,7 @@ def on_shot_clip_failed(db: Session, job: models.VideoJob) -> None:
         # Refused for its content: the video model doesn't get it instead
         # (it may have no filter). The shot fails, like any other refusal.
         error = lipsync_refused_message(error)
-    elif job.purpose == "avatar" and project is not None:
+    elif job.purpose == "avatar" and project is not None and not _no_fallback(job):
         # Lip-sync failed (an outage, a timeout…) → fall back to the
         # regular video model for this shot.
         shot.error = f"lip-sync failed, used video model instead: {job.error[:300]}"
@@ -1252,7 +1376,7 @@ def submit_talking_head(
 
         speech = min(dur, _probe_duration(seg) or dur)
     script = _talking_head_script(project, shot, plan)
-    takes.ensure_current_take(db, shot)  # the clip being replaced stays selectable
+    replaced = _replaced_by(db, shot, takes.ensure_current_take(db, shot))  # the clip being replaced stays selectable
     shot.status = "submitted"
     shot.provider = "lipsync"
     shot.provider_model = getattr(avatar, "model", "")
@@ -1275,30 +1399,22 @@ def submit_talking_head(
 
     try:
         video_jobs.submit(db, purpose="avatar", ref_id=shot.id, project_id=project.id, render_id=render_id,
-                          model=getattr(avatar, "model", ""), on_wait=lambda text: _shot_note(db, shot, text),
-                          still_wanted=_still_wanted(project.id, shot.id, render_id, "avatar"),
+                          model=getattr(avatar, "model", ""),
                           context={"after": after, "duration": dur, "speech_seconds": round(speech, 2),
                                    "aspect": project.aspect_ratio or "",
-                                   **({"fingerprint": fingerprint} if fingerprint else {})},
+                                   **({"replaced_take": replaced} if replaced else {}),
+                                   **({"fingerprint": fingerprint} if fingerprint else {}),
+                                   "asked_at": fingerprints.current_fingerprint(db, project, shot)},
                           start=start_fn)
     except UnsafeScriptError:
         # A safety refusal is never worked around with the video model: the
         # voiceover carries the refused script. The render fails.
         db.rollback()
         raise
-    except RenderCancelled as e:
-        # Cancelled while waiting for credit: nothing more is sent, and the
-        # shot isn't left "submitted" with no job.
-        db.rollback()
-        shot = db.get(models.VideoShot, shot.id)
-        shot.status = "failed"
-        shot.error = str(e)[:500]
-        db.commit()
-        raise
     except Exception as e:  # noqa: BLE001 — submit failed: use the video model
         db.rollback()
         if _credit_stop(e):
-            # Out of OpenRouter credit (or it was already waited for): the
+            # Out of OpenRouter credit: the
             # video model bills the same account, so it isn't tried. A clip
             # too dear for the credit left may still fit as a video clip.
             shot = db.get(models.VideoShot, shot.id)
@@ -1322,11 +1438,16 @@ def submit_talking_head(
             raise ContentRefused(msg) from e
         log.warning("talking-head submit failed for shot %s, falling back: %s", shot.id, e)
         return f"lip-sync failed, used video model instead: {str(e)[:300]}"
-    shot = db.get(models.VideoShot, shot.id)
-    if shot.error:
-        shot.error = ""  # the wait for credit is over
-        db.commit()
     return True
+
+
+def _no_fallback(job: models.VideoJob) -> bool:
+    """A failed lip-sync the video model isn't tried for: out of OpenRouter
+    credit (_credit_stop), or OpenRouter may have made it after all."""
+    from ..providers.openrouter_errors import CREDIT, TOO_BIG
+
+    err = (job.context_json or {}).get("error") or {}
+    return err.get("kind") == "unknown" or (err.get("kind") == CREDIT and err.get("reason") != TOO_BIG)
 
 
 def _credit_stop(e: BaseException) -> bool:
@@ -1904,11 +2025,10 @@ def busy_reason(db: Session, project: models.VideoProject) -> Optional[str]:
               .order_by(models.Render.id.desc()).first())
     if latest is not None and latest.status not in _DONE_RENDER:
         return "Wait until the current step (making the video) finishes."
-    shot_ids = [s.id for s in project.shots]
-    if shot_ids and (db.query(models.VideoJob.id)
-                     .filter(models.VideoJob.ref_id.in_(shot_ids),
-                             models.VideoJob.purpose.in_(("shot", "avatar")),
-                             video_jobs.still_in_progress()).first()) is not None:
+    pending = video_jobs.pending_for(db, project_id=project.id)
+    if pending:
+        if len(video_jobs.waiting_for(db, project_id=project.id)) == pending:
+            return "A clip for this project is waiting for OpenRouter credit. Wait until it is made, or cancel it."
         return ("A clip for this project is still being made (and is already paid for). "
                 "Wait until it is back.")
     return hook_lab_busy(db, project.id)
@@ -1922,8 +2042,12 @@ def hook_lab_busy(db: Session, project_id: int) -> Optional[str]:
     variant_running = (db.query(models.Render.id)
                        .filter(models.Render.project_id == project_id, models.Render.hook_variant_id.isnot(None),
                                models.Render.status.notin_(_DONE_RENDER + ("expired",))).first())
-    if variant_running is not None or video_jobs.pending_for(
-            db, project_id=project_id, purposes=video_jobs.HOOK_PURPOSES) > 0:
+    pending = video_jobs.pending_for(db, project_id=project_id, purposes=video_jobs.HOOK_PURPOSES)
+    if pending and len(video_jobs.waiting_for(db, project_id=project_id,
+                                              purposes=video_jobs.HOOK_PURPOSES)) == pending:
+        return ("Other openings (hook lab) for this project are waiting for OpenRouter credit. "
+                "Wait until they are made, or stop them there.")
+    if variant_running is not None or pending:
         return ("Other openings (hook lab) are being made for this project and are already paid for. "
                 "Wait until they are back.")
     return None
@@ -1962,6 +2086,7 @@ def render_plan(db: Session, project: models.VideoProject) -> dict:
     voiceover_changed = _voiceover_changed(db, project)
     lipsync_on = _lipsync_available(db, project)
 
+    from . import video_jobs
     from .inspector import flagged_shots
 
     body_ids = {s.id for s in _body_shots(project)}
@@ -1970,7 +2095,11 @@ def render_plan(db: Session, project: models.VideoProject) -> dict:
     clip_cost = 0.0
     for shot in _body_shots(project):
         has_clip = shot.status == "completed" and bool(shot.clip_path) and Path(shot.clip_path).exists()
-        if _active_job_for(db, shot.id) is not None:
+        active = _active_job_for(db, shot.id)
+        unsent = active is not None and video_jobs.is_waiting(active)
+        if unsent:
+            action, reason = "in_flight", "waiting for OpenRouter credit; paid for once it is sent"
+        elif active is not None:
             action, reason = "in_flight", "already being made; it is kept and not paid for again"
         elif has_clip and not fingerprints.shot_is_stale(shot):
             action, reason = "reuse", ""
@@ -1986,7 +2115,7 @@ def render_plan(db: Session, project: models.VideoProject) -> dict:
             action, reason = "generate", "no clip yet"
         cost = 0.0
         lipsync = shot.shot_type == "talking_head" and lipsync_on
-        if action == "generate":
+        if action == "generate" or unsent:
             seconds = float(shot.duration_seconds or 5.0)
             cost = seconds * (rates.cost_avatar_per_second if lipsync else _video_rate(shot))
             clip_cost += cost
@@ -2208,7 +2337,6 @@ def _generate_music_for_project(db: Session, project_id: int, *, prompt: str,
     return {"path": out_path, "seconds": target, "requested": requested, "capped": capped}
 
 
-@_one_credit_wait
 def render_project(db: Session, project_id: int, *, claim: Optional[str] = None,
                    claim_token: Optional[str] = None) -> Optional[models.Render]:
     """`claim`: the status the API claimed the project with ("generating");
@@ -2284,6 +2412,8 @@ def render_project(db: Session, project_id: int, *, claim: Optional[str] = None,
         db.commit()
         _check_cancel(db, render)
 
+        from . import video_jobs
+
         # 2. Submit every body shot at once (they generate in parallel at the
         #    provider); end cards are drawn by compose. Completion arrives by
         #    webhook / sweeper and maybe_compose() runs compose exactly once.
@@ -2307,6 +2437,10 @@ def render_project(db: Session, project_id: int, *, claim: Optional[str] = None,
             body += 1
             db.refresh(shot)
             job = _active_job_for(db, shot.id)
+            if job is not None and video_jobs.is_waiting(job) and waiting_clip_outdated(db, job):
+                # Asked for before the shot was edited, and not sent yet.
+                video_jobs.drop_waiting(db, job, "The shot was changed while it waited; asked for again.", tell=False)
+                job = None
             if job is not None:
                 # Still being made (a cancelled run, or a re-roll): never
                 # submit and pay for it twice. This render waits for it.
@@ -2860,15 +2994,18 @@ def regenerate_shot(
 def _rerolls_submitted(db: Session, project_id: int) -> None:
     """Every re-roll of a request is submitted (or failed to be): recompose
     when the last clip is back, or now if they all are already."""
+    from sqlalchemy import update as sa_update
+
     db.rollback()
-    project = db.get(models.VideoProject, project_id)
-    db.refresh(project)
-    project.status = "regenerating"
+    P = models.VideoProject
+    ours = db.execute(sa_update(P).where(P.id == project_id, P.status == "submitting")
+                      .values(status="regenerating").execution_options(synchronize_session=False))
     db.commit()
-    maybe_recompose(db, project_id)
+    if ours.rowcount == 1:  # else cancelled meanwhile: the project isn't ours any more
+        db.refresh(db.get(P, project_id))
+        maybe_recompose(db, project_id)
 
 
-@_one_credit_wait
 def regenerate_shots_bulk(
     db: Session, project_id: int, shot_ids: list[int], *, recompose: bool = True
 ) -> list[int]:
@@ -2890,9 +3027,13 @@ def regenerate_shots_bulk(
     from ..providers.openrouter_errors import CREDIT, kind_of
 
     submitted: list[int] = []
-    # One wait for in-flight credit in the whole batch (the decorator), and
-    # a credit error stops it: the remaining shots would meet the same limit.
+    # A credit error stops it: the remaining shots would meet the same limit.
+    # (Credit held by running jobs isn't one: those clips wait in line.)
     for shot in targets:
+        if recompose:
+            db.refresh(project)
+            if project.status != "submitting":
+                break  # cancelled: nothing more is sent
         try:
             _submit_regen(db, project, shot, after="recompose" if recompose else "none")
             submitted.append(shot.id)
@@ -3328,8 +3469,7 @@ def run_studio_job(db: Session, job_id: int) -> models.AssetGenerationJob:
                 return job
             # "audio" prices the clip with or without sound where that differs.
             vj = video_jobs.submit(db, purpose="studio", ref_id=job.id, project_id=None, start=start,
-                                   context={"audio": audio}, webhooks=uses_webhooks(model), model=model,
-                                   still_wanted=_studio_wanted(job.id))
+                                   context={"audio": audio}, webhooks=uses_webhooks(model), model=model)
             job.provider_job_id = vj.provider_job_id
             db.refresh(job)
             return job

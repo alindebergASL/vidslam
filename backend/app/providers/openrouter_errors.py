@@ -24,6 +24,7 @@ tried for one); no other message here does.
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from typing import Optional
 
 import httpx
@@ -59,6 +60,11 @@ class OpenRouterError(ProviderHTTPError):
         self.param = param
         self.what = what
         self.refused = kind == REFUSED
+        # The request itself, kept only with an in-flight-credit error: the
+        # clip is sent once more later, exactly as asked (video_jobs).
+        self.request: Optional[dict] = None
+        # No answer came, but OpenRouter may have taken the request.
+        self.unknown = False
 
     @property
     def transient(self) -> bool:
@@ -181,6 +187,8 @@ def from_response(r: httpx.Response, what: str = "the clip") -> OpenRouterError:
         return OpenRouterError(f"The video model didn't accept a setting for {what}: {detail}",
                                status_code=status, kind=PARAM, reason=reason, param=param, what=what)
     if status in (408, 425, 429) or status >= 500:
+        if status in GATEWAY and what != "the job":
+            return no_answer(f"answered HTTP {status}", what, status)
         return OpenRouterError(f"OpenRouter is busy or down (HTTP {status}); {what} can be tried again.",
                                status_code=status, kind=TRANSIENT, reason=reason, what=what)
     text = {401: "OpenRouter refused the API key. Check it in Settings.",
@@ -192,12 +200,46 @@ def from_response(r: httpx.Response, what: str = "the clip") -> OpenRouterError:
 def from_transport(e: Exception, what: str = "the clip") -> OpenRouterError:
     """A timeout or a dropped connection: transient. Only a failed connect
     means nothing was sent; after that OpenRouter may have taken the job."""
-    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
-        text = f"OpenRouter couldn't be reached; {what} can be tried again."
-    else:
-        how = "didn't answer in time" if isinstance(e, httpx.TimeoutException) else "dropped the connection"
-        text = f"OpenRouter {how}; {what} may have started at OpenRouter, so check before trying again."
-    return OpenRouterError(text, status_code=0, kind=TRANSIENT, what=what)
+    sent = not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
+    if not sent:
+        return OpenRouterError(f"OpenRouter couldn't be reached; {what} can be tried again.", status_code=0,
+                               kind=TRANSIENT, what=what)
+    return no_answer("didn't answer in time" if isinstance(e, httpx.TimeoutException) else "dropped the connection",
+                     what)
+
+
+# A gateway gave up on OpenRouter, which may have taken the request.
+GATEWAY = frozenset({502, 504, 520, 522, 524})
+
+
+def no_answer(how: str, what: str = "the clip", status: int = 0) -> OpenRouterError:
+    """No usable answer to a request that did go out."""
+    err = OpenRouterError(f"OpenRouter {how}; {what} may have started at OpenRouter, so check before trying again.",
+                          status_code=status, kind=TRANSIENT, what=what)
+    err.unknown = True
+    return err
+
+
+def accepted(r: httpx.Response, what: str = "the clip") -> dict:
+    """The job OpenRouter says it took. One without an id can't be read, but
+    was taken."""
+    data = _body_of(r)
+    if not data.get("id"):
+        raise no_answer("took the request but its answer couldn't be read", what, r.status_code)
+    return data
+
+
+# Set while clips wait in line for credit (video_jobs.submit): a new request
+# is made ready but not sent, so it can't take the credit they wait for.
+hold: ContextVar[bool] = ContextVar("openrouter_hold", default=False)
+
+
+def check_hold(body: dict, what: str = "the clip") -> None:
+    if hold.get():
+        e = OpenRouterError(f"Other clips are waiting for OpenRouter credit; {what} waits behind them.",
+                            status_code=402, kind=CREDIT, reason=IN_FLIGHT, what=what)
+        e.request = dict(body)
+        raise e
 
 
 def job_failure(state: str, error: object) -> tuple[str, str]:

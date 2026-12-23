@@ -24,18 +24,21 @@ Each instance runs six containers:
 | redis | Job queue for the worker | about 8 MB |
 
 The two workers can run FFmpeg at the same time. In production each may use 1.5 GB of memory
-(`WORKER_MEM_LIMIT`, `RENDER_WORKER_MEM_LIMIT`), which leaves about 1 GB of a 4 GB machine for the rest. A job that
-needs more uses swap: it slows down but isn't killed while there's swap left, so keep a swap file. FFmpeg uses
+(`WORKER_MEM_LIMIT`, `RENDER_WORKER_MEM_LIMIT`), which leaves about 1 GB of a 4 GB machine for the rest. FFmpeg uses
 more memory with more CPUs.
 
-Joining a loop's clips needs the most, and grows with the number of clips. Peaks in the production image, with
-noisy synthetic clips:
+**Keep a swap file on every server.** A job that needs more than its cap moves into swap: it slows down, but it
+isn't stopped while there's swap left. A server without swap has no such margin: the job is killed at the cap, and
+the page says it ran out of memory.
 
-| Join | Peak memory |
-| --- | --- |
-| 6 x 5 s at 1080p | 0.88 GB |
-| 6 x 5 s at 4K | 2.1 GB |
-| 12 x 5 s at 4K (the longest loop) | over 3 GB |
+Joining a loop's clips needs the most memory. Clips are joined three at a time, so it doesn't grow with the length of
+the loop. In the production image (FFmpeg 7.1, 2 CPUs), the longest loop, 12 noisy clips of 5 s at 4K, reached the
+1.5 GB cap and used at most 63 MB of swap. With FFmpeg 6.1, for comparison:
+
+| Join | Peak memory | Time |
+| --- | --- | --- |
+| Three at a time | 1.4 GB | 9 min 14 s |
+| All at once, as before | 3.2 GB | 9 min 25 s |
 
 Media lives under `./data` on each instance's own disk (about 10 GB each). Backups go to S3 Files (see
 [backups.md](backups.md)).

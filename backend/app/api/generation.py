@@ -379,14 +379,17 @@ def cancel_render(project_id: int, db: Session = Depends(get_db)) -> dict:
         .order_by(models.Render.created_at.desc())
         .first()
     )
-    from ..services import video_jobs
-    from ..services.pipeline import hook_claim_previous
+    from ..services.pipeline import cancel_waiting_rerolls, hook_claim_previous
 
     if project.status == "generating" and hook_claim_previous(project.claim_token):
         # Held by the hook lab's "Make videos": its openings are stopped
         # there, one by one; this never cancels the finished video.
         raise HTTPException(409, "Other openings are being made for this video. Stop them in the hook lab.")
     if latest is None or latest.status in _DONE_RENDER:
+        if cancel_waiting_rerolls(db, project):
+            db.refresh(project)
+            return {"render_id": latest.id if latest is not None else None, "status": project.status,
+                    "action": "released", "clips_in_flight": _clips_at_the_provider(db, project_id)}
         # Claimed (Generate / Retry / plan) but its job hasn't made a render
         # yet: still queued, or it stopped before it could. Give the claim
         # back, so the editor stops waiting and Generate works again; the
@@ -395,10 +398,10 @@ def cancel_render(project_id: int, db: Session = Depends(get_db)) -> dict:
             _claim_looks_stranded(db, project) and _release_waiting_claim(db, project, stranded=True))
         if released:
             return {"render_id": latest.id if latest is not None else None, "status": "cancelled",
-                    "action": "released", "clips_in_flight": video_jobs.pending_for(db, project_id=project_id)}
+                    "action": "released", "clips_in_flight": _clips_at_the_provider(db, project_id)}
     if latest is None:
         raise HTTPException(409, "no render in flight")
-    in_flight = video_jobs.pending_for(db, project_id=project_id)
+    in_flight = _clips_at_the_provider(db, project_id)
     if latest.status in _DONE_RENDER:
         return {"render_id": latest.id, "status": latest.status, "action": "noop",
                 "clips_in_flight": in_flight}
@@ -413,6 +416,15 @@ def cancel_render(project_id: int, db: Session = Depends(get_db)) -> dict:
     db.commit()
     return {"render_id": latest.id, "status": "cancelled", "action": "signalled",
             "clips_in_flight": in_flight}
+
+
+def _clips_at_the_provider(db: Session, project_id: int) -> int:
+    """Clips that finish and are billed whatever happens here; one still
+    waiting for OpenRouter credit hasn't been sent."""
+    from ..services import video_jobs
+
+    return video_jobs.pending_for(db, project_id=project_id) - len(
+        video_jobs.waiting_for(db, project_id=project_id))
 
 
 def _claim_looks_stranded(db: Session, project: models.VideoProject) -> bool:

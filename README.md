@@ -251,6 +251,15 @@ Hosting and sizing notes: [docs/hosting.md](docs/hosting.md)
   `OPENROUTER_WEBHOOK_SECRET` to verify signatures. Without webhooks, the
   sweeper polls every `VIDEO_POLL_SECONDS`. Jobs fail after
   `VIDEO_JOB_TIMEOUT_MINUTES`.
+- **Waiting for credit.** OpenRouter refuses a clip while running clips hold
+  the account's credit. The clip then waits as its `video_jobs` row, request
+  included, with no worker held: it's sent when one of ours finishes, or
+  tried about every 5 minutes (every minute when none of ours is running),
+  for up to 45. The same refusal costs nothing and keeps its place. Several
+  wait in line; each one taken lets the next try at once, and new clips join
+  the end. A restart loses nothing, a clip OpenRouter may have
+  taken is never sent again, and one nobody wants any more (cancelled, its
+  render failed, its shot edited) is never sent.
 - **Spend tracking.** Every paid provider call writes a row to the
   `spend_entries` ledger, attributed to its project and render. Costs come
   from the provider where it reports them: OpenRouter `usage.cost` on chat,
