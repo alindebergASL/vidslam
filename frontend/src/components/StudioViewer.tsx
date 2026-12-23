@@ -26,7 +26,6 @@ export type ViewerItem = {
   job?: StudioJob;
   assetId?: number;
   selectable?: boolean;
-  ownerKind?: "avatar" | "ingredient";
   /** Cast pictures: the asset (for its real file type). */
   asset?: Asset;
 };
@@ -305,7 +304,7 @@ export function StudioViewer({
       details.push(isVideo ? `${job.aspect_ratio} (requested)` : job.aspect_ratio);
     } else {
       // Auto: a clip is made at the model's own default shape.
-      details.push(isVideo ? "Model default" : job.owner_kind === "avatar" ? "9:16 (default)" : "16:9 (default)");
+      details.push(isVideo ? "Model default" : job.owner_kind === "ingredient" ? "16:9 (default)" : "9:16 (default)");
     }
     if (cost) details.push(cost);
     if (job.options?.join_note) details.push(job.options.join_note);
@@ -496,7 +495,7 @@ export function StudioViewer({
               {job.favorite ? "★ Favorite" : "☆ Favorite"}
             </button>
           )}
-          {job && job.status === "completed" && !isVideo && (
+          {job && job.status === "completed" && !isVideo && job.owner_kind !== "none" && (
             <button
               onClick={() => actions.onQuickSave(job)}
               className={act}
@@ -624,7 +623,7 @@ export function StudioViewer({
               Animate this
             </button>
           )}
-          {job && finished && (
+          {job && finished && job.owner_kind !== "none" && (
             <button onClick={closeThen(() => actions.onNewProject(job))} className={act}>
               New project →
             </button>

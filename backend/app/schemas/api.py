@@ -467,15 +467,17 @@ class StoryboardOut(BaseModel):
 
 
 class StudioRequest(BaseModel):
-    owner_kind: Literal["avatar", "ingredient"]
-    owner_id: int
+    # "none" (owner_id 0): made for nobody; it can be saved to a character
+    # or scene later.
+    owner_kind: Literal["avatar", "ingredient", "none"]
+    owner_id: int = 0
     output_kind: Literal["image", "video_clip"] = "image"
     prompt: str
     negative_prompt: str = ""
     reference_asset_ids: list[int] = Field(default_factory=list)
     model: Optional[str] = None
     duration_seconds: float = Field(5.0, ge=1.0, le=60.0)
-    # None = the owner's default (avatar 9:16 portrait, ingredient 16:9).
+    # None = the owner's default (ingredient 16:9, anyone else 9:16 portrait).
     aspect_ratio: Optional[Literal["9:16", "16:9", "1:1"]] = None
     # Images only: this many separate jobs from one request. A clip
     # request with more than 1 is refused (422) rather than billed N times.
@@ -492,7 +494,8 @@ class StudioRequest(BaseModel):
 class StudioSaveRequest(BaseModel):
     """Body for POST /api/studio/jobs/{id}/save. Every field is optional:
     left out, the asset goes to the job's own owner with that kind's
-    default type. Naming another owner files the image to that character."""
+    default type. Naming another owner files the image to that character.
+    A result made for nobody needs an owner here (422 without)."""
     owner_kind: Optional[Literal["avatar", "ingredient"]] = None
     owner_id: Optional[int] = None
     asset_type: Optional[str] = None
@@ -501,7 +504,7 @@ class StudioSaveRequest(BaseModel):
 class StudioJobOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
-    owner_kind: str
+    owner_kind: str  # "avatar" | "ingredient" | "none" (made for nobody, owner_id 0)
     owner_id: int
     output_kind: str
     prompt: str

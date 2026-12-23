@@ -37,8 +37,10 @@ from ..schemas.api import (
     StudioUpscaleRequest,
 )
 from ..services import provider_gate
+from ..services.image_ops import NOBODY, owner_exists
 from ..services.model_registry import LOCAL_PREFIX
 from ..services.pipeline import (
+    PICK_AN_OWNER,
     STUDIO_DELETED,
     options_with_audio,
     save_studio_result_as_asset,
@@ -52,14 +54,6 @@ from ..workers.queue import enqueue
 from .auth import require_auth
 
 router = APIRouter(dependencies=[Depends(require_auth)])
-
-
-def _owner_exists(db: Session, kind: str, owner_id: int) -> bool:
-    if kind == "avatar":
-        return db.get(models.Avatar, owner_id) is not None
-    if kind == "ingredient":
-        return db.get(models.Ingredient, owner_id) is not None
-    return False
 
 
 def _enqueue_jobs(db: Session, jobs: list[models.AssetGenerationJob]) -> list[models.AssetGenerationJob]:
@@ -143,7 +137,7 @@ def _create_jobs(db: Session, body: StudioRequest, output_kind: str, count: int,
     aspect), each enqueued on its own. Answers with the first job plus the
     ids of all of them. `options`: each job's options_json (a continuation's
     intent)."""
-    if not _owner_exists(db, body.owner_kind, body.owner_id):
+    if not owner_exists(db, body.owner_kind, body.owner_id):
         raise HTTPException(404, "owner not found")
     # The model's provider switched off in Settings: 409 before anything is queued.
     provider_gate.require_model("image" if output_kind == "image" else "video", body.model or None, db)
@@ -274,7 +268,7 @@ def list_jobs(
     q: Optional[str] = None,
     favorite: Optional[bool] = None,
     output_kind: Optional[Literal["image", "video_clip"]] = None,
-    owner_kind: Optional[Literal["avatar", "ingredient"]] = None,
+    owner_kind: Optional[Literal["avatar", "ingredient", "none"]] = None,
     owner_id: Optional[int] = None,
     status: Optional[Literal["completed", "failed", "active"]] = None,
     limit: int = Query(50, ge=1, le=200),
@@ -399,13 +393,15 @@ def save_job(
     else:
         # An id from the job's own owner means nothing under another kind.
         raise HTTPException(422, "owner_id is required when owner_kind changes")
+    if kind == NOBODY:
+        raise HTTPException(422, PICK_AN_OWNER)
     # The body wins over the legacy ?asset_type= query param.
     chosen = body.asset_type or asset_type
     _check_asset_type(kind, chosen)
     reason = _unsavable(j)
     if reason:
         raise HTTPException(400, reason)
-    if not _owner_exists(db, kind, owner_id):
+    if not owner_exists(db, kind, owner_id):
         raise HTTPException(404, "owner not found")
     try:
         return save_studio_result_as_asset(
@@ -420,7 +416,7 @@ def bulk_save(body: StudioBulkSave, db: Session = Depends(get_db)) -> StudioBulk
     """File several results to one owner. A job that can't be saved is
     reported in `skipped`; only a bad owner or asset type fails the batch."""
     _check_asset_type(body.owner_kind, body.asset_type)
-    if not _owner_exists(db, body.owner_kind, body.owner_id):
+    if not owner_exists(db, body.owner_kind, body.owner_id):
         raise HTTPException(404, "owner not found")
     saved: list[AssetOut] = []
     skipped: list[StudioSkipped] = []
@@ -559,7 +555,7 @@ def retry_job(job_id: int, response: Response, body: Optional[StudioRetryRequest
     if src is None:
         raise HTTPException(404, "job not found")
     body = body or StudioRetryRequest()
-    if not _owner_exists(db, src.owner_kind, src.owner_id):
+    if not owner_exists(db, src.owner_kind, src.owner_id):
         raise HTTPException(404, "owner not found")
     if src.operation == "extract_frame":
         # Grabs the same frame of the same clip again (free, no model).
@@ -738,7 +734,7 @@ def _queue_operation(db: Session, op: str, model: Optional[str], factor: int, *,
                                 source_asset_id=source_asset_id, label=label)
     except image_ops.OpError as e:
         raise HTTPException(e.status, e.message) from e
-    if not _owner_exists(db, job.owner_kind, job.owner_id):
+    if not owner_exists(db, job.owner_kind, job.owner_id):
         raise HTTPException(404, "owner not found")
     # The free upscale costs nothing, so the monthly cap doesn't stop it (the
     # rate limit still applies: it uses this machine's CPU).
@@ -836,7 +832,7 @@ def _frame_from_clip(db: Session, job_id: int, at, response: Response) -> Studio
         src = video_ops.source_clip(db, job_id)
     except video_ops.OpError as e:
         raise HTTPException(e.status, e.message) from e
-    if not _owner_exists(db, src.owner_kind, src.owner_id):
+    if not owner_exists(db, src.owner_kind, src.owner_id):
         raise HTTPException(404, "owner not found")
     if video_ops.has_upload(db, src):
         budget_guard()
@@ -894,8 +890,8 @@ def frame_to_picture(job_id: int, response: Response, body: Optional[StudioFrame
              dependencies=[Depends(rate_limit("generation"))])
 def frame_from_video(
     file: UploadFile = File(...),
-    owner_kind: Literal["avatar", "ingredient"] = Form(...),
-    owner_id: int = Form(...),
+    owner_kind: Literal["avatar", "ingredient", "none"] = Form(...),
+    owner_id: int = Form(0),
     at: str = Form("first", max_length=20),
     db: Session = Depends(get_db),
 ) -> StudioJobOut:
@@ -910,7 +906,7 @@ def frame_from_video(
     from ..services import video_ops
 
     budget_guard()
-    if not _owner_exists(db, owner_kind, owner_id):
+    if not owner_exists(db, owner_kind, owner_id):
         raise HTTPException(404, "owner not found")
     if not video_ops.looks_like_video(file.content_type or "", file.filename or ""):
         raise HTTPException(422, video_ops.NOT_A_VIDEO)
@@ -942,7 +938,7 @@ def _join(db: Session, job_ids: list[int], transition: str, crossfade: float, re
     except video_ops.OpError as e:
         raise HTTPException(e.status, e.message) from e
     first = sources[0]
-    if not _owner_exists(db, first.owner_kind, first.owner_id):
+    if not owner_exists(db, first.owner_kind, first.owner_id):
         raise HTTPException(404, "owner not found")
     busy = HTTPException(429, f"{video_ops.JOIN_MAX_RUNNING} joins are already running; "
                               "try again when one has finished")
@@ -1028,7 +1024,7 @@ def _continue_source(db: Session, job_id: int) -> models.AssetGenerationJob:
         src = video_ops.source_clip(db, job_id)
     except video_ops.OpError as e:
         raise HTTPException(e.status, e.message) from e
-    if not _owner_exists(db, src.owner_kind, src.owner_id):
+    if not owner_exists(db, src.owner_kind, src.owner_id):
         raise HTTPException(404, "owner not found")
     return src
 
@@ -1123,8 +1119,8 @@ def _drop_continue_frame(db: Session, frame_id: int) -> None:
              dependencies=[Depends(rate_limit("generation"))])
 def upload_video(
     file: UploadFile = File(...),
-    owner_kind: Literal["avatar", "ingredient"] = Form(...),
-    owner_id: int = Form(...),
+    owner_kind: Literal["avatar", "ingredient", "none"] = Form(...),
+    owner_id: int = Form(0),
     db: Session = Depends(get_db),
 ) -> StudioJobOut:
     """Keep a video from this device as a finished Studio clip owned by
@@ -1137,7 +1133,7 @@ def upload_video(
     from ..services import video_ops
 
     budget_guard()
-    if not _owner_exists(db, owner_kind, owner_id):
+    if not owner_exists(db, owner_kind, owner_id):
         raise HTTPException(404, "owner not found")
     if not video_ops.looks_like_video(file.content_type or "", file.filename or ""):
         raise HTTPException(422, video_ops.NOT_A_VIDEO)

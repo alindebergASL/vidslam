@@ -88,7 +88,7 @@ from typing import BinaryIO, Optional, Union
 from sqlalchemy.orm import Session
 
 from .. import models
-from .image_ops import STUDIO_DELETED, OpError
+from .image_ops import STUDIO_DELETED, OpError, owner_exists
 from .renderer import extract_frame_at
 
 OP = "extract_frame"
@@ -495,7 +495,7 @@ def _frame_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: Bin
         _answer_in_time(started)
         check_uploaded_frame(frame, data, label)
         _answer_in_time(started)
-    if not _owner_exists(db, owner_kind, owner_id):
+    if not owner_exists(db, owner_kind, owner_id):
         raise OpError(404, "owner not found")  # deleted while the video was prepared
     job = models.AssetGenerationJob(
         owner_kind=owner_kind, owner_id=owner_id, output_kind="image", prompt=label, negative_prompt="",
@@ -1392,7 +1392,7 @@ def _video_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: Bin
         _answer_in_time(started)
         check_uploaded_frames(frames, name, video=True)
         _answer_in_time(started)  # the browser was already told it failed: not kept
-        if not _owner_exists(db, owner_kind, owner_id):
+        if not owner_exists(db, owner_kind, owner_id):
             raise OpError(404, "owner not found")  # deleted while the video was prepared
         path = storage.save_generated_file(out, extension="mp4", subdir_name="clips")
     job = models.AssetGenerationJob(
@@ -1515,11 +1515,6 @@ def continue_aspect(job: models.AssetGenerationJob) -> str:
     return ""
 
 
-def _owner_exists(db: Session, kind: str, owner_id: int) -> bool:
-    model = {"avatar": models.Avatar, "ingredient": models.Ingredient}.get(kind)
-    return model is not None and db.get(model, owner_id) is not None
-
-
 def not_joined_note(error: OpError) -> str:
     if error.status == 404:
         return "Not joined: the original was deleted"
@@ -1541,7 +1536,7 @@ def plan_auto_join(db: Session, job: models.AssetGenerationJob) -> Optional[mode
     join = None
     try:
         sources = join_sources(db, [int(original), job.id])
-        if not _owner_exists(db, sources[0].owner_kind, sources[0].owner_id):
+        if not owner_exists(db, sources[0].owner_kind, sources[0].owner_id):
             opts[JOIN_NOTE] = "Not joined: the original's character or scene was deleted"
         else:
             join = new_join_job(sources, "cut", 0.0)
