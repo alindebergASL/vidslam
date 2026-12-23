@@ -112,6 +112,21 @@ def test_what_is_made_from_a_result_goes_in_its_folder(auth_client, tmp_path):
     assert {i: _in(auth_client, i) for i in made} == dict.fromkeys(made, box)
 
 
+def test_a_retry_stays_beside_the_result_it_runs_again(auth_client, tmp_path):
+    box, other = _folder(auth_client, "Box"), _folder(auth_client, "Other")
+    picture = _made(auth_client, folder_id=box)
+    clips = [_clip_row(tmp_path, 0, owner_kind="none", folder_id=box) for _ in range(2)]
+    bigger = auth_client.post(f"/api/studio/jobs/{picture}/upscale", json={"factor": 2}).json()["id"]
+    joined = auth_client.post("/api/studio/join-clips", json={"job_ids": clips}).json()["id"]
+    made = [bigger, joined, _frame_of(auth_client, clips[0])]
+    for folder in (other, None):
+        _move(auth_client, made, folder)
+        for job_id in made:
+            r = auth_client.post(f"/api/studio/jobs/{job_id}/retry", json={})
+            assert r.status_code in (201, 202), r.text
+            assert r.json()["folder_id"] == _in(auth_client, r.json()["id"]) == folder
+
+
 def test_an_upload_goes_in_the_open_folder(auth_client, tmp_path):
     from .test_upload_video import _video
 
