@@ -31,7 +31,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Optional
 
-from sqlalchemy import update
+from sqlalchemy import and_, update
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -167,7 +167,9 @@ def submit(
         if body.get("duration"):
             job.context_json = {**(job.context_json or {}), "duration": body["duration"]}
             db.commit()
+        out["sent"] = not hold.get()
 
+    out = {"sent": False}  # whether the request has gone out
     held, noting = hold.set(bool(_line(db))), going_out.set(note_length)
     try:
         submitted = start(callback_url(job.callback_token) if use_hook else None)
@@ -178,9 +180,19 @@ def submit(
             job.provider, job.model = "openrouter", model
             db.commit()
             return _wait_for_answer(db, job)
+        if _drop_cancelled(db, job):
+            return job
         _submit_failed(db, job, e, provider_label, model)
         raise
     except Exception as e:
+        if out["sent"]:
+            # Not an answer (the worker's time limit, say): OpenRouter may
+            # have the clip, or have finished it already.
+            log.exception("video job %s: stopped while it was being sent", job.id)
+            db.rollback()
+            job.provider, job.model = "openrouter", model
+            db.commit()
+            return _wait_for_answer(db, job)
         _submit_failed(db, job, e, provider_label, model)
         raise
     finally:
@@ -200,6 +212,8 @@ def submit(
         job.context_json = {**(job.context_json or {}), "duration": sent}
     job.provider_job_id = submitted.job_id
     job.polling_url = submitted.polling_url or ""
+    if job.error == CANCELLED_SENDING:
+        job.error = ""  # taken all the same, so it is made and kept
     db.commit()
     # Only while it is still ours: the webhook may have settled it already.
     db.execute(update(models.VideoJob)
@@ -257,8 +271,6 @@ def _submit_failed(db: Session, job: models.VideoJob, e: Exception, provider_lab
 
 def _waiting():
     """SQL filter: rows waiting for credit (an OpenRouter clip not sent yet)."""
-    from sqlalchemy import and_
-
     J = models.VideoJob
     return and_(J.status == "submitted", J.provider == "openrouter", J.provider_job_id == "")
 
@@ -281,20 +293,27 @@ def keep_waiting_time(job: models.VideoJob, wait: dict) -> None:
 def _wait_for_credit(db: Session, job: models.VideoJob, request: dict, model: str, *,
                      tried: bool) -> models.VideoJob:
     log.info("video job %s: OpenRouter credit held by in-flight jobs; waiting, then sending once more", job.id)
-    now = _now()
-    job.status = "submitted"  # refused, so not on its way any more
-    job.context_json = {k: v for k, v in (job.context_json or {}).items() if k != _SENDING}
-    job.provider, job.model = "openrouter", str(request.get("model") or model)
+    now, J = _now(), models.VideoJob
+    ctx = {k: v for k, v in (job.context_json or {}).items() if k != _SENDING}
     line = _line(db)
     if line:  # joins others: what they have seen counts here too
         seen = {k: line[-1].context_json[_WAIT].get(k) or [] for k in ("running", "known")}
     else:
         done, running = _finished_at_openrouter(db)
         seen = {"running": sorted(running), "known": sorted(done)}
-    job.context_json = {**(job.context_json or {}), "waited_for_credit": True, _REQUEST: request,
-                        _WAIT: {"since": now.isoformat(), "tried": tried, **seen}}
-    job.next_check_at = now + timedelta(seconds=IN_FLIGHT_POLL_SECONDS)
+    ctx.update({"waited_for_credit": True, _REQUEST: request,
+                _WAIT: {"since": now.isoformat(), "tried": tried, **seen}})
+    # Refused, so not on its way any more. In one step with the check for a
+    # Cancel: one a moment later finds it waiting, and drops it itself.
+    queued = db.execute(update(J).where(J.id == job.id, J.status.in_(("sending", "submitted")),
+                                        J.error != CANCELLED_SENDING).values(
+        status="submitted", provider="openrouter", model=str(request.get("model") or model), context_json=ctx,
+        next_check_at=now + timedelta(seconds=IN_FLIGHT_POLL_SECONDS), updated_at=now))
     db.commit()
+    db.refresh(job)
+    if queued.rowcount != 1:
+        _drop_cancelled(db, job)
+        return job
     _show_wait(db, job, WAITING_FOR_CREDIT)
     return job
 
@@ -431,10 +450,12 @@ def _send_waiting(db: Session, job: models.VideoJob, *, last: bool = False) -> s
     db.commit()
     if claimed.rowcount != 1:
         return "duplicate"
-    from ..providers.openrouter_errors import CREDIT, TOO_BIG, OpenRouterError
+    from ..providers.openrouter_errors import CREDIT, TOO_BIG, OpenRouterError, going_out
     from ..providers.openrouter_video import OpenRouterVideoProvider
     from . import provider_keys
 
+    out = {"sent": False}
+    noting = going_out.set(lambda body: out.update(sent=True))
     try:
         with provider_keys.continuing():  # checked when it was asked for
             sent = OpenRouterVideoProvider(model=job.model or None).send_body(request)
@@ -442,27 +463,36 @@ def _send_waiting(db: Session, job: models.VideoJob, *, last: bool = False) -> s
         db.rollback()
         db.refresh(job)
         typed = isinstance(e, OpenRouterError)
-        if job.provider_job_id or job.status != "sending" or (typed and e.unknown):
+        if job.provider_job_id or job.status != "sending" or (e.unknown if typed else out["sent"]):
             _wait_for_answer(db, job)  # OpenRouter has it, or may
             return "sending"
         if typed and e.in_flight and not last:
             done, running = _finished_at_openrouter(db)
-            db.execute(update(J).where(J.id == job_id, J.status == "sending").values(
+            queued = db.execute(update(J).where(J.id == job_id, J.status == "sending",
+                                                J.error != CANCELLED_SENDING).values(
                 status="submitted", updated_at=_now(), next_check_at=_now() + timedelta(seconds=IN_FLIGHT_POLL_SECONDS),
                 context_json={**{k: v for k, v in ctx.items() if k != _SENDING}, _REQUEST: request,
                               _WAIT: {"since": since, "tried": True, "running": sorted(running), "known": sorted(done)}}))
             db.commit()
-            return "waiting"
+            db.refresh(job)
+            if queued.rowcount == 1:
+                return "waiting"
+        if _drop_cancelled(db, job):
+            return "dropped"
         _show_wait(db, job, "")
         if typed:
             job.context_json = {**(job.context_json or {}), "error": e.fields()}
             db.commit()
-        out = fail(db, job_id, f"submit failed: {e}")
+        result = fail(db, job_id, f"submit failed: {e}")
         if typed and e.kind == CREDIT and not e.in_flight and e.reason != TOO_BIG:
             _fail_line(db, e)
-        return out
+        return result
+    finally:
+        going_out.reset(noting)
     db.refresh(job)
     job.provider_job_id, job.polling_url = sent.job_id, sent.polling_url or ""
+    if job.error == CANCELLED_SENDING:
+        job.error = ""  # taken all the same, so it is made and kept
     if (sent.raw or {}).get("duration"):
         job.context_json = {**(job.context_json or {}), "duration": sent.raw["duration"]}
     db.commit()
@@ -514,11 +544,13 @@ def _still_wanted(db: Session, job: models.VideoJob) -> bool:
 
 def drop_waiting(db: Session, job: models.VideoJob,
                  why: str = "Cancelled while waiting for OpenRouter credit; nothing was sent.", *,
-                 tell: bool = True) -> str:
+                 tell: bool = True, refused: bool = False) -> str:
     """Take a clip out of the line: nothing is sent or paid for, and nothing
-    else is made in its place. `tell`: settle its shot too."""
-    job_id = job.id
-    res = db.execute(update(models.VideoJob).where(models.VideoJob.id == job_id, _waiting()).values(
+    else is made in its place. `tell`: settle its shot too. `refused`: one
+    whose send was refused, before it is in line again."""
+    job_id, J = job.id, models.VideoJob
+    unsent = and_(J.status == "sending", J.provider_job_id == "") if refused else _waiting()
+    res = db.execute(update(J).where(J.id == job_id, unsent).values(
         status="failed", error=why,
         completed_at=_now(), next_check_at=_now(), updated_at=_now()))
     db.commit()
@@ -533,6 +565,36 @@ def drop_waiting(db: Session, job: models.VideoJob,
 
         pipeline.on_waiting_clip_dropped(db, job)
     return "dropped"
+
+
+# In `error` while a clip is being sent: a Cancel came meanwhile. It can't
+# take the request back, but a clip OpenRouter then refuses isn't sent again.
+# (Its own column, so writing it never meets a write of context_json.)
+CANCELLED_SENDING = "Cancelled while it was being sent."
+
+
+def cancel_sending(db: Session, job: models.VideoJob) -> bool:
+    """Mark a clip that is being sent as cancelled. False: it isn't, any more."""
+    J = models.VideoJob
+    res = db.execute(update(J).where(J.id == job.id, J.status == "sending", J.provider_job_id == "")
+                     .values(error=CANCELLED_SENDING))
+    db.commit()
+    db.refresh(job)
+    return res.rowcount == 1
+
+
+def _drop_cancelled(db: Session, job: models.VideoJob) -> bool:
+    """OpenRouter refused the clip: drop it if it was cancelled while it was
+    being sent. True when dropped."""
+    db.refresh(job)
+    if job.error != CANCELLED_SENDING:
+        return False
+    if job.purpose in ("shot", "avatar"):
+        from . import pipeline
+
+        pipeline.on_cancelled_reroll_refused(db, job)
+    return drop_waiting(db, job, "Cancelled while it was being sent; OpenRouter didn't take it, so nothing was "
+                                 "paid for.", refused=True) == "dropped"
 
 
 def provider_for(job: models.VideoJob):
@@ -939,7 +1001,7 @@ def still_in_progress():
     """SQL filter for jobs that can still finish: submitted / running, or
     being downloaded by a worker that claimed them recently. A "completing"
     job whose worker died never finishes, so it stops counting."""
-    from sqlalchemy import and_, or_
+    from sqlalchemy import or_
 
     cutoff = _now() - timedelta(seconds=COMPLETING_STALE_SECONDS)
     return or_(models.VideoJob.status.in_(ACTIVE),
