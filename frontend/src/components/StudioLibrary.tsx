@@ -381,12 +381,15 @@ const DEFAULT_SHEET_VIEWS = ["front", "three_quarter", "profile", "back"];
 /** Generate a set of consistent views of one cast member from their own pictures. */
 export function CharacterSheetDialog({
   avatar,
+  folderId,
   models,
   defaultModel,
   onClose,
   onCreated,
 }: {
   avatar: Avatar;
+  /** The Studio folder the views go in. */
+  folderId?: number | null;
   models: ModelOption[];
   defaultModel: string;
   onClose: () => void;
@@ -434,6 +437,7 @@ export function CharacterSheetDialog({
       const order = (views || []).map((v) => v.id);
       const res = await api.makeCharacterSheet({
         avatar_id: avatar.id,
+        folder_id: folderId ?? null,
         views: [...picked].sort((a, b) => order.indexOf(a) - order.indexOf(b)),
         model: model || null,
         ...(style.trim() ? { style: style.trim() } : {}),

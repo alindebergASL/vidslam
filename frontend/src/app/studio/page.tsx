@@ -33,6 +33,7 @@ import {
   ownerName,
   parseOwner,
 } from "@/components/StudioOwner";
+import { FolderBar, MoveDialog, useStudioFolders, type StudioPlace } from "@/components/StudioFolders";
 import { ContinueClipDialog, clipPriceText, soundPriced } from "@/components/ContinueClipDialog";
 import { JoinClipsDialog } from "@/components/JoinClipsDialog";
 import {
@@ -64,8 +65,10 @@ import {
   Ingredient,
   PromptPreset,
   StudioAspect,
+  StudioFolder,
   StudioJob,
   StudioJobsQuery,
+  StudioMoved,
   VideoModelOption,
 } from "@/lib/api";
 import { downloadFile } from "@/lib/download";
@@ -90,6 +93,8 @@ type PromptLoad = {
   duration_seconds?: number;
   /** A clip's sound; left out = keep the bar's choice. */
   audio?: boolean;
+  /** Who it is for; left out = from the pictures. */
+  owner?: string;
 };
 
 function asAspect(v: string | undefined | null): StudioAspect {
@@ -217,6 +222,10 @@ function Studio() {
   const [q, setQ] = useState("");
   const [libKind, setLibKind] = useState<LibKind>("all");
   const [ownerFilter, setOwnerFilter] = useState("");
+  // The open folder: new work goes in it.
+  const [place, setPlace] = useState<StudioPlace>("all");
+  const folderId = typeof place === "number" ? place : null;
+  const [moving, setMoving] = useState<number[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   // Multi-select.
@@ -297,8 +306,10 @@ function Studio() {
       out.owner_kind = ok;
       out.owner_id = Number(oid);
     }
+    if (place === "unsorted") out.unsorted = true;
+    else if (place !== "all") out.folder_id = place;
     return out;
-  }, [q, libKind, ownerFilter]);
+  }, [q, libKind, ownerFilter, place]);
   const filtersActive = Object.keys(query).length > 0;
   // What the server is asked for: the library filters plus the top Images /
   // Videos tab, so paging reaches older results of that kind.
@@ -312,6 +323,14 @@ function Studio() {
   queryRef.current = listQuery;
   // Only the newest list request may write the list (typing fires several).
   const listSeq = useRef(0);
+
+  const { data: folders, refresh: refreshFolders } = useStudioFolders(
+    useMemo(() => jobs.map((j) => `${j.id}:${j.folder_id ?? ""}:${j.owner_kind}:${j.status === "failed"}`).join(), [jobs])
+  );
+  // The open folder was deleted (elsewhere).
+  useEffect(() => {
+    if (folders && folderId !== null && !folders.folders.some((f) => f.id === folderId)) setPlace("all");
+  }, [folders, folderId]);
 
   const jobsRef = useRef(jobs);
   jobsRef.current = jobs;
@@ -406,6 +425,7 @@ function Studio() {
       aspect_ratio: asAspect(job.aspect_ratio),
       duration_seconds: job.output_kind === "video_clip" ? job.duration_seconds : undefined,
       audio: job.output_kind === "video_clip" ? job.audio !== false : undefined,
+      owner: jobOwner(job),
     });
   };
 
@@ -445,7 +465,12 @@ function Studio() {
   };
 
   const reload = async () => {
-    const [av, ing] = await Promise.all([api.listAvatars(), api.listIngredients(), loadJobs()]);
+    const [av, ing] = await Promise.all([
+      api.listAvatars(),
+      api.listIngredients(),
+      loadJobs(),
+      refreshFolders().catch(() => undefined),
+    ]);
     setAvatars(av);
     setIngredients(ing);
   };
@@ -875,6 +900,43 @@ function Studio() {
     }
   };
 
+  // Results that no longer belong in the open folder leave the page.
+  const placed = (ids: number[], to: number | null) => {
+    const stays = place === "all" || to === folderId;
+    setJobs((cur) =>
+      stays ? cur.map((j) => (ids.includes(j.id) ? { ...j, folder_id: to } : j)) : cur.filter((j) => !ids.includes(j.id))
+    );
+  };
+  const undoMove = async (moved: StudioMoved[]) => {
+    try {
+      for (const from of new Set(moved.map((m) => m.from_folder_id)))
+        await api.bulkMoveStudioJobs(moved.filter((m) => m.from_folder_id === from).map((m) => m.id), from);
+      toast.success("Moved back");
+    } catch (e) {
+      toast.error(errorText(e, "Couldn't move everything back"));
+    }
+    await Promise.all([loadJobs(), refreshFolders()]).catch(() => undefined);
+  };
+  const undoRef = useRef(undoMove);
+  undoRef.current = undoMove;
+  const moveTo = async (ids: number[], folder: StudioFolder | null): Promise<boolean> => {
+    try {
+      const { moved } = await api.bulkMoveStudioJobs(ids, folder?.id ?? null);
+      placed(moved.map((m) => m.id), folder?.id ?? null);
+      setMoving(null);
+      setChecked([]);
+      const what = moved.length === 1 ? "1 result" : `${moved.length} results`;
+      toast.success(folder ? `Moved ${what} to ${folder.name}` : `Took ${what} out of ${moved.length === 1 ? "its folder" : "their folders"}`, {
+        action: moved.length > 0 ? { label: "Undo", onClick: () => undoRef.current(moved) } : undefined,
+      });
+      return true;
+    } catch (e) {
+      toast.error(errorText(e, "Couldn't move them"));
+      await refreshFolders().catch(() => undefined);
+      return false;
+    }
+  };
+
   const bulkDelete = async () => {
     const ids = [...checked];
     if (!window.confirm(`Delete ${ids.length === 1 ? "1 result" : `${ids.length} results`}? This can't be undone.`)) return;
@@ -1010,6 +1072,7 @@ function Studio() {
       onSelect={() => t.assetId && toggleRef(t.assetId)}
       onQuickSave={quickSave}
       onAssign={(jobId) => setAssigning(jobs.find((j) => j.id === jobId) || null)}
+      onMove={() => t.jobId && setMoving([t.jobId])}
       onDelete={() => deleteTile(t)}
       onFavorite={() => t.job && toggleFavorite(t.job)}
       onRetry={() => t.job && retry(t.job)}
@@ -1166,6 +1229,10 @@ function Studio() {
           </div>
         )}
 
+        {showResults && folders && (
+          <FolderBar data={folders} place={place} onOpen={setPlace} onChanged={refreshFolders} />
+        )}
+
         {selectMode && showResults && (
           <div className="sticky top-0 z-20 mb-3 card flex flex-wrap items-center gap-2 p-2 text-xs">
             <span className="font-medium px-1" aria-live="polite">
@@ -1195,6 +1262,13 @@ function Studio() {
               onClick={() => bulkFavorite(false)}
             >
               Unfavorite
+            </button>
+            <button
+              className="chip text-xs disabled:opacity-50"
+              disabled={bulkBusy || checked.length === 0}
+              onClick={() => setMoving([...checked])}
+            >
+              Move…
             </button>
             <button
               className="chip text-xs disabled:opacity-50"
@@ -1242,7 +1316,13 @@ function Studio() {
         )}
 
         {tiles.length === 0 ? (
-          filtersActive && showResults ? (
+          place !== "all" && Object.keys(query).length === 1 && showResults ? (
+            <div className="text-ink-300 text-sm py-12 text-center">
+              {place === "unsorted"
+                ? "Nothing to sort. New work that is for nobody yet shows up here."
+                : "This folder is empty. What you make while it is open goes in it, or use Move… on something you already have."}
+            </div>
+          ) : filtersActive && showResults ? (
             <div className="text-ink-300 text-sm py-12 text-center">
               No results match —{" "}
               <button className="underline" onClick={clearFilters}>
@@ -1324,6 +1404,16 @@ function Studio() {
         />
       )}
 
+      {moving && (
+        <MoveDialog
+          ids={moving}
+          from={commonFolder(jobs, moving)}
+          folders={folders?.folders || []}
+          onClose={() => setMoving(null)}
+          onMove={(f) => moveTo(moving, f)}
+        />
+      )}
+
       {placing && <UseInProjectDialog job={placing} onClose={() => setPlacing(null)} />}
 
       {framing && (
@@ -1331,6 +1421,7 @@ function Studio() {
           avatars={avatars}
           ingredients={ingredients}
           defaultOwner={ownerFilter || undefined}
+          folderId={folderId}
           onClose={() => setFraming(false)}
           onSaved={(j) => {
             setFraming(false);
@@ -1345,6 +1436,7 @@ function Studio() {
           avatars={avatars}
           ingredients={ingredients}
           defaultOwner={ownerFilter || undefined}
+          folderId={folderId}
           onClose={() => setUploadingVideo(false)}
           onSaved={(j) => {
             setUploadingVideo(false);
@@ -1431,6 +1523,7 @@ function Studio() {
         selectedRefs={selectedRefs}
         selectedAssets={selectedAssets}
         load={load}
+        folder={folders?.folders.find((f) => f.id === folderId) || null}
         onCreated={(j) => addCreated(batchPlaceholders(j))}
         onSheetCreated={(res, avatarId) => {
           addCreated(res.jobs);
@@ -1447,6 +1540,15 @@ function Studio() {
   );
 }
 
+/** The folder all of these are in (null = none); undefined when they differ or aren't loaded. */
+function commonFolder(jobs: StudioJob[], ids: number[]): number | null | undefined {
+  const found = new Set(ids.map((id) => {
+    const j = jobs.find((x) => x.id === id);
+    return j ? j.folder_id ?? null : undefined;
+  }));
+  return found.size === 1 ? [...found][0] : undefined;
+}
+
 function TileCard({
   tile,
   selected,
@@ -1456,6 +1558,7 @@ function TileCard({
   onSelect,
   onQuickSave,
   onAssign,
+  onMove,
   onDelete,
   onNewProject,
   onUseInProject,
@@ -1485,6 +1588,7 @@ function TileCard({
   onSelect: () => void;
   onQuickSave: (jobId: number) => void;
   onAssign: (jobId: number) => void;
+  onMove: () => void;
   onDelete: () => void;
   onNewProject: (jobId: number) => void;
   onUseInProject: () => void;
@@ -1639,6 +1743,7 @@ function TileCard({
         title: "Make an hour-long ambient scene from this image",
       });
     }
+    menu.push({ label: "Move to a folder…", onSelect: onMove, title: "Folders are only for finding things" });
     if (viewable) menu.push({ label: "Download", onSelect: onDownload, title: "Download the full-size file" });
     menu.push({ label: "Delete", onSelect: onDelete, danger: true, title: "Delete this Studio result" });
   } else if (tile.kind === "asset" && tile.assetId) {
@@ -1864,6 +1969,7 @@ function PromptBar({
   selectedRefs,
   selectedAssets,
   load,
+  folder,
   onCreated,
   onSheetCreated,
   onAddRefs,
@@ -1878,6 +1984,8 @@ function PromptBar({
   selectedRefs: number[];
   selectedAssets: Asset[];
   load: PromptLoad | null;
+  /** The open folder: new work goes in it. */
+  folder: StudioFolder | null;
   onCreated: (j: StudioJob) => void;
   onSheetCreated: (res: { batch_ids: number[]; jobs: StudioJob[] }, avatarId: number) => void;
   onAddRefs: (assetIds: number[]) => void;
@@ -2005,12 +2113,18 @@ function PromptBar({
   const isImage = outputKind === "image";
 
   // Who a generation is for: whoever the reference pictures or the starting
-  // picture belong to, else nobody. A pick in "For" wins until those change.
+  // picture belong to, else nobody. A pick in "For" wins until those change,
+  // and Remix brings back who its result was for.
   // An owner that isn't in Cast (deleted) counts as nobody.
   const refsOwner = assetsOwner(selectedAssets);
   const guess = refsOwner !== NOBODY ? refsOwner : (startsFromPicture && firstFrame?.owner) || NOBODY;
   const [forPick, setForPick] = useState<string | null>(null);
-  useEffect(() => setForPick(null), [guess]);
+  const loaded = useRef<number | null>(null);
+  useEffect(() => {
+    const fresh = load !== null && load.nonce !== loaded.current;
+    loaded.current = load?.nonce ?? null;
+    setForPick((fresh && load.owner) || null);
+  }, [guess, load]);
   const wanted = forPick ?? guess;
   const forOwner = ownerName(wanted, avatars, ingredients) !== null ? wanted : NOBODY;
   const owner = parseOwner(forOwner);
@@ -2040,6 +2154,7 @@ function PromptBar({
       const body = {
         owner_kind: owner.kind,
         owner_id: owner.id,
+        folder_id: folder?.id ?? null,
         prompt,
         reference_asset_ids: selectedRefs,
         aspect_ratio: aspect || null,
@@ -2062,7 +2177,8 @@ function PromptBar({
       // picture) comes back as the server's own sentence.
       setError(errorText(e, "Generation failed"));
       // Queue down (503): the jobs were stored as failed; show them.
-      if (e instanceof ApiError && e.status === 503) onReload();
+      // Not found (404): a folder, character or scene was deleted elsewhere.
+      if (e instanceof ApiError && (e.status === 503 || e.status === 404)) onReload();
     } finally {
       setSubmitting(false);
     }
@@ -2281,6 +2397,11 @@ function PromptBar({
               <OwnerOptions avatars={avatars} ingredients={ingredients} />
             </select>
           </label>
+          {folder && (
+            <span className="chip text-xs" title="New work goes in the open folder">
+              Saves to <span className="max-w-[130px] truncate text-ink-100">{folder.name}</span>
+            </span>
+          )}
           {sheetAvatar && (
             <button
               type="button"
@@ -2396,6 +2517,7 @@ function PromptBar({
         {sheetOpen && sheetAvatar && (
           <CharacterSheetDialog
             avatar={sheetAvatar}
+            folderId={folder?.id}
             models={imageModels}
             defaultModel={isImage ? model : imageModels[0]?.id || ""}
             onClose={() => setSheetOpen(false)}
