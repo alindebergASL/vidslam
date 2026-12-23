@@ -909,8 +909,11 @@ function Studio() {
   };
   const undoMove = async (moved: StudioMoved[]) => {
     try {
-      for (const from of new Set(moved.map((m) => m.from_folder_id)))
-        await api.bulkMoveStudioJobs(moved.filter((m) => m.from_folder_id === from).map((m) => m.id), from);
+      for (const from of new Set(moved.map((m) => m.from_folder_id))) {
+        const back = moved.filter((m) => m.from_folder_id === from).map((m) => m.id);
+        const { failed } = await api.bulkMoveStudioJobs(back, from);
+        if (failed) throw failed;
+      }
       toast.success("Moved back");
     } catch (e) {
       toast.error(errorText(e, "Couldn't move everything back"));
@@ -921,13 +924,23 @@ function Studio() {
   undoRef.current = undoMove;
   const moveTo = async (ids: number[], folder: StudioFolder | null): Promise<boolean> => {
     try {
-      const { moved } = await api.bulkMoveStudioJobs(ids, folder?.id ?? null);
+      const { moved, failed } = await api.bulkMoveStudioJobs(ids, folder?.id ?? null);
       placed(moved.map((m) => m.id), folder?.id ?? null);
       setMoving(null);
+      const undo = moved.length > 0 ? { label: "Undo", onClick: () => undoRef.current(moved) } : undefined;
+      if (failed) {
+        // The rest stays selected, to try again.
+        const done = new Set(moved.map((m) => m.id));
+        setChecked((cur) => cur.filter((id) => !done.has(id)));
+        toast.error(`Moved ${moved.length} of ${ids.length}. ${errorText(failed, "The rest couldn't be moved")}`, {
+          action: undo,
+        });
+        return true;
+      }
       setChecked([]);
       const what = moved.length === 1 ? "1 result" : `${moved.length} results`;
       toast.success(folder ? `Moved ${what} to ${folder.name}` : `Took ${what} out of ${moved.length === 1 ? "its folder" : "their folders"}`, {
-        action: moved.length > 0 ? { label: "Undo", onClick: () => undoRef.current(moved) } : undefined,
+        action: undo,
       });
       return true;
     } catch (e) {
