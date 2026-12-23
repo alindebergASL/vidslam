@@ -584,8 +584,9 @@ def render_scene(scene_id: int, accept_seam: bool = False, db: Session = Depends
             "repeat_every_seconds": every,
         })
     try:
+        svc.require_render_time(project)
         svc.require_render_space(db, project)
-    except svc.NoRenderSpace as e:
+    except (svc.RenderTooLong, svc.NoRenderSpace) as e:
         raise HTTPException(409, str(e)) from e
     # Claim before queueing (a conditional UPDATE): a double-click or a
     # second tab can't queue a second render, and the page keeps polling

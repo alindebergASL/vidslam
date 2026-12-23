@@ -61,7 +61,7 @@ def test_the_opening_and_a_found_loop_hold_every_frame(tmp_path):
     out = r.compose_ambient(r.AmbientRenderInputs(
         project_id=1, out_dir=tmp_path / "out", clip_path=clip, total_seconds=20, fade_seconds=0.5,
         crossfade_seconds=0.3, loop_in=1.5, loop_out=4.5, intro=True))
-    assert (tmp_path / "out" / "ambient_intro.mp4").exists()
+    assert "unusable" not in out.log
     assert _frames(out.final_video_path) == round(20 * NTSC)
 
 

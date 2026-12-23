@@ -79,7 +79,28 @@ def mirror_to_s3(local_path: Path, content_type: str) -> bool:
     except Exception as e:  # noqa: BLE001
         log.warning("S3 mirror failed for %s: %s", key, e)
         return False
-    return True
+    return _arrived_whole(client, local_path, key)
+
+
+def _arrived_whole(client, local_path: Path, key: str) -> bool:
+    """Whether the uploaded copy is as large as the file here. A shorter one
+    is removed and alerted: the good file stays, served from this server."""
+    from . import alerts
+
+    size = local_path.stat().st_size
+    try:
+        stored = (client.head_object(Bucket=get_settings().s3_bucket, Key=key) or {}).get("ContentLength")
+    except Exception as e:  # noqa: BLE001
+        log.warning("S3 mirror of %s couldn't be checked: %s; serving the local file", key, e)
+        return False
+    if stored is None or int(stored) == size:
+        return True
+    log.error("S3 mirror of %s has %s bytes instead of %s; removed", key, stored, size)
+    delete_from_s3(local_path)
+    alerts.send("s3-mirror-size", "An uploaded copy came out the wrong size",
+                f"{local_path.name}: {stored} bytes stored, {size} here. The copy was removed; "
+                "the file is served from this server.")
+    return False
 
 
 _known_present: set[str] = set()

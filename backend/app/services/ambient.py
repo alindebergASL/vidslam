@@ -51,16 +51,20 @@ from .model_registry import active_model as _active_model
 from .model_registry import switched_off as _switched_off
 from .provider_keys import ProviderUnavailable as _ProviderUnavailable
 from .renderer import (
+    FPS,
     MUSIC_JOIN_CROSSFADE,
     AmbientRenderInputs,
     RenderStopped,
+    RenderTooLong,  # noqa: F401 - raised by timer_source; the API catches it from here
     _dims_for_aspect,
     best_frame,
+    clip_length,
     compose_ambient,
     extract_frame,
     join_audio,
     join_segments,
     render_image_drift_clip,
+    timer_source,
 )
 
 log = logging.getLogger("avs.ambient")
@@ -3195,10 +3199,53 @@ def expected_render_bytes(db: Session, project: models.VideoProject) -> int:
     return int(RENDER_BYTES_PER_SECOND.get(resolution, RENDER_BYTES_PER_SECOND["1080p"]) * seconds)
 
 
+# A lossless working picture, by the picture's shorter side: about three
+# times what a real rain take needed (0.32 and 1.29 MB).
+LOSSLESS_PICTURE_BYTES = {1080: 1_000_000, 2160: 4_000_000}
+
+
+def _render_clips(project: models.VideoProject) -> list[Path]:
+    """The clips a render repeats: the loop's, then its variations'."""
+    k = int(_generated_of(project).get("variants") or 1)
+    shots = [_loop_shot(project), *(_variant_shots(project)[:k - 1] if k > 1 else [])]
+    return [Path(s.clip_path) for s in shots if s is not None and s.clip_path and Path(s.clip_path).is_file()]
+
+
+def lossless_bytes(project: models.VideoProject) -> int:
+    """About how much room a render's lossless working copies take at once:
+    every clip's loop, and the longest clip once more (its first copy, or an
+    opening piece)."""
+    cfg = _config_of(project)
+    slow = max(1.0, cfg.slow_factor) if cfg.source == "video" else 1.0
+    pictures = [i.frames for i in map(clip_length, _render_clips(project)) if i is not None]
+    if not pictures:
+        return 0
+    side = min(_dims_for_aspect(project.aspect_ratio, cfg.output_resolution))
+    return int((sum(pictures) + max(pictures)) * slow
+               * LOSSLESS_PICTURE_BYTES.get(side, LOSSLESS_PICTURE_BYTES[1080]))
+
+
+def require_render_time(project: models.VideoProject) -> None:
+    """Raise RenderTooLong, in plain words, for a video with a timer that
+    can't be finished in the time a job has: hours in is too late to say so."""
+    cfg = _config_of(project)
+    clips = _render_clips(project)
+    if cfg.timer == "none" or not clips:
+        return
+    length = clip_length(clips[0])
+    timer_source(float(project.target_duration_seconds or 0), float(length.rate if length else FPS),
+                 side=min(_dims_for_aspect(project.aspect_ratio, cfg.output_resolution)))
+
+
 def require_render_space(db: Session, project: models.VideoProject) -> None:
     """Raise NoRenderSpace, in plain words, unless there's room for
-    RENDER_SPACE_FACTOR times the finished video plus RENDER_SPACE_SPARE."""
-    need = RENDER_SPACE_FACTOR * expected_render_bytes(db, project) + RENDER_SPACE_SPARE
+    RENDER_SPACE_FACTOR times the finished video (or for the working copies,
+    when they need more) plus RENDER_SPACE_SPARE."""
+    finished, working = RENDER_SPACE_FACTOR * expected_render_bytes(db, project), lossless_bytes(project)
+    # The lossless copies are gone before the video is put together, except
+    # under a timer, which is drawn on them.
+    timer = _config_of(project).timer != "none"
+    need = (finished + working if timer else max(finished, working)) + RENDER_SPACE_SPARE
     # What a killed render left behind counts as free: this one writes over it.
     folder = storage.render_subdir(project.id)
     free = disk.free_bytes(folder) + render_files.ambient_leftover_bytes(folder)
@@ -3282,6 +3329,7 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
         _check_cancel(db, render)
         # Asked again here: a batch never asked, and the disk may have
         # filled while this render waited its turn.
+        require_render_time(project)
         require_render_space(db, project)
         # What it counted as free: a killed render's files, not all written over.
         render_files.drop_ambient_leftovers(storage.render_subdir(project.id))

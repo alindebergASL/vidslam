@@ -134,7 +134,7 @@ def test_a_render_without_room_is_refused_and_claims_nothing(auth_client, monkey
     r = auth_client.post(f"/api/ambient/{sid}/render?accept_seam=true")
     assert r.status_code == 409
     said = r.json()["detail"]
-    assert "Not enough disk space to render: about 1.1 GB is needed and 1.0 GB is free." in said
+    assert "Not enough disk space to render: about 1.3 GB is needed and 1.0 GB is free." in said
     assert "Delete scenes, projects or stories" in said
     after = auth_client.get(f"/api/ambient/{sid}").json()
     assert after["status"] == before and after["latest_render"] is None
@@ -501,13 +501,38 @@ def test_a_killed_renders_leftover_counts_as_free(auth_client, monkeypatch):
     from app.services import ambient, storage
 
     sid = _scene(auth_client)
-    _free(monkeypatch, 1_074_000_000)  # 1 MB short of the 1.075 GB needed
     with SessionLocal() as db:
         project = db.get(models.VideoProject, sid)
+        need = max(ambient.RENDER_SPACE_FACTOR * ambient.expected_render_bytes(db, project),
+                   ambient.lossless_bytes(project)) + ambient.RENDER_SPACE_SPARE
+        _free(monkeypatch, need - 1_000_000)
         with pytest.raises(ambient.NoRenderSpace):
             ambient.require_render_space(db, project)
         (storage.render_subdir(sid) / "final.mp4").write_bytes(b"\0" * 2_000_000)
         ambient.require_render_space(db, project)
+
+
+def test_the_lossless_copies_are_counted_and_a_timer_keeps_them(auth_client, monkeypatch):
+    from app import models
+    from app.db import SessionLocal
+    from app.services import ambient
+    from app.services.renderer import clip_length
+
+    sid = _scene(auth_client)
+    with SessionLocal() as db:
+        project = db.get(models.VideoProject, sid)
+        clip = clip_length(ambient._render_clips(project)[0])
+        copies = 2 * clip.frames * ambient.LOSSLESS_PICTURE_BYTES[1080]
+        assert ambient.lossless_bytes(project) == copies
+        video = ambient.RENDER_SPACE_FACTOR * ambient.expected_render_bytes(db, project)
+        # Gone before the video is put together: the larger of the two.
+        _free(monkeypatch, max(video, copies) + ambient.RENDER_SPACE_SPARE)
+        ambient.require_render_space(db, project)
+        # A timer is drawn on them: both at once.
+        cfg = ambient._config_of(project)
+        monkeypatch.setattr(ambient, "_config_of", lambda p: cfg.model_copy(update={"timer": "countdown"}))
+        with pytest.raises(ambient.NoRenderSpace):
+            ambient.require_render_space(db, project)
 
 
 def test_a_killed_renders_leftovers_go_before_the_next_one_starts(auth_client, monkeypatch):
