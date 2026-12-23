@@ -890,7 +890,7 @@ def test_a_plain_server_error_still_just_fails(auth_client, live_video, clock): 
 # ---------- a first send is saved before it goes out ----------
 
 
-def _calls_back_during_the_send(auth_client, fake, then):
+def _calls_back_during_the_send(auth_client, fake, then, **hook):
     """OpenRouter's webhook arrives before its answer; `then` follows it."""
     seen: list = []
 
@@ -899,7 +899,7 @@ def _calls_back_during_the_send(auth_client, fake, then):
         row = _rows()[-1]
         seen.append((row.status, row.provider_job_id))
         fake.finish(jid)
-        seen.append(_hook(auth_client, row.callback_token, jid).status_code)
+        seen.append(_hook(auth_client, row.callback_token, jid, **hook).status_code)
         if then is not None:
             raise then
 
@@ -965,3 +965,38 @@ def test_a_storyboard_shots_first_send_is_saved_too(auth_client, live_video, clo
     auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
     assert seen == [("sending", ""), 204]
     assert [s["status"] for s in _status(auth_client, pid)["shots"]].count("completed") >= 1
+
+
+@pytest.mark.parametrize("waited", [False, True])
+def test_a_studio_clip_called_back_about_early_is_priced_at_its_own_length(auth_client, live_video, clock,  # noqa: F811
+                                                                             waited):
+    """OpenRouter gave no price, so the clip is estimated from its length,
+    which must be known before the answer to the send."""
+    from app import models
+    from app.config import get_settings
+    from app.db import SessionLocal
+    from app.services import pipeline
+
+    fake = FakeOpenRouter(live_video, 1)
+    if waited:
+        _studio(1)
+    else:
+        _calls_back_during_the_send(auth_client, fake, None, cost=None)
+    with SessionLocal() as db:
+        job = models.AssetGenerationJob(owner_kind="ingredient", owner_id=1, output_kind="video_clip",
+                                        prompt="a lake", status="pending", duration_seconds=8,
+                                        provider_model="acme/vid-1")
+        db.add(job)
+        db.commit()
+        pipeline.run_studio_job(db, job.id)
+    row = _rows()[-1]
+    if waited:
+        assert row.status == "submitted" and not row.provider_job_id
+        fake.finish("v1")
+        _calls_back_during_the_send(auth_client, fake, None, cost=None)
+        clock()
+    asked = fake.posts[-1]["duration"]
+    assert asked > 5
+    with SessionLocal() as db:
+        e = db.query(models.SpendEntry).filter_by(ref=f"video_job:{row.id}").one()
+        assert e.is_estimate and e.cost_usd == pytest.approx(asked * get_settings().cost_video_per_second)

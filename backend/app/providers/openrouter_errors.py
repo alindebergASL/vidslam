@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import re
 from contextvars import ContextVar
-from typing import Optional
+from typing import Callable, Optional
 
 import httpx
 
@@ -234,7 +234,16 @@ def accepted(r: httpx.Response, what: str = "the clip") -> dict:
 hold: ContextVar[bool] = ContextVar("openrouter_hold", default=False)
 
 
+# Called with a request just before it goes out (video_jobs.submit), for what
+# has to be on record before OpenRouter can call back.
+going_out: ContextVar[Optional[Callable[[dict], None]]] = ContextVar("openrouter_going_out", default=None)
+
+
 def check_hold(body: dict, what: str = "the clip") -> None:
+    """Every new clip's request passes here just before it is sent."""
+    note = going_out.get()
+    if note is not None:
+        note(body)
     if hold.get():
         e = OpenRouterError(f"Other clips are waiting for OpenRouter credit; {what} waits behind them.",
                             status_code=402, kind=CREDIT, reason=IN_FLIGHT, what=what)

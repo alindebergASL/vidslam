@@ -159,9 +159,16 @@ def submit(
         db.commit()
     else:
         db.flush()  # assigns callback_token default
-    from ..providers.openrouter_errors import OpenRouterError, hold
+    from ..providers.openrouter_errors import OpenRouterError, going_out, hold
 
-    held = hold.set(bool(_line(db)))
+    def note_length(body: dict) -> None:
+        # The length actually asked for prices the clip when no cost comes
+        # back, and its webhook can be quicker than the answer.
+        if body.get("duration"):
+            job.context_json = {**(job.context_json or {}), "duration": body["duration"]}
+            db.commit()
+
+    held, noting = hold.set(bool(_line(db))), going_out.set(note_length)
     try:
         submitted = start(callback_url(job.callback_token) if use_hook else None)
     except OpenRouterError as e:
@@ -178,6 +185,7 @@ def submit(
         raise
     finally:
         hold.reset(held)
+        going_out.reset(noting)
     if webhooks:
         db.refresh(job)  # its webhook may have been quicker than the answer
     job.context_json = {k: v for k, v in (job.context_json or {}).items() if k != _SENDING}
