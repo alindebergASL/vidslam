@@ -182,17 +182,6 @@ def delete_asset(asset_id: int, db: Session = Depends(get_db)) -> None:
         .first()
         is not None
     )
-    # A studio job that was saved as this asset goes back to plain
-    # "completed" (savable again); the FK would otherwise block the delete
-    # on Postgres.
-    for job in (
-        db.query(models.AssetGenerationJob)
-        .filter(models.AssetGenerationJob.result_asset_id == asset_id)
-        .all()
-    ):
-        job.result_asset_id = None
-        if job.status == "saved":
-            job.status = "completed"
     # Strip this id from any shot's reference_asset_ids_json so the editor's
     # reference strip + the renderer's lookup don't carry a dangling id.
     shots_with_ref = (
@@ -206,9 +195,10 @@ def delete_asset(asset_id: int, db: Session = Depends(get_db)) -> None:
             shot.reference_asset_ids_json = [x for x in refs if x != asset_id]
     # Clips made from it remember whose picture it was (their saved frames
     # keep that character's content filter).
-    from ..services.pipeline import remember_deleted_pictures
+    from ..services.pipeline import release_saved_results, remember_deleted_pictures
 
     remember_deleted_pictures(db, [a])
+    release_saved_results(db, [asset_id])
     # Flush the FK clears before the row goes so the UPDATE runs first.
     db.flush()
     db.delete(a)

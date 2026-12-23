@@ -302,7 +302,14 @@ def studio_cast_source(db: Session, job: Optional[models.AssetGenerationJob],
 
 
 def _owner_avatar(job: models.AssetGenerationJob) -> list[tuple[int, Optional[int]]]:
-    return [(int(job.owner_id), None)] if job.owner_kind == "avatar" and job.owner_id is not None else []
+    """The owner as a source with no picture: their character, or nobody's
+    for a scene or object. An owner that is neither (a result made for
+    nobody) isn't known: UNKNOWN_CAST, so the filter stays on."""
+    if job.owner_kind == "ingredient":
+        return []
+    if job.owner_kind == "avatar" and job.owner_id is not None:
+        return [(int(job.owner_id), None)]
+    return [(UNKNOWN_CAST, None)]
 
 
 def _unknown(job: models.AssetGenerationJob) -> list[tuple[int, Optional[int]]]:
@@ -321,6 +328,21 @@ UNKNOWN_CAST = 0
 # picture it was, or None} for each picture it was made from that has been
 # deleted since (remember_deleted_pictures).
 DELETED_PICTURES = "deleted_pictures"
+
+
+def release_saved_results(db: Session, asset_ids: list[int]) -> None:
+    """Call before Cast pictures are deleted: a Studio result saved as one
+    of them goes back to plain "completed" (savable again); its link would
+    otherwise refuse the delete. Flushed, so it runs first; committed with
+    the delete."""
+    if not asset_ids:
+        return
+    Job = models.AssetGenerationJob
+    for job in db.query(Job).filter(Job.result_asset_id.in_(asset_ids)).all():
+        job.result_asset_id = None
+        if job.status == "saved":
+            job.status = "completed"
+    db.flush()
 
 
 def remember_deleted_pictures(db: Session, assets: list[models.Asset]) -> None:
