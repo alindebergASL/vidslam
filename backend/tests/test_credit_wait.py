@@ -885,3 +885,83 @@ def test_a_plain_server_error_still_just_fails(auth_client, live_video, clock): 
     fake.answer = httpx.Response(503, text="down")
     clock()
     assert _rows(id=ids[1])[0].status == "failed"
+
+
+# ---------- a first send is saved before it goes out ----------
+
+
+def _calls_back_during_the_send(auth_client, fake, then):
+    """OpenRouter's webhook arrives before its answer; `then` follows it."""
+    seen: list = []
+
+    def early(jid):
+        fake.after_accept = None
+        row = _rows()[-1]
+        seen.append((row.status, row.provider_job_id))
+        fake.finish(jid)
+        seen.append(_hook(auth_client, row.callback_token, jid).status_code)
+        if then is not None:
+            raise then
+
+    fake.after_accept = early
+    return seen
+
+
+@pytest.mark.parametrize("then", [None, httpx.ReadTimeout("slow")])
+def test_a_webhook_during_the_first_send_finds_its_clip(auth_client, live_video, clock, then):  # noqa: F811
+    from app import models
+    from app.db import SessionLocal
+
+    fake = FakeOpenRouter(live_video, 1)
+    seen = _calls_back_during_the_send(auth_client, fake, then)
+    ids = _studio(1)
+    assert seen == [("sending", ""), 204]
+    row = _rows(id=ids[0])[0]
+    assert row.status == "completed" and row.provider == "openrouter" and row.provider_job_id == "v1"
+    clock(times=5)
+    assert _rows(id=ids[0])[0].status == "completed" and len(fake.posts) == 1
+    with SessionLocal() as db:
+        spent = [(e.provider, e.cost_usd) for e in db.query(models.SpendEntry)
+                 if (e.ref or "") == f"video_job:{ids[0]}"]
+    assert spent == [("openrouter", 0.25)]  # recorded once, under its provider
+
+
+def test_a_first_send_openrouter_called_back_about_outweighs_its_error_answer(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+    _calls_back_during_the_send(auth_client, fake, None)
+    real = fake._post
+
+    def post(request):
+        real(request)
+        return httpx.Response(500, text="oops")
+
+    live_video.post(f"{OR}/videos").mock(side_effect=post)
+    assert _rows(id=_studio(1)[0])[0].status == "completed"
+
+
+def test_a_worker_killed_during_a_first_send_loses_nothing(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+
+    def die(jid):
+        fake.after_accept = None
+        raise Killed()
+
+    fake.after_accept = die
+    with pytest.raises(Killed):
+        _studio(1)
+    row = _rows()[-1]
+    assert row.status == "sending" and fake.accepted() == 1
+    clock(times=5)
+    assert len(fake.posts) == 1  # never sent again
+    assert _hook(auth_client, row.callback_token, "v1").status_code == 204
+    row = _rows(id=row.id)[0]
+    assert row.status == "completed" and row.provider == "openrouter" and row.cost_usd == 0.25
+
+
+def test_a_storyboard_shots_first_send_is_saved_too(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 9)
+    seen = _calls_back_during_the_send(auth_client, fake, None)
+    pid = _planned(auth_client)
+    auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+    assert seen == [("sending", ""), 204]
+    assert [s["status"] for s in _status(auth_client, pid)["shots"]].count("completed") >= 1

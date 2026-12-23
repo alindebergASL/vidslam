@@ -137,7 +137,10 @@ def submit(
     model). On OpenRouter's in-flight-credit 402, or behind clips already
     waiting for that credit, the job is returned waiting (check() sends it).
     When OpenRouter took the request but its answer was lost, the job is
-    returned "sending". A failed submit keeps a plain message and the typed
+    returned "sending". For a provider that calls back, the row is saved as
+    "sending" before the request goes out: its webhook always finds it, and
+    a worker that dies in between leaves it to be settled (check), never to
+    be sent again. A failed submit keeps a plain message and the typed
     fields, never the provider's body."""
     s = get_settings()
     job = models.VideoJob(
@@ -148,7 +151,14 @@ def submit(
     use_hook = webhooks and webhooks_enabled()
     job.uses_webhook = use_hook
     db.add(job)
-    db.flush()  # assigns callback_token default
+    if webhooks:
+        now = _now()
+        job.status, job.model = "sending", model
+        job.context_json = {**job.context_json, _SENDING: now.isoformat()}
+        job.next_check_at = job.deadline_at if use_hook else now + SENDING_STALE
+        db.commit()
+    else:
+        db.flush()  # assigns callback_token default
     from ..providers.openrouter_errors import OpenRouterError, hold
 
     held = hold.set(bool(_line(db)))
@@ -157,8 +167,9 @@ def submit(
     except OpenRouterError as e:
         if e.in_flight and e.request:
             return _wait_for_credit(db, job, e.request, model, tried=not hold.get())
-        if e.unknown:
+        if e.unknown or _told_by_webhook(db, job):
             job.provider, job.model = "openrouter", model
+            db.commit()
             return _wait_for_answer(db, job)
         _submit_failed(db, job, e, provider_label, model)
         raise
@@ -167,6 +178,9 @@ def submit(
         raise
     finally:
         hold.reset(held)
+    if webhooks:
+        db.refresh(job)  # its webhook may have been quicker than the answer
+    job.context_json = {k: v for k, v in (job.context_json or {}).items() if k != _SENDING}
     job.provider = provider_label or submitted.provider
     if job.provider in NO_WEBHOOK_PROVIDERS:
         job.uses_webhook = False  # nothing will call back: poll at the normal cadence
@@ -178,13 +192,25 @@ def submit(
         job.context_json = {**(job.context_json or {}), "duration": sent}
     job.provider_job_id = submitted.job_id
     job.polling_url = submitted.polling_url or ""
-    job.next_check_at = _now() + timedelta(seconds=_poll_interval(job))
     db.commit()
+    # Only while it is still ours: the webhook may have settled it already.
+    db.execute(update(models.VideoJob)
+               .where(models.VideoJob.id == job.id, models.VideoJob.status.in_(("sending", "submitted")))
+               .values(status="submitted", next_check_at=_now() + timedelta(seconds=_poll_interval(job)),
+                       updated_at=_now()))
+    db.commit()
+    db.refresh(job)
     if job.provider == "mock":
         # Mock jobs are done at submit time: complete now so dev/tests flow inline.
         check(db, job.id)
         db.refresh(job)
     return job
+
+
+def _told_by_webhook(db: Session, job: models.VideoJob) -> bool:
+    """OpenRouter has called back about this job, whatever its answer said."""
+    db.refresh(job)
+    return bool(job.provider_job_id)
 
 
 def _submit_failed(db: Session, job: models.VideoJob, e: Exception, provider_label: str, model: str) -> None:
@@ -248,6 +274,8 @@ def _wait_for_credit(db: Session, job: models.VideoJob, request: dict, model: st
                      tried: bool) -> models.VideoJob:
     log.info("video job %s: OpenRouter credit held by in-flight jobs; waiting, then sending once more", job.id)
     now = _now()
+    job.status = "submitted"  # refused, so not on its way any more
+    job.context_json = {k: v for k, v in (job.context_json or {}).items() if k != _SENDING}
     job.provider, job.model = "openrouter", str(request.get("model") or model)
     line = _line(db)
     if line:  # joins others: what they have seen counts here too
@@ -266,15 +294,9 @@ def _wait_for_credit(db: Session, job: models.VideoJob, request: dict, model: st
 def _wait_for_answer(db: Session, job: models.VideoJob) -> models.VideoJob:
     """The request went out and no answer came back: OpenRouter may be making
     the clip. Its webhook or the deadline settles it (check)."""
-    if job.status == "sending":
-        db.refresh(job)
+    db.refresh(job)
     if job.provider_job_id:  # the webhook has said already
         return job
-    if job.status == "submitted":
-        job.status = "sending"
-        job.context_json = {**(job.context_json or {}), _SENDING: _now().isoformat()}
-        job.next_check_at = job.deadline_at if job.uses_webhook else _now() + SENDING_STALE
-        db.commit()
     if job.status == "sending":
         log.warning("video job %s: OpenRouter didn't answer the send; not sending it again", job.id)
         _show_wait(db, job, WAITING_FOR_ANSWER)
@@ -552,6 +574,7 @@ def check(db: Session, job_id: int) -> str:
             db.commit()
             return "sending"
         job.context_json = {**(job.context_json or {}), "error": {"kind": "unknown"}}
+        job.provider = job.provider or "openrouter"
         db.commit()
         return fail(db, job_id, "OpenRouter never said whether it took this clip, so it may have made it, and "
                                 "billed it. It wasn't sent again.")
@@ -1021,6 +1044,7 @@ def handle_webhook(db: Session, token: str, raw: bytes, signature: Optional[str]
         return "already-handled"  # retries / duplicates are no-ops
     if data.get("id") and job.status == "sending" and not job.provider_job_id:
         job.provider_job_id = str(data["id"])  # the worker that sent it hasn't said (or died)
+        job.provider = job.provider or "openrouter"
         db.commit()
     kind = (payload.get("type") or "").rsplit(".", 1)[-1] or (data.get("status") or "")
     if kind == "completed":
