@@ -169,6 +169,56 @@ def test_a_still_picture_renders(tmp_path):
     assert "video check: 192 pictures" in out.log and "colour within 0 of 255" in out.log
 
 
+# ---------- one header for all the pieces ----------
+
+
+def _pictures(path: Path) -> list[str]:
+    said = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0", "-f", "framemd5", "-"],
+                          capture_output=True, text=True)
+    return [x.split(",")[-1].strip() for x in said.stdout.splitlines() if not x.startswith("#")] + [said.stderr]
+
+
+def _header_only(path: Path) -> Path:
+    """The video as a player sees it that reads only the MP4's own header."""
+    dst = path.with_name("header_only.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(path), "-map", "0:v:0", "-c", "copy",
+                    "-bsf:v", "filter_units=remove_types=7-8", str(dst)], check=True)
+    return dst
+
+
+def _grain_on_the_second_loop(monkeypatch):
+    real = vc.loop_steps
+    seen: list[str] = []
+
+    def pulse(path, slow=1.0):
+        steps = real(path, slow=slow)
+        if path.stem.startswith("ambient_unit_1"):
+            seen.append(path.name)
+            steps.into[0] = 9.0 if len(seen) == 1 else 2.0
+        return steps
+
+    monkeypatch.setattr(vc, "loop_steps", pulse)
+
+
+@pytest.mark.parametrize("variety", ["takes", "day_night"])
+def test_grain_and_standard_pieces_play_from_one_header(compose, monkeypatch, variety):
+    _grain_on_the_second_loop(monkeypatch)
+    out, commands = compose(clips=2, variety=variety)
+    assert {"grain" in c for c in commands if c[0] == "ffmpeg" and "-crf" in c} == {True, False}
+    whole = _pictures(out.final_video_path)
+    assert len(whole) == 337 and whole[-1] == ""
+    assert _pictures(_header_only(out.final_video_path)) == whole
+
+
+def test_pieces_with_different_headers_are_refused(compose, monkeypatch):
+    _grain_on_the_second_loop(monkeypatch)
+    real = r._video_args
+    monkeypatch.setattr(r, "_video_args",
+                        lambda *a, **k: [x.replace("stitchable=1", "stitchable=0") for x in real(*a, **k)])
+    with pytest.raises(vc.VideoCheckFailed, match="different video header"):
+        compose(clips=2, variety="takes")
+
+
 # ---------- the finished file's proof ----------
 
 

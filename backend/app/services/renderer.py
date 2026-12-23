@@ -2162,11 +2162,14 @@ def _lossless_args(keys: Optional[list[int]] = None) -> list[str]:
 
 def _video_args(side: int, *, grain: bool, gop: int, keys: Optional[list[int]] = None) -> list[str]:
     """The finished encode of a picture whose shorter side is `side`:
-    keyframes every `gop` pictures and at `keys`, nowhere else."""
+    keyframes every `gop` pictures and at `keys`, nowhere else.
+    stitchable: the stream's header doesn't depend on the settings, so the
+    grain and standard pieces of one video share the only one an MP4 has
+    (video_check.same_headers)."""
     base = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast"]
     look = ["-crf", str(GRAIN_CRF.get(side, GRAIN_CRF_OTHER)), "-tune", "grain"] if grain else ["-crf", "20"]
     return [*base, *look, *BT709_TAGS, "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
-            "-flags", "+cgop", *_keys(keys or [])]
+            "-flags", "+cgop", "-x264-params", "stitchable=1", *_keys(keys or [])]
 
 
 def _encode_loop(loop: Loop, dst: Path, *, side: int, grain: bool, slow: float) -> video_check.LoopSteps:
@@ -2477,6 +2480,9 @@ def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
     #    stalls is tried once more with MP3 copies of the beds.
     final = out / "final.mp4"
     video_args = _video_args(min(width, height), grain=grain and pieces.lossless, gop=max(u.gop for u in units))
+
+    if not video_vf:  # copied into one file: they must fit its one header
+        video_check.same_headers(tiles)
 
     def mux(music: Optional[Path], sound: Optional[Path]) -> str:
         return _tile_and_mux(tiles, final, total=total, music_unit=music, music_volume=inputs.music_volume,

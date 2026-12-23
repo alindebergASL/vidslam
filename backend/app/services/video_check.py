@@ -145,6 +145,23 @@ def sound_wrap(unit: Path) -> Optional[tuple[float, float]]:
 # ---------- the finished file ----------
 
 
+def same_headers(pieces: list[Path]) -> None:
+    """Raise VideoCheckFailed unless the pieces share one H.264 header (SPS
+    and PPS). A video joined from them by copying names only the first
+    piece's, and a player that reads just that would decode the others
+    wrongly."""
+    first = None
+    for p in dict.fromkeys(pieces):
+        rc, said = _run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_data_hash", "md5",
+                         "-show_entries", "stream=extradata_hash", "-of", "csv=p=0", str(p)])
+        header = said.strip().strip(",")
+        if rc != 0 or not header:
+            raise VideoCheckFailed(f"{p.name} has no readable video header: {said[-300:]}")
+        if first is not None and header != first:
+            raise VideoCheckFailed(f"{p.name} was encoded with a different video header, so it can't be joined")
+        first = header
+
+
 def _packets(path: Path, listing: Path) -> Iterator[tuple[int, str]]:
     """(decode time, hash) of each picture's data, without the headers a
     join may repeat. The listing goes to a file: hours of video make tens of
