@@ -3283,6 +3283,8 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
         # Asked again here: a batch never asked, and the disk may have
         # filled while this render waited its turn.
         require_render_space(db, project)
+        # What it counted as free: a killed render's files, not all written over.
+        render_files.drop_ambient_leftovers(storage.render_subdir(project.id))
         if cfg.source == "video" and loop_health.unmeasured(project):
             loop_health.measure_quietly(db, project.id)  # local, a few seconds
             db.refresh(project)
@@ -3357,7 +3359,7 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
             + (f" audio={outputs.audio['lufs']}LUFS tp={outputs.audio['true_peak']}dBTP "
                f"lra={outputs.audio['lra']}LU" if outputs.audio else "")
             + (f" audio_note={outputs.audio['warning']}" if outputs.audio and outputs.audio.get("warning") else "")
-            + "\n" + outputs.log[-7000:]
+            + "\n" + outputs.log  # already cut to size, its decisions first (_render_log)
         )
         render.actual_cost = 0.0
         render.status = "completed"

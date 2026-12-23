@@ -70,10 +70,11 @@ def test_day_night_plan_gives_each_time_its_share():
     assert _shares(plan, 3) == pytest.approx([12, 12, 12])
     # Uneven: the block is cut at its boundary and the next dissolves in
     # from where the cut left off.
-    plan = variety_plan("day_night", [3, 3, 3], 40)
-    assert plan[4] == ("part", 0, pytest.approx(40 / 3 - 12))
-    assert plan[5][:3] == ("trans", 0, pytest.approx(40 / 3 - 12))
-    assert _shares(plan, 3) == pytest.approx([40 / 3] * 3)
+    # In frames: 1200 (40 s at 30 fps) over loops of 90 is 400 each.
+    plan = variety_plan("day_night", [90, 90, 90], 1200)
+    assert plan[4] == ("part", 0, 40)
+    assert plan[5][:3] == ("trans", 0, 40)
+    assert _shares(plan, 3) == [400, 400, 400]
 
 
 def test_day_night_shows_every_time_even_when_loops_outlast_the_video():
@@ -81,7 +82,7 @@ def test_day_night_shows_every_time_even_when_loops_outlast_the_video():
     after four, so the paid-for night variation never appeared."""
     from app.services.renderer import variety_plan
 
-    plan = variety_plan("day_night", [180.0] * 5, 600)
+    plan = variety_plan("day_night", [180] * 5, 600)
     assert _shares(plan, 5) == pytest.approx([120.0] * 5)
     assert [p[0] for p in plan] == ["part", "trans", "trans", "trans", "trans"]
     # Each dissolve starts where the previous cut left off.
