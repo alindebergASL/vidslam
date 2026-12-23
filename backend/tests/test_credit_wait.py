@@ -885,3 +885,248 @@ def test_a_plain_server_error_still_just_fails(auth_client, live_video, clock): 
     fake.answer = httpx.Response(503, text="down")
     clock()
     assert _rows(id=ids[1])[0].status == "failed"
+
+
+# ---------- a first send is saved before it goes out ----------
+
+
+def _calls_back_during_the_send(auth_client, fake, then, **hook):
+    """OpenRouter's webhook arrives before its answer; `then` follows it."""
+    seen: list = []
+
+    def early(jid):
+        fake.after_accept = None
+        row = _rows()[-1]
+        seen.append((row.status, row.provider_job_id))
+        fake.finish(jid)
+        seen.append(_hook(auth_client, row.callback_token, jid, **hook).status_code)
+        if then is not None:
+            raise then
+
+    fake.after_accept = early
+    return seen
+
+
+@pytest.mark.parametrize("then", [None, httpx.ReadTimeout("slow")])
+def test_a_webhook_during_the_first_send_finds_its_clip(auth_client, live_video, clock, then):  # noqa: F811
+    from app import models
+    from app.db import SessionLocal
+
+    fake = FakeOpenRouter(live_video, 1)
+    seen = _calls_back_during_the_send(auth_client, fake, then)
+    ids = _studio(1)
+    assert seen == [("sending", ""), 204]
+    row = _rows(id=ids[0])[0]
+    assert row.status == "completed" and row.provider == "openrouter" and row.provider_job_id == "v1"
+    clock(times=5)
+    assert _rows(id=ids[0])[0].status == "completed" and len(fake.posts) == 1
+    with SessionLocal() as db:
+        spent = [(e.provider, e.cost_usd) for e in db.query(models.SpendEntry)
+                 if (e.ref or "") == f"video_job:{ids[0]}"]
+    assert spent == [("openrouter", 0.25)]  # recorded once, under its provider
+
+
+def test_a_first_send_openrouter_called_back_about_outweighs_its_error_answer(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+    _calls_back_during_the_send(auth_client, fake, None)
+    real = fake._post
+
+    def post(request):
+        real(request)
+        return httpx.Response(500, text="oops")
+
+    live_video.post(f"{OR}/videos").mock(side_effect=post)
+    assert _rows(id=_studio(1)[0])[0].status == "completed"
+
+
+def test_a_worker_killed_during_a_first_send_loses_nothing(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+
+    def die(jid):
+        fake.after_accept = None
+        raise Killed()
+
+    fake.after_accept = die
+    with pytest.raises(Killed):
+        _studio(1)
+    row = _rows()[-1]
+    assert row.status == "sending" and fake.accepted() == 1
+    clock(times=5)
+    assert len(fake.posts) == 1  # never sent again
+    assert _hook(auth_client, row.callback_token, "v1").status_code == 204
+    row = _rows(id=row.id)[0]
+    assert row.status == "completed" and row.provider == "openrouter" and row.cost_usd == 0.25
+
+
+def test_a_storyboard_shots_first_send_is_saved_too(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 9)
+    seen = _calls_back_during_the_send(auth_client, fake, None)
+    pid = _planned(auth_client)
+    auth_client.post(f"/api/projects/{pid}/generate-video?force=true")
+    assert seen == [("sending", ""), 204]
+    assert [s["status"] for s in _status(auth_client, pid)["shots"]].count("completed") >= 1
+
+
+@pytest.mark.parametrize("waited", [False, True])
+def test_a_studio_clip_called_back_about_early_is_priced_at_its_own_length(auth_client, live_video, clock,  # noqa: F811
+                                                                             waited):
+    """OpenRouter gave no price, so the clip is estimated from its length,
+    which must be known before the answer to the send."""
+    from app import models
+    from app.config import get_settings
+    from app.db import SessionLocal
+    from app.services import pipeline
+
+    fake = FakeOpenRouter(live_video, 1)
+    if waited:
+        _studio(1)
+    else:
+        _calls_back_during_the_send(auth_client, fake, None, cost=None)
+    with SessionLocal() as db:
+        job = models.AssetGenerationJob(owner_kind="ingredient", owner_id=1, output_kind="video_clip",
+                                        prompt="a lake", status="pending", duration_seconds=8,
+                                        provider_model="acme/vid-1")
+        db.add(job)
+        db.commit()
+        pipeline.run_studio_job(db, job.id)
+    row = _rows()[-1]
+    if waited:
+        assert row.status == "submitted" and not row.provider_job_id
+        fake.finish("v1")
+        _calls_back_during_the_send(auth_client, fake, None, cost=None)
+        clock()
+    asked = fake.posts[-1]["duration"]
+    assert asked > 5
+    with SessionLocal() as db:
+        e = db.query(models.SpendEntry).filter_by(ref=f"video_job:{row.id}").one()
+        assert e.is_estimate and e.cost_usd == pytest.approx(asked * get_settings().cost_video_per_second)
+
+
+# ---------- a Cancel, or an error, while a clip is being sent ----------
+
+
+def _finished(auth_client, live_video, monkeypatch):  # noqa: F811
+    """A finished video, with the account's credit held by a Studio clip."""
+    fake, pid, shot, _ = _rerolled(auth_client, live_video, monkeypatch)
+    auth_client.post(f"/api/projects/{pid}/cancel")
+    fake.finish("v1")  # the line is empty again: a new re-roll is sent at once
+    fake.jobs["v90"] = "in_progress"  # another app's clip holds the credit
+    assert _status(auth_client, pid)["project_status"] == "completed"
+    return fake, pid, shot
+
+
+def _cancelled_during_the_send(auth_client, live_video, fake, pid, answer=None):  # noqa: F811
+    """The next POST is out when the user presses Cancel; then it is answered."""
+    said, real = [], fake._post
+
+    def post(request):
+        if not said:
+            assert _rows(project_id=pid)[-1].status == "sending"
+            said.append(auth_client.post(f"/api/projects/{pid}/cancel").json())
+            if answer is not None:
+                return answer
+        return real(request)
+
+    live_video.post(f"{OR}/videos").mock(side_effect=post)
+    return said
+
+
+@pytest.mark.parametrize("how", ["single", "bulk", "clip only", "resent"])
+@pytest.mark.parametrize("answer", [None, httpx.Response(400, json={"error": {"message": "bad request"}})])
+def test_a_reroll_cancelled_while_it_is_sent_is_not_bought_once_refused(auth_client, live_video, clock,  # noqa: F811
+                                                                          monkeypatch, how, answer):
+    from app.db import SessionLocal
+    from app.services import pipeline
+
+    if how == "resent":
+        fake, pid, shot, _ = _rerolled(auth_client, live_video, monkeypatch)
+        fake.finish("v1")
+        fake.jobs["v90"] = "in_progress"
+        said = _cancelled_during_the_send(auth_client, live_video, fake, pid, answer)
+        clock()
+    else:
+        fake, pid, shot = _finished(auth_client, live_video, monkeypatch)
+        said = _cancelled_during_the_send(auth_client, live_video, fake, pid, answer)
+        with SessionLocal() as db:
+            if how == "bulk":
+                ids = [s["id"] for s in _status(auth_client, pid)["shots"] if s["shot_type"] != "end_card"]
+                pipeline.regenerate_shots_bulk(db, pid, ids)
+            else:
+                pipeline.regenerate_shot(db, pid, shot["id"], recompose=how == "single")
+    assert said and said[0]["action"] == "released" and said[0]["clips_in_flight"] == 1
+    row = _rows(project_id=pid)[-1]
+    assert row.status == "failed" and "nothing was paid for" in row.error
+    assert _status(auth_client, pid)["project_status"] == "completed"
+    assert all(s["status"] == "completed" for s in _status(auth_client, pid)["shots"] if s["shot_type"] != "end_card")
+    n, taken = len(fake.posts), fake.accepted()
+    fake.finish("v90")
+    clock(times=30)
+    assert (len(fake.posts), fake.accepted()) == (n, taken)
+    assert _status(auth_client, pid)["project_status"] == "completed"
+
+
+def test_a_reroll_cancelled_while_it_is_sent_is_kept_when_openrouter_takes_it(auth_client, live_video, clock,  # noqa: F811
+                                                                                monkeypatch):
+    from app.db import SessionLocal
+    from app.services import pipeline
+
+    fake, pid, shot = _finished(auth_client, live_video, monkeypatch)
+    fake.finish("v90")
+    _cancelled_during_the_send(auth_client, live_video, fake, pid)
+    with SessionLocal() as db:
+        pipeline.regenerate_shot(db, pid, shot["id"])
+    row = _rows(project_id=pid)[-1]
+    assert row.status == "submitted" and row.provider_job_id and row.error == ""
+    assert _status(auth_client, pid)["project_status"] == "regenerating"
+    fake.finish(row.provider_job_id)
+    assert _hook(auth_client, row.callback_token, row.provider_job_id).status_code == 204
+    assert _status(auth_client, pid)["project_status"] == "completed" and _rows(id=row.id)[0].status == "completed"
+
+
+class TimeLimit(Exception):
+    """What the worker's job time limit raises, wherever the code is."""
+
+
+@pytest.mark.parametrize("resent", [False, True])
+@pytest.mark.parametrize("webhook_first", [False, True])
+def test_a_plain_error_during_the_send_loses_nothing(auth_client, live_video, clock, webhook_first, resent):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+    if resent:
+        _studio(2)
+        fake.finish("v1")
+
+    def stop(jid):
+        fake.after_accept = None
+        raise TimeLimit()
+
+    if webhook_first:
+        _calls_back_during_the_send(auth_client, fake, TimeLimit())
+    else:
+        fake.after_accept = stop
+    if resent:
+        clock()
+    else:
+        _studio(1)
+    row, jid = _rows()[-1], f"v{fake.accepted()}"
+    if not webhook_first:
+        assert row.status == "sending"
+        assert _hook(auth_client, row.callback_token, jid).status_code == 204
+    n = len(fake.posts)
+    clock(times=5)
+    row = _rows(id=row.id)[0]
+    assert row.status == "completed" and row.cost_usd == 0.25 and row.provider_job_id == jid
+    assert row.provider == "openrouter" and len(fake.posts) == n
+
+
+def test_a_plain_error_before_the_send_fails_the_clip(auth_client, live_video, clock, monkeypatch):  # noqa: F811
+    from app.providers.openrouter_video import OpenRouterVideoProvider
+
+    fake = FakeOpenRouter(live_video, 1)
+
+    def broken(self, body):
+        raise TimeLimit("early")
+
+    monkeypatch.setattr(OpenRouterVideoProvider, "send_body", broken)
+    with pytest.raises(TimeLimit):
+        _studio(1)
+    assert _rows()[-1].status == "failed" and not fake.posts

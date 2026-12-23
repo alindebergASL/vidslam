@@ -296,7 +296,13 @@ function Inner() {
   const cancelWaiting = async () => {
     try {
       const r = await api.cancelRender(projectId);
-      toast.info(r.action === "released" ? "Cancelled before it was sent" : "Nothing to cancel");
+      toast.info(
+        r.action !== "released"
+          ? "Nothing to cancel"
+          : r.clips_in_flight
+            ? "Cancelled. A clip already sent is still made if OpenRouter takes it."
+            : "Cancelled before it was sent",
+      );
     } catch (e) {
       setError(errorText(e));
     }

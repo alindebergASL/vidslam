@@ -937,33 +937,66 @@ def on_waiting_clip_dropped(db: Session, job: models.VideoJob) -> None:
     _after_shot(db, job)
 
 
+def _give_back_after_cancel(db: Session, project: models.VideoProject, status: str, *, out: bool) -> None:
+    """The project's re-rolls were cancelled: it is as it was before them,
+    or still "regenerating" while a sent one is `out`."""
+    from sqlalchemy import update as sa_update
+
+    P = models.VideoProject
+    done = (db.query(models.Render.id).filter(models.Render.project_id == project.id,
+                                              models.Render.hook_variant_id.is_(None),
+                                              models.Render.status == "completed").first())
+    db.execute(sa_update(P).where(P.id == project.id, P.status == status)
+               .values(status="regenerating" if out else "completed" if done else "cancelled")
+               .execution_options(synchronize_session=False))
+    db.commit()
+
+
+def on_cancelled_reroll_refused(db: Session, job: models.VideoJob) -> None:
+    """A re-roll cancelled while it was being sent wasn't taken. Before it is
+    dropped: give the project back, unless another re-roll is still being
+    made, or has landed and isn't in the video yet (it recomposes then)."""
+    project = db.get(models.VideoProject, job.project_id)
+    if project is None or job.render_id is not None or (job.context_json or {}).get("after") != "recompose":
+        return
+    from . import video_jobs
+
+    if any(j.id != job.id for j in video_jobs.pending(db, project_id=project.id)):
+        return
+    last = (db.query(models.Render.created_at)
+            .filter(models.Render.project_id == project.id, models.Render.hook_variant_id.is_(None),
+                    models.Render.status == "completed").order_by(models.Render.created_at.desc()).first())
+    J = models.VideoJob
+    landed = db.query(J).filter(J.project_id == project.id, J.render_id.is_(None), J.status == "completed",
+                                J.purpose.in_(("shot", "avatar")))
+    if last is not None:
+        landed = landed.filter(J.completed_at >= last[0])
+    if not any((j.context_json or {}).get("after") == "recompose" for j in landed):
+        _give_back_after_cancel(db, project, "regenerating", out=False)
+
+
 def cancel_waiting_rerolls(db: Session, project: models.VideoProject) -> int:
     """Cancel, with no render running: take the project's unsent re-rolls
     ("Regenerate clip only" included) out of the credit line, stop a bulk
     re-roll that is still sending, and give the project back unless a sent
     re-roll is still being made (that one recomposes the video when it
-    lands). Returns how many things were stopped."""
-    from sqlalchemy import update as sa_update
-
+    lands). One being sent right now is dropped if OpenRouter refuses it.
+    Returns how many things were stopped."""
     from . import video_jobs
 
-    P = models.VideoProject
+    # First: one refused a moment later is either marked or in line by now.
+    marked = sum(video_jobs.cancel_sending(db, j) for j in video_jobs.pending(db, project_id=project.id)
+                 if j.render_id is None and j.status == "sending" and not j.provider_job_id)
     waiting = [j for j in video_jobs.waiting_for(db, project_id=project.id) if j.render_id is None]
     sending = project.status == "submitting"
     if not waiting and not sending:
-        return 0
+        return 0 if project.status in ("generating", "planning") else marked
     if project.status in ("submitting", "regenerating"):
         # First, so that dropping the last one doesn't start a recompose.
         out = [j for j in video_jobs.pending(db, project_id=project.id)
                if j.render_id is None and (j.context_json or {}).get("after") == "recompose"
                and not video_jobs.is_waiting(j)]
-        done = (db.query(models.Render.id).filter(models.Render.project_id == project.id,
-                                                  models.Render.hook_variant_id.is_(None),
-                                                  models.Render.status == "completed").first())
-        db.execute(sa_update(P).where(P.id == project.id, P.status == project.status)
-                   .values(status="regenerating" if out else "completed" if done else "cancelled")
-                   .execution_options(synchronize_session=False))
-        db.commit()
+        _give_back_after_cancel(db, project, project.status, out=bool(out))
     dropped = sum(video_jobs.drop_waiting(db, j) == "dropped" for j in waiting)
     return dropped or int(sending)
 
