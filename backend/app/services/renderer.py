@@ -1335,9 +1335,10 @@ def loop_frames(length: float, loop_in: float, loop_out: float, crossfade: float
     return a, b, max(0, h)
 
 
-def _cut_piece(norm: Path, dst: Path, graph: str, x264: Optional[list[str]] = None) -> str:
+def _cut_piece(norm: Path, dst: Path, graph: str, x264: Optional[list[str]] = None,
+               reading: Sequence[str] = ()) -> str:
     """`graph` over `norm`, given twice (see _three_ways), as `dst`."""
-    twice = ["-i", str(norm)] * (2 if "[1:v]" in graph else 1)
+    twice = [*reading, "-i", str(norm)] * (2 if "[1:v]" in graph else 1)
     cmd = ["ffmpeg", "-y", *twice, "-filter_complex", graph, "-map", "[v]", "-an",
            *(x264 or _X264), "-r", _r(), str(dst)]
     rc, log = _run(cmd)
@@ -1347,7 +1348,7 @@ def _cut_piece(norm: Path, dst: Path, graph: str, x264: Optional[list[str]] = No
 
 
 def _make_seamless_unit(norm: Path, unit: Path, *, length: float, crossfade: float,
-                        x264: Optional[list[str]] = None) -> str:
+                        x264: Optional[list[str]] = None, reading: Sequence[str] = ()) -> str:
     """Make `norm` loop without a visible cut. Output length = length - crossfade.
 
     unit = clip[cf, L-cf)  ++  blend(clip[L-cf, L) → clip[0, cf))
@@ -1357,7 +1358,8 @@ def _make_seamless_unit(norm: Path, unit: Path, *, length: float, crossfade: flo
     rounding rather than `xfade`, whose fade truncates mixed pixels and left
     a one-frame brightness step at the start of every dissolve (measured:
     0.85 vs ~0.03 typical frame-to-frame luma delta)."""
-    return _cut_piece(norm, unit, seamless_unit_graph(length=length, crossfade=crossfade, head="1:v"), x264)
+    return _cut_piece(norm, unit, seamless_unit_graph(length=length, crossfade=crossfade, head="1:v"), x264,
+                      reading)
 
 
 def _frame_count(path: Path) -> int:
@@ -1539,6 +1541,7 @@ def _tile_and_mux(
     sound_volume: float = 0.6,
     video_vf: str = "",
     video_args: Optional[list[str]] = None,
+    reading: Sequence[str] = (),
     music_gain_db: float = 0.0,
     sound_gain_db: float = 0.0,
     mix_gain_db: float = 0.0,
@@ -1557,7 +1560,8 @@ def _tile_and_mux(
     listfile.write_text(
         "\n".join(f"file '{p.as_posix()}'" for p in pieces) + "\n", encoding="utf-8"
     )
-    cmd: list[str] = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(listfile)]
+    cmd: list[str] = ["ffmpeg", "-y", *(reading if video_vf else ()), "-f", "concat", "-safe", "0", "-i",
+                      str(listfile)]
     # Each audio bed (music, nature sound) loops forever at its own volume;
     # with both, they're mixed. Fades apply to the mix.
     beds = [(p, g, v * 10 ** (mix_gain_db / 20.0))
@@ -2238,15 +2242,16 @@ def _build_loop(clip: Path, out: Path, *, width: int, height: int, slow_factor: 
     if cut is not None:
         a, b, h = cut
         logs.append(_cut_piece(norm, master, loop_unit_graph(start_frame=a, end_frame=b, half=h, head="1:v"),
-                               _LOSSLESS))
+                               _LOSSLESS, _reading(side)))
         if stretch.get("intro") and a + h > 0:
             # The clip's own opening (the picture it starts on), straight
             # into the loop's first frame.
             opening = out / f"ambient_intro{end}_master.mp4"
             logs.append(_cut_piece(norm, opening, f"[0:v]trim=end_frame={a + h},setpts=PTS-STARTPTS,"
-                                                  "format=yuv420p[v]", _LOSSLESS))
+                                                  "format=yuv420p[v]", _LOSSLESS, _reading(side)))
     elif crossfade > 0 and length > (2 * crossfade + 0.5):
-        logs.append(_make_seamless_unit(norm, master, length=length, crossfade=crossfade, x264=_LOSSLESS))
+        logs.append(_make_seamless_unit(norm, master, length=length, crossfade=crossfade, x264=_LOSSLESS,
+                                        reading=_reading(side)))
     else:
         os.replace(norm, master)
     norm.unlink(missing_ok=True)  # as large as the loop, and nothing reads it again
@@ -2504,7 +2509,7 @@ def _compose_ambient(inputs: AmbientRenderInputs) -> AmbientRenderOutputs:
     def mux(music: Optional[Path], sound: Optional[Path]) -> str:
         return _tile_and_mux(tiles, final, total=total, music_unit=music, music_volume=inputs.music_volume,
                              fade=fade, sound_unit=sound, sound_volume=inputs.sound_volume, video_vf=video_vf,
-                             video_args=video_args,
+                             video_args=video_args, reading=_reading(min(width, height)),
                              music_gain_db=music_gain, sound_gain_db=sound_gain, mix_gain_db=mix_gain)
 
     try:
