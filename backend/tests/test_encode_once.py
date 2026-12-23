@@ -178,7 +178,9 @@ def made(tmp_path):
     args = r._video_args(180, grain=False, gop=48)
     a, b = tmp_path / "a.mp4", tmp_path / "b.mp4"
     for p, src in ((a, "testsrc2=s=320x180:r=24:d=2"), (b, "testsrc=s=320x180:r=24:d=2")):
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", src, *args, str(p)], check=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", src,
+                        "-vf", r.TAG_709,  # as the app's own: FFmpeg 7 takes the tags from the pictures
+                        *args, str(p)], check=True)
 
     def tile(name, pieces, *extra):
         (tmp_path / "l.txt").write_text("".join(f"file '{p}'\n" for p in pieces))
