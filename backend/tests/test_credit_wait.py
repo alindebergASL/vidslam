@@ -166,7 +166,7 @@ def test_a_clip_that_had_already_finished_frees_nothing(auth_client, live_video,
         db.commit()
     fake.jobs["v9"] = "completed"
     n = len(fake.posts)
-    clock(times=5)
+    clock(times=3)  # (it is tried again only after a minute, as nothing of ours runs)
     assert len(fake.posts) == n and _sent(ids) == [False]
 
 
@@ -335,10 +335,10 @@ def test_two_waiting_clips_take_turns_one_per_finished_clip(auth_client, live_vi
     fake.finish("v2")
     clock(times=4)
     assert _sent(ids) == [True, True, True, False]  # one freed: only the first in line went
-    assert len(fake.posts) == 4
+    assert len(fake.posts) == 5  # the second tried once and was refused, free
     fake.finish("v1")
     clock(times=2)
-    assert _sent(ids) == [True] * 4 and len(fake.posts) == 5
+    assert _sent(ids) == [True] * 4 and len(fake.posts) == 6
     assert all(_rows(id=i)[0].status in ("submitted", "completed") for i in ids)
 
 
@@ -489,7 +489,7 @@ def test_a_failed_render_takes_its_waiting_clips_with_it(auth_client, live_video
     assert fake.accepted() == 1 and all(r.status == "failed" for r in _rows(project_id=pid)[1:])
 
 
-def _rerolled(auth_client, live_video, monkeypatch):  # noqa: F811
+def _rerolled(auth_client, live_video, monkeypatch, recompose=True):  # noqa: F811
     """A finished video with one shot's re-roll waiting for credit."""
     from app.providers.mock_video import get_singleton
     from app.services import pipeline
@@ -502,9 +502,11 @@ def _rerolled(auth_client, live_video, monkeypatch):  # noqa: F811
     fake = FakeOpenRouter(live_video, 1)
     _studio(1)
     shot = _status(auth_client, pid)["shots"][0]
-    assert auth_client.post(f"/api/projects/{pid}/shots/{shot['id']}/regenerate").status_code == 202
+    assert auth_client.post(f"/api/projects/{pid}/shots/{shot['id']}/regenerate"
+                            f"?recompose={str(recompose).lower()}").status_code == 202
     row = _rows(project_id=pid, ref_id=shot["id"])[-1]
-    assert not row.provider_job_id and _status(auth_client, pid)["project_status"] == "regenerating"
+    assert not row.provider_job_id
+    assert _status(auth_client, pid)["project_status"] == ("regenerating" if recompose else "completed")
     return fake, pid, shot, row
 
 
@@ -679,6 +681,207 @@ def test_a_clip_too_dear_for_the_credit_fails_alone(auth_client, live_video, clo
     fake = FakeOpenRouter(live_video, 1)
     ids = _studio(3)
     fake.finish("v1")
-    fake.answer = SEEN[1][0]
+    real = fake._post
+    live_video.post(f"{OR}/videos").mock(
+        side_effect=lambda request: SEEN[1][0] if b"clip 1" in request.content else real(request))
+    clock(times=2)
+    assert [_rows(id=i)[0].status for i in ids[1:]] == ["failed", "submitted"] and _sent(ids)[2]
+
+
+# ---------- a lip-sync is never bought in a circle ----------
+
+
+def test_a_voice_changed_while_its_lipsync_is_made_buys_nothing_more(auth_client, monkeypatch, live_video, clock):  # noqa: F811
+    """The render keeps the voiceover it was made with: its clip matches it,
+    whatever the character's voice is by the time the clip lands."""
+    from app import models
+    from app.db import SessionLocal
+
+    fake, pid = _talking(auth_client, monkeypatch, live_video, 9)
+    row = _rows(project_id=pid, purpose="avatar")[0]
+    assert row.provider_job_id == "v2"
+    with SessionLocal() as db:
+        aid = db.get(models.VideoProject, pid).primary_avatar_id
+    r = auth_client.patch(f"/api/avatars/{aid}", json={"elevenlabs_voice_id": "another-voice"})
+    assert r.status_code == 200, r.text
+    fake.finish("v2")
+    _hook(auth_client, row.callback_token, "v2")
+    assert fake.accepted() == 2 and len(_rows(project_id=pid, purpose="avatar")) == 1
+    assert _status(auth_client, pid)["latest_render"]["status"] == "completed"
+
+
+def test_a_lipsync_shot_edited_while_it_is_made_is_remade_once(auth_client, monkeypatch, live_video, clock):  # noqa: F811
+    from app import models
+    from app.db import SessionLocal
+
+    fake, pid = _talking(auth_client, monkeypatch, live_video, 9)
+    row = _rows(project_id=pid, purpose="avatar")[0]
+    with SessionLocal() as db:
+        db.get(models.VideoShot, row.ref_id).camera_direction = "slow push in"
+        db.commit()
+    for jid in ("v2", "v3"):
+        r = next(r for r in _rows(project_id=pid, purpose="avatar") if r.provider_job_id == jid)
+        fake.finish(jid)
+        _hook(auth_client, r.callback_token, jid)
+    assert fake.accepted() == 3 and _status(auth_client, pid)["latest_render"]["status"] == "completed"
+
+
+# ---------- host re-check ----------
+
+
+def test_a_silent_projects_waiting_lipsync_isnt_asked_for_again_and_again(auth_client, monkeypatch, live_video,  # noqa: F811
+                                                                           clock):
+    from app import models
+    from app.db import SessionLocal
+
+    fake, pid = _talking(auth_client, monkeypatch, live_video, 1)
+    row = _rows(project_id=pid, purpose="avatar")[0]
+    with SessionLocal() as db:  # as a re-roll with no voiceover to follow stores it
+        j = db.get(models.VideoJob, row.id)
+        p = db.get(models.VideoProject, pid)
+        j.render_id, p.voiceover_mode = None, "silent"
+        j.context_json = {**j.context_json, "after": "none", "asked_at": ""}
+        db.commit()
+    monkeypatch.setattr("app.services.fingerprints.voice_fingerprint", lambda db, project: "")
+    clock(times=6)
+    assert len(_rows(project_id=pid)) == 1 and _rows(id=row.id)[0].status == "submitted"
+
+
+def test_a_clip_asked_for_again_keeps_the_time_it_has_waited(auth_client, live_video, clock):  # noqa: F811
+    from app import models
+    from app.db import SessionLocal
+
+    _, pid = _render(auth_client, live_video)
+    old = _rows(project_id=pid)[1]
+    clock(times=5)
+    with SessionLocal() as db:
+        db.get(models.VideoShot, old.ref_id).prompt = "a green door"
+        db.commit()
     clock()
-    assert [_rows(id=i)[0].status for i in ids[1:]] == ["failed", "submitted"]
+    new = _rows(project_id=pid, ref_id=old.ref_id)[-1]
+    assert new.id != old.id
+    assert new.context_json["credit_wait"]["since"] == old.context_json["credit_wait"]["since"]
+
+
+def test_room_for_several_is_used_at_once(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+    ids = _studio(12)
+    fake.slots = 8
+    fake.finish("v1")
+    clock(times=2)
+    assert sum(_sent(ids)) == 9 and fake.accepted() == 9  # v1 and eight more
+    n = len(fake.posts)
+    clock(times=4)
+    assert len(fake.posts) == n  # then quiet: one refusal ended the round
+
+
+def test_with_nothing_of_ours_running_it_tries_every_minute(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+    fake.jobs["v90"] = "in_progress"  # another app on the account
+    ids = _studio(1)
+    n = len(fake.posts)
+    clock(times=60 // STEP + 2)
+    assert len(fake.posts) == n + 1
+    fake.jobs["v90"] = "completed"
+    clock(times=60 // STEP + 2)
+    assert _sent(ids) == [True]
+
+
+def test_a_clips_first_real_send_is_never_its_last(auth_client, live_video, clock):  # noqa: F811
+    FakeOpenRouter(live_video, 1)
+    ids = _studio(3)
+    assert _rows(id=ids[2])[0].context_json["credit_wait"]["tried"] is False
+    clock(seconds=46 * 60)
+    # The second was refused once before, so this was its last try; the
+    # third had never been sent.
+    assert _rows(id=ids[1])[0].status == "failed"
+    third = _rows(id=ids[2])[0]
+    assert third.status == "submitted" and third.context_json["credit_wait"]["tried"] is True
+
+
+def test_regenerate_clip_only_can_be_cancelled_while_it_waits(auth_client, live_video, clock, monkeypatch):  # noqa: F811
+    fake, pid, shot, _ = _rerolled(auth_client, live_video, monkeypatch, recompose=False)
+    said = auth_client.post(f"/api/projects/{pid}/cancel").json()
+    assert said["action"] == "released"
+    fake.finish("v1")
+    clock(times=5)
+    assert fake.accepted() == 1 and _clip_of(shot["id"])[0] == "completed"
+    assert _status(auth_client, pid)["project_status"] == "completed"
+
+
+def test_a_cancel_while_a_bulk_reroll_is_sending_stops_it(auth_client, live_video, clock, monkeypatch):  # noqa: F811
+    from app.db import SessionLocal
+    from app.services import pipeline
+
+    fake, pid, *_ = _rerolled(auth_client, live_video, monkeypatch)
+    auth_client.post(f"/api/projects/{pid}/cancel")
+    shots = [s["id"] for s in _status(auth_client, pid)["shots"] if s["shot_type"] != "end_card"]
+    real, asked = pipeline._submit_regen, []
+
+    def submit(db, project, shot, *, after):
+        asked.append(shot.id)
+        real(db, project, shot, after=after)
+        assert auth_client.post(f"/api/projects/{pid}/cancel").json()["action"] == "released"
+
+    monkeypatch.setattr(pipeline, "_submit_regen", submit)
+    with SessionLocal() as db:
+        pipeline.regenerate_shots_bulk(db, pid, shots)
+    assert asked == shots[:1] and _status(auth_client, pid)["project_status"] == "completed"
+    fake.finish("v1")
+    clock(times=5)
+    assert fake.accepted() == 1
+
+
+def test_cancelling_a_second_reroll_still_gives_the_first_clip_back(auth_client, live_video, clock, monkeypatch):  # noqa: F811
+    from app.db import SessionLocal
+    from app.services import pipeline
+
+    fake, pid, shot, _ = _rerolled(auth_client, live_video, monkeypatch)
+    before = shot["clip_path"] if "clip_path" in shot else None
+    with SessionLocal() as db:
+        pipeline.regenerate_shot(db, pid, shot["id"])
+    auth_client.post(f"/api/projects/{pid}/cancel")
+    status, path = _clip_of(shot["id"])
+    assert status == "completed" and path and (before is None or path == before)
+
+
+def test_cancel_frees_the_project_beside_a_cancelled_renders_clip(auth_client, live_video, clock, monkeypatch):  # noqa: F811
+    from app import models
+    from app.db import SessionLocal
+
+    fake, pid, shot, row = _rerolled(auth_client, live_video, monkeypatch)
+    with SessionLocal() as db:
+        r = models.Render(project_id=pid, status="cancelled")
+        db.add(r)
+        db.flush()
+        db.add(models.VideoJob(purpose="shot", ref_id=0, project_id=pid, provider="openrouter", status="submitted",
+                               provider_job_id="v1", render_id=r.id, deadline_at=row.deadline_at))
+        db.commit()
+    auth_client.post(f"/api/projects/{pid}/cancel")
+    assert _status(auth_client, pid)["project_status"] == "completed"
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(504, text="gateway"), httpx.Response(524, text="origin"),
+                                    httpx.Response(200, text="<html>"), httpx.Response(202, json={"status": "ok"})])
+def test_an_answer_that_leaves_it_open_is_never_followed_by_a_second_buy(auth_client, monkeypatch, live_video,  # noqa: F811
+                                                                         clock, answer):
+    fake, pid = _talking(auth_client, monkeypatch, live_video, 1)
+    row = _rows(project_id=pid, purpose="avatar")[0]
+    fake.finish("v1")
+    fake.answer = answer
+    clock()
+    assert _rows(id=row.id)[0].status == "sending"
+    n = len(fake.posts)
+    clock(times=5)
+    assert len(fake.posts) == n and _rows(project_id=pid, purpose="shot") == []
+    assert _hook(auth_client, row.callback_token, "v2").status_code == 204
+    assert _rows(id=row.id)[0].status == "completed"
+
+
+def test_a_plain_server_error_still_just_fails(auth_client, live_video, clock):  # noqa: F811
+    fake = FakeOpenRouter(live_video, 1)
+    ids = _studio(2)
+    fake.finish("v1")
+    fake.answer = httpx.Response(503, text="down")
+    clock()
+    assert _rows(id=ids[1])[0].status == "failed"

@@ -187,6 +187,8 @@ def from_response(r: httpx.Response, what: str = "the clip") -> OpenRouterError:
         return OpenRouterError(f"The video model didn't accept a setting for {what}: {detail}",
                                status_code=status, kind=PARAM, reason=reason, param=param, what=what)
     if status in (408, 425, 429) or status >= 500:
+        if status in GATEWAY and what != "the job":
+            return no_answer(f"answered HTTP {status}", what, status)
         return OpenRouterError(f"OpenRouter is busy or down (HTTP {status}); {what} can be tried again.",
                                status_code=status, kind=TRANSIENT, reason=reason, what=what)
     text = {401: "OpenRouter refused the API key. Check it in Settings.",
@@ -200,13 +202,31 @@ def from_transport(e: Exception, what: str = "the clip") -> OpenRouterError:
     means nothing was sent; after that OpenRouter may have taken the job."""
     sent = not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
     if not sent:
-        text = f"OpenRouter couldn't be reached; {what} can be tried again."
-    else:
-        how = "didn't answer in time" if isinstance(e, httpx.TimeoutException) else "dropped the connection"
-        text = f"OpenRouter {how}; {what} may have started at OpenRouter, so check before trying again."
-    err = OpenRouterError(text, status_code=0, kind=TRANSIENT, what=what)
-    err.unknown = sent
+        return OpenRouterError(f"OpenRouter couldn't be reached; {what} can be tried again.", status_code=0,
+                               kind=TRANSIENT, what=what)
+    return no_answer("didn't answer in time" if isinstance(e, httpx.TimeoutException) else "dropped the connection",
+                     what)
+
+
+# A gateway gave up on OpenRouter, which may have taken the request.
+GATEWAY = frozenset({502, 504, 520, 522, 524})
+
+
+def no_answer(how: str, what: str = "the clip", status: int = 0) -> OpenRouterError:
+    """No usable answer to a request that did go out."""
+    err = OpenRouterError(f"OpenRouter {how}; {what} may have started at OpenRouter, so check before trying again.",
+                          status_code=status, kind=TRANSIENT, what=what)
+    err.unknown = True
     return err
+
+
+def accepted(r: httpx.Response, what: str = "the clip") -> dict:
+    """The job OpenRouter says it took. One without an id can't be read, but
+    was taken."""
+    data = _body_of(r)
+    if not data.get("id"):
+        raise no_answer("took the request but its answer couldn't be read", what, r.status_code)
+    return data
 
 
 # Set while clips wait in line for credit (video_jobs.submit): a new request

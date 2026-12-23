@@ -57,8 +57,12 @@ COMPLETING_STALE_SECONDS = 600
 # credit. The clip waits in line until one of ours finishes, or this long at
 # the front of the line, then is sent again. Refused for the same reason (which
 # starts and costs nothing), it goes on waiting; after CREDIT_LINE_MAX in all,
-# its next send is the last.
+# its next send is the last (never its first). Each clip accepted lets the next
+# one try at once, until one is refused.
 IN_FLIGHT_WAIT_SECONDS = 300
+# The same, when nothing of ours is running: another app on the account holds
+# the credit, and only trying again can tell when it's back.
+OTHERS_WAIT_SECONDS = 60
 IN_FLIGHT_POLL_SECONDS = 15
 POLL_AT_ONCE = 10
 CREDIT_LINE_MAX = timedelta(minutes=45)
@@ -152,7 +156,7 @@ def submit(
         submitted = start(callback_url(job.callback_token) if use_hook else None)
     except OpenRouterError as e:
         if e.in_flight and e.request:
-            return _wait_for_credit(db, job, e.request, model)
+            return _wait_for_credit(db, job, e.request, model, tried=not hold.get())
         if e.unknown:
             job.provider, job.model = "openrouter", model
             return _wait_for_answer(db, job)
@@ -213,8 +217,8 @@ def _submit_failed(db: Session, job: models.VideoJob, e: Exception, provider_lab
 # it. Its webhook still completes it.
 #
 # Several clips wait in line, oldest first, and a new clip joins the end
-# unsent. One finished job frees credit for one clip: the first in line takes
-# it, and the others stop counting it.
+# unsent. Only the first in line watches for freed credit; once it is taken,
+# the next one tries, until one is refused.
 
 
 def _waiting():
@@ -234,7 +238,14 @@ def _line(db: Session) -> list[models.VideoJob]:
     return [j for j in db.query(models.VideoJob).filter(_waiting()).order_by(models.VideoJob.id) if is_waiting(j)]
 
 
-def _wait_for_credit(db: Session, job: models.VideoJob, request: dict, model: str) -> models.VideoJob:
+def keep_waiting_time(job: models.VideoJob, wait: dict) -> None:
+    """`job` stands in for a clip that had waited since wait["since"]."""
+    if is_waiting(job) and wait.get("since"):
+        job.context_json = {**job.context_json, _WAIT: {**job.context_json[_WAIT], "since": wait["since"]}}
+
+
+def _wait_for_credit(db: Session, job: models.VideoJob, request: dict, model: str, *,
+                     tried: bool) -> models.VideoJob:
     log.info("video job %s: OpenRouter credit held by in-flight jobs; waiting, then sending once more", job.id)
     now = _now()
     job.provider, job.model = "openrouter", str(request.get("model") or model)
@@ -245,7 +256,7 @@ def _wait_for_credit(db: Session, job: models.VideoJob, request: dict, model: st
         done, running = _finished_at_openrouter(db)
         seen = {"running": sorted(running), "known": sorted(done)}
     job.context_json = {**(job.context_json or {}), "waited_for_credit": True, _REQUEST: request,
-                        _WAIT: {"since": now.isoformat(), **seen}}
+                        _WAIT: {"since": now.isoformat(), "tried": tried, **seen}}
     job.next_check_at = now + timedelta(seconds=IN_FLIGHT_POLL_SECONDS)
     db.commit()
     _show_wait(db, job, WAITING_FOR_CREDIT)
@@ -314,63 +325,64 @@ def _finished_at_openrouter(db: Session, known: frozenset = frozenset()) -> tupl
     return done, running
 
 
-def _freed(db: Session, wait: dict) -> tuple[Optional[int], dict]:
-    """(a job that has given its credit back since the wait began or None,
-    the wait as seen now). Only a job seen running counts: one that had
-    already finished freed nothing for this 402."""
+def _freed(db: Session, wait: dict) -> tuple[bool, dict]:
+    """(whether a job has given its credit back since the wait began, the
+    wait as seen now). Only a job seen running counts: one that had already
+    finished freed nothing for this 402."""
     seen, known = set(wait.get("running") or []), set(wait.get("known") or [])
-    done = set()
-    for j in db.query(models.VideoJob).filter(models.VideoJob.id.in_(list(seen))).all():
-        # Settled here already. (One failed at our own deadline may still be
-        # running, and holding its credit, at OpenRouter.)
-        if j.status not in ACTIVE and "late_until" not in (j.context_json or {}):
-            done.add(j.id)
+    # Settled here already. (One failed at our own deadline may still be
+    # running, and holding its credit, at OpenRouter.)
+    done = {j.id for j in db.query(models.VideoJob).filter(models.VideoJob.id.in_(list(seen)))
+            if j.status not in ACTIVE and "late_until" not in (j.context_json or {})}
     if not done:
         finished, running = _finished_at_openrouter(db, frozenset(known))
         done = finished & seen
         known |= finished - seen  # first seen already finished: never counts
-        seen |= running
-    return (min(done) if done else None), {**wait, "running": sorted(seen), "known": sorted(known)}
+        seen = (seen | running) - done
+    return bool(done), {**wait, "running": sorted(seen - done), "known": sorted(known)}
 
 
 def _wait_step(db: Session, job: models.VideoJob) -> str:
-    """One look at a waiting clip: drop it, keep it waiting, or send it."""
+    """One look at a waiting clip: drop it, keep it waiting, or send it. Sent,
+    the next in line tries at once, until one isn't taken: a refusal costs
+    nothing, and there may be room for several."""
+    out = _wait_once(db, job)
+    sent = out
+    while sent == "sent":
+        line = _line(db)
+        if not line:
+            break
+        sent = _wait_once(db, line[0], now=True)
+    return out
+
+
+def _wait_once(db: Session, job: models.VideoJob, *, now: bool = False) -> str:
     if not _still_wanted(db, job):
         return drop_waiting(db, job)
+    wait = dict((job.context_json or {})[_WAIT])
     if job.purpose in ("shot", "avatar"):
         from . import pipeline
 
         if pipeline.waiting_clip_outdated(db, job):
             # Its shot was edited: what it asks for would be bought for nothing.
             if drop_waiting(db, job, "The shot was changed while it waited; asked for again.", tell=False) == "dropped":
-                pipeline.make_waiting_clip_again(db, job)
+                pipeline.make_waiting_clip_again(db, job, wait)
             return "replaced"
-    now = _now()
-    wait = dict((job.context_json or {})[_WAIT])
-    last = now >= datetime.fromisoformat(wait["since"]) + CREDIT_LINE_MAX
-    due = last
+    at = _now()
+    over = at >= datetime.fromisoformat(wait["since"]) + CREDIT_LINE_MAX
+    due = now or over
     line = _line(db)
-    freed = None
-    if line and line[0].id == job.id:
-        wait.setdefault("first_since", now.isoformat())
+    if line and line[0].id == job.id and not due:
+        wait.setdefault("first_since", at.isoformat())
         freed, wait = _freed(db, wait)
-        due = due or now >= datetime.fromisoformat(wait["first_since"]) + timedelta(
-            seconds=IN_FLIGHT_WAIT_SECONDS)
-    if freed is None and not due:
+        every = IN_FLIGHT_WAIT_SECONDS if wait["running"] else OTHERS_WAIT_SECONDS
+        due = freed or at >= datetime.fromisoformat(wait["first_since"]) + timedelta(seconds=every)
+    if not due:
         job.context_json = {**(job.context_json or {}), _WAIT: wait}
-        job.next_check_at = now + timedelta(seconds=IN_FLIGHT_POLL_SECONDS)
+        job.next_check_at = at + timedelta(seconds=IN_FLIGHT_POLL_SECONDS)
         db.commit()
         return "waiting"
-    if freed is not None:
-        # That credit is this clip's: nobody else in line counts it.
-        for other in line[1:]:
-            w = dict(other.context_json[_WAIT])
-            if freed in (w.get("running") or []):
-                w["running"] = [i for i in w["running"] if i != freed]
-                w["known"] = sorted({*(w.get("known") or []), freed})
-                other.context_json = {**other.context_json, _WAIT: w}
-        db.commit()
-    return _send_waiting(db, job, last=last)
+    return _send_waiting(db, job, last=over and bool(wait.get("tried")))
 
 
 def _send_waiting(db: Session, job: models.VideoJob, *, last: bool = False) -> str:
@@ -408,7 +420,7 @@ def _send_waiting(db: Session, job: models.VideoJob, *, last: bool = False) -> s
             db.execute(update(J).where(J.id == job_id, J.status == "sending").values(
                 status="submitted", updated_at=_now(), next_check_at=_now() + timedelta(seconds=IN_FLIGHT_POLL_SECONDS),
                 context_json={**{k: v for k, v in ctx.items() if k != _SENDING}, _REQUEST: request,
-                              _WAIT: {"since": since, "running": sorted(running), "known": sorted(done)}}))
+                              _WAIT: {"since": since, "tried": True, "running": sorted(running), "known": sorted(done)}}))
             db.commit()
             return "waiting"
         _show_wait(db, job, "")
@@ -443,6 +455,12 @@ def _fail_line(db: Session, e: Exception) -> None:
     """The credit has really run out (or the key's limit): every clip in line
     would only be refused the same, minutes apart. All fail now."""
     for job in _line(db):
+        taken = db.execute(update(models.VideoJob).where(models.VideoJob.id == job.id, _waiting())
+                           .values(status="running", updated_at=_now()))  # ours, for fail(): not one being sent
+        db.commit()
+        if taken.rowcount != 1:
+            continue
+        db.refresh(job)
         _show_wait(db, job, "")
         job.context_json = {**{k: v for k, v in job.context_json.items() if k not in (_WAIT, _REQUEST)},
                             "error": e.fields()}
@@ -903,11 +921,17 @@ def pending_for(db: Session, *, project_id: int,
     Hook-lab clips (HOOK_PURPOSES) only when asked for: they never feed a
     storyboard compose or recompose, so waiting on them there would leave
     a re-roll's recompose waiting with nothing to wake it."""
+    return len(pending(db, project_id=project_id, purposes=purposes))
+
+
+def pending(db: Session, *, project_id: int,
+            purposes: tuple[str, ...] = ("shot", "avatar")) -> list[models.VideoJob]:
+    """The clips pending_for counts."""
     return (db.query(models.VideoJob)
             .filter(models.VideoJob.project_id == project_id,
                     models.VideoJob.purpose.in_(purposes),
                     still_in_progress())
-            .count())
+            .all())
 
 
 def waiting_for(db: Session, *, project_id: int,

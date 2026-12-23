@@ -250,7 +250,7 @@ class OpenRouterVideoProvider(VideoProvider):
                 r = client.post(f"{self._base}/videos", headers=self._headers(), json=body)
             if r.status_code >= 400:
                 raise errors.from_response(r)
-            return r.json()
+            return errors.accepted(r)
 
     def poll(self, job: SubmittedJob) -> JobStatus:
         url = job.polling_url or f"{self._base}/videos/{job.job_id}"

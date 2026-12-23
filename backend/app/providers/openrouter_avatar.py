@@ -69,7 +69,7 @@ class OpenRouterAvatarProvider:
                     if err.in_flight:
                         err.request = dict(body)
                     raise err
-                job = r.json()
+                job = errors.accepted(r, "the talking-head clip")
         except httpx.TransportError as e:
             raise errors.from_transport(e, "the talking-head clip") from None
         jid = str(job.get("id") or "")

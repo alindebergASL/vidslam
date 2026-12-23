@@ -539,7 +539,7 @@ function Inner() {
         )}
 
       {/* A re-roll not sent yet: Cancel puts the clip it was to replace back. */}
-      {project.status === "regenerating" &&
+      {project.status !== "generating" &&
         (!render || ["completed", "failed", "cancelled", "expired"].includes(render.status)) &&
         project.shots.some(waitsForCredit) && (
           <div className="card p-3 mb-6 flex items-center gap-3 text-sm" role="status">
