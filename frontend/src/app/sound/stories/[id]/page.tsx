@@ -10,6 +10,7 @@ import { useToast } from "@/components/Toaster";
 import { BackgroundPanel } from "@/components/sound/BackgroundPanel";
 import { ClipsPanel } from "@/components/sound/ClipsPanel";
 import { RenderPanel } from "@/components/sound/RenderPanel";
+import { VideoPanel } from "@/components/sound/VideoPanel";
 import { VoicesPanel } from "@/components/sound/VoicesPanel";
 import {
   DiffView,
@@ -428,6 +429,8 @@ function Inner() {
       <ClipsPanel story={story} dirty={dirty} onChanged={reload} />
 
       <RenderPanel story={story} dirty={dirty} onChanged={reload} />
+
+      <VideoPanel story={story} />
 
       <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
         <aside className="flex flex-col gap-4">

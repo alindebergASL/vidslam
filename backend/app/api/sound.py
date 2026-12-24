@@ -55,6 +55,7 @@ from ..schemas.sound import (
     ResumeIn,
     StoryCreate,
     StoryUpdate,
+    StoryVideoIn,
     WriteIn,
 )
 from ..services import (
@@ -68,6 +69,7 @@ from ..services import (
     sound_studio,
     spend,
     story_script,
+    story_video,
 )
 from ..services.ratelimit import rate_limit
 from ..services.safety import UnsafeScriptError
@@ -787,6 +789,27 @@ def render_chapters(story_id: int, render_id: int, db: Session = Depends(get_db)
     story = db.get(models.SoundStory, story_id)
     return FileResponse(str(path), media_type="text/plain; charset=utf-8",
                         filename=audio_mix.ascii_slug(story.title if story else "") + "-chapters.txt")
+
+
+# ---------- its video (free) ----------
+
+
+@router.get("/stories/{story_id}/video")
+def story_video_state(story_id: int, db: Session = Depends(get_db)) -> dict:
+    """Whether the story's video can be made now, its chapters with their
+    pictures, and the newest video."""
+    return story_video.state(db, _get(db, story_id))
+
+
+@router.post("/stories/{story_id}/video", status_code=202, dependencies=RENDER_DEPS)
+def make_story_video(story_id: int, body: StoryVideoIn, db: Session = Depends(get_db)) -> dict:
+    """Make the video of the story's finished render from pictures already
+    made. A job on this server: it makes no paid call."""
+    try:
+        return story_video.start(db, _get(db, story_id), [p.model_dump() for p in body.pictures],
+                                 body.dark_after_minutes)
+    except story_video.Refused as e:
+        raise HTTPException(e.status, str(e)) from e
 
 
 # ---------- the sound effects tool and the library ----------

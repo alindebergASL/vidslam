@@ -17,7 +17,7 @@ from ..services import content_mode, pipeline, storage
 from ..services.ratelimit import rate_limit
 from ..services.spend import budget_guard
 from .auth import require_auth
-from .projects import refuse_while_busy
+from .projects import refuse_ambient, refuse_while_busy
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 settings = get_settings()
@@ -205,6 +205,7 @@ def generate_music(
         # cut to the provider's longest track): the Ambient page makes it.
         raise HTTPException(409, f"This is an Ambient scene: make its music on the Ambient page "
                                  f"(POST /api/ambient/{project_id}/music).")
+    refuse_ambient(project)  # a story's video: its sound is the story's
     try:
         pipeline.generate_music_for_project(
             db, project_id, prompt=body.prompt, duration_seconds=body.duration_seconds

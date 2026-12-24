@@ -38,7 +38,7 @@ export function UseInProjectDialog({ job, onClose }: { job: StudioJob; onClose: 
     api
       .listProjects()
       .then((list) =>
-        setProjects(list.filter((p) => p.mode !== "ambient_loop").sort((a, b) => b.id - a.id))
+        setProjects(list.filter((p) => p.mode !== "ambient_loop" && p.mode !== "story_video").sort((a, b) => b.id - a.id))
       )
       .catch((e) => {
         setProjects([]);

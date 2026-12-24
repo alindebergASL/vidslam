@@ -98,6 +98,10 @@ function Inner() {
         router.replace(`/ambient/${projectId}`);
         return;
       }
+      if (p.mode === "story_video") {
+        router.replace(`/projects/${projectId}/render`); // no shots or openings to work on
+        return;
+      }
       const l = await api.hookLab(projectId);
       setProject(p);
       setLab(l);

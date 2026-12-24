@@ -36,7 +36,11 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
   const [privacy, setPrivacy] = useState<"private" | "unlisted" | "public">("private");
   const [schedule, setSchedule] = useState("");
   const [synthetic, setSynthetic] = useState(true);
-  const [kids, setKids] = useState(false);
+  // null: not answered yet. A story's video asks (it is never guessed), and
+  // so does any video whose draft couldn't be loaded.
+  const [kids, setKids] = useState<boolean | null>(null);
+  const [askKids, setAskKids] = useState(false);
+  const [notes, setNotes] = useState<string[]>([]);
   const [thumb, setThumb] = useState(true);
   // Set when the backend refused a second upload of this render (409): holds
   // its plain-language question until the user confirms or cancels.
@@ -66,6 +70,8 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
     setOpen(false);
     setDupPrompt(null);
     setUploadAgain(false);
+    setKids(null);
+    setNotes([]);
     api.youtubeStatus().then(setYt).catch(() => setYt(null));
     loadJobs();
     // This render's own script and opening (a hook-lab opening has its own).
@@ -77,7 +83,11 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
       setCategory(m.category_id);
       setSynthetic(m.contains_synthetic_media);
       setKids(m.made_for_kids);
-    }).catch(() => {});
+      setAskKids(m.made_for_kids === null);
+      setNotes(m.notes ?? []);
+    }).catch(() => {
+      if (shownRender.current === renderId) setAskKids(true);
+    });
   }, [projectId, renderId, loadJobs]);
 
   const active = jobs.some((j) => j.status === "queued" || j.status === "uploading");
@@ -98,6 +108,7 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
   const inFlight = jobs.find((j) => j.state === "uploading" || j.status === "queued");
 
   const submit = async (confirmDuplicate = false) => {
+    if (kids === null) return;
     setBusy(true);
     try {
       await api.publishYouTube(renderId, {
@@ -206,6 +217,11 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
                 : "This version is already uploading to YouTube. Uploading again makes a separate video."}
             </p>
           )}
+          {notes.map((n) => (
+            <p key={n} className="text-xs text-amber-200 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2">
+              {n}
+            </p>
+          ))}
           <div>
             <label className="label" htmlFor={`t-${renderId}`}>Title · {title.length}/100</label>
             <input id={`t-${renderId}`} className="input" maxLength={100} value={title} onChange={(e) => setTitle(e.target.value)} />
@@ -254,10 +270,30 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
               </span>
             </label>
             {!synthetic && <p className="text-[11px] text-amber-200 ml-6">Only untick this if the video isn&apos;t realistic AI content.</p>}
-            <label className="flex items-center gap-2">
-              <input type="checkbox" className="accent-iris" checked={kids} onChange={(e) => setKids(e.target.checked)} />
-              Made for kids
-            </label>
+            {askKids ? (
+              <fieldset>
+                <legend className="mb-1">
+                  Is this video made for kids?{" "}
+                  <span className="text-ink-400 text-xs">
+                    (YouTube asks. Yes turns off comments and notifications for it.)
+                  </span>
+                </legend>
+                <div className="flex gap-4">
+                  {([["Yes, it's for kids", true], ["No, it isn't", false]] as const).map(([label, value]) => (
+                    <label key={label} className="flex items-center gap-2">
+                      <input type="radio" name={`kids-${renderId}`} className="accent-iris" checked={kids === value}
+                             onChange={() => setKids(value)} />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            ) : (
+              <label className="flex items-center gap-2">
+                <input type="checkbox" className="accent-iris" checked={!!kids} onChange={(e) => setKids(e.target.checked)} />
+                Made for kids
+              </label>
+            )}
             <label className="flex items-center gap-2">
               <input type="checkbox" className="accent-iris" checked={thumb} onChange={(e) => setThumb(e.target.checked)} />
               Use this render&apos;s thumbnail <span className="text-ink-400 text-xs">(custom thumbnails need a verified channel)</span>
@@ -276,8 +312,8 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
               </div>
             </div>
           ) : (
-            <button type="button" className="btn-primary w-full disabled:opacity-50" disabled={busy || !title.trim()} onClick={() => submit()}>
-              {busy ? "Queuing…" : schedule ? "Upload & schedule" : `Upload as ${privacy}`}
+            <button type="button" className="btn-primary w-full disabled:opacity-50" disabled={busy || !title.trim() || kids === null} onClick={() => submit()}>
+              {busy ? "Queuing…" : kids === null ? "Say if it's made for kids first" : schedule ? "Upload & schedule" : `Upload as ${privacy}`}
             </button>
           )}
         </div>

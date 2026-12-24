@@ -84,7 +84,7 @@ def _project(db: Session, project_id: int) -> models.VideoProject:
     project = db.get(models.VideoProject, project_id)
     if project is None:
         raise HTTPException(404, "project not found")
-    if project.mode == "ambient_loop":
+    if project.mode in ("ambient_loop", "story_video"):
         raise HTTPException(409, "Other openings work on storyboard videos only.")
     return project
 

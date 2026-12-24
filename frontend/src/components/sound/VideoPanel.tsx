@@ -1,0 +1,253 @@
+"use client";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { PicturePicker } from "@/components/ambient/ScenePicture";
+import { useEvents } from "@/components/NotificationsProvider";
+import { fmtClock } from "@/components/sound/RenderPanel";
+import { useToast } from "@/components/Toaster";
+import { api, errorText, type SoundStory, type StoryVideo } from "@/lib/api";
+import { usePoll } from "@/lib/usePoll";
+
+type Pick = { kind: "studio" | "asset"; id: number; url: string };
+
+const DARK_DEFAULT = 10;
+
+/**
+ * The finished story as a video: a picture for the first chapter, and for any
+ * other chapter that should look different, from pictures already made. Free,
+ * and made on the server, so the page can be left meanwhile.
+ */
+export function VideoPanel({ story }: { story: SoundStory }) {
+  const toast = useToast();
+  const [data, setData] = useState<StoryVideo | null>(null);
+  const [picks, setPicks] = useState<Record<number, Pick>>({});
+  const [dark, setDark] = useState(false);
+  const [darkAfter, setDarkAfter] = useState(String(DARK_DEFAULT));
+  const [choosing, setChoosing] = useState<number | null>(null);
+  const [sending, setSending] = useState(false);
+  // The server's last choices fill the form once; after that it is the person's.
+  const filled = useRef(false);
+
+  const seq = useRef(0);
+  const load = useCallback(async () => {
+    const n = ++seq.current;
+    try {
+      const v = await api.storyVideo(story.id);
+      if (n !== seq.current) return;
+      setData(v);
+      if (!filled.current && v.chapters.length > 0) {
+        filled.current = true;
+        setPicks(
+          Object.fromEntries(
+            v.chapters.flatMap((c) =>
+              c.picture ? [[c.index, { ...c.picture, url: api.renderFileUrl(c.picture.url) }]] : []
+            )
+          )
+        );
+        setDark(v.dark_after_minutes != null);
+        setDarkAfter(String(v.dark_after_minutes ?? DARK_DEFAULT));
+      }
+    } catch {
+      /* the editor shows its own errors */
+    }
+  }, [story.id]);
+
+  useEffect(() => {
+    load();
+  }, [load, story.status, story.updated_at]);
+
+  const poke = usePoll(load, { enabled: !!data?.busy, interval: 3000 });
+  useEvents(
+    (ev) => ev.kind === "render" && data?.project_id != null && ev.project_id === data.project_id,
+    () => poke()
+  );
+
+  if (!data) return null;
+
+  const chapters = data.chapters;
+  const chosen = chapters.filter((c) => picks[c.index]);
+  const minutes = Number(darkAfter);
+  const minutesOk = !dark || (Number.isInteger(minutes) && minutes >= 1 && minutes <= 600);
+  const many = chapters.length > 1;
+
+  /** What a chapter shows: its own picture, else the one before it (and
+   *  before the first one chosen, that one). */
+  const shown = (i: number): Pick | null => {
+    for (let k = i; k >= 0; k--) if (picks[chapters[k].index]) return picks[chapters[k].index];
+    return chosen[0] ? picks[chosen[0].index] : null;
+  };
+
+  const make = async () => {
+    setSending(true);
+    try {
+      await api.makeStoryVideo(story.id, {
+        pictures: chosen.map((c) => ({ chapter: c.index, kind: picks[c.index].kind, id: picks[c.index].id })),
+        dark_after_minutes: dark ? minutes : null,
+      });
+    } catch (e) {
+      toast.error(errorText(e, "The video couldn't be started"));
+    } finally {
+      setSending(false);
+      load();
+    }
+  };
+
+  const cancel = async () => {
+    if (data.project_id == null) return;
+    try {
+      await api.cancelRender(data.project_id);
+      toast.success("Cancelled");
+    } catch (e) {
+      toast.error(errorText(e, "It couldn't be cancelled"));
+    } finally {
+      load();
+    }
+  };
+
+  return (
+    <section className="card p-3 mb-4" aria-labelledby="video-h" id="video">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 id="video-h" className="text-sm font-semibold">
+            Video
+          </h2>
+          <p className="text-xs text-ink-400">
+            Puts your pictures under the finished story, ready for YouTube. Free: it uses pictures you already have.
+          </p>
+        </div>
+        {data.busy ? (
+          <button type="button" className="btn-ghost" onClick={cancel}>
+            Cancel
+          </button>
+        ) : (
+          chapters.length > 0 && (
+            <button
+              type="button"
+              className={data.video && !data.video.outdated ? "btn-ghost" : "btn-primary"}
+              disabled={sending || !!data.blocked || chosen.length === 0 || !minutesOk}
+              onClick={make}
+            >
+              {sending ? "Starting…" : data.video ? "Make it again ($0)" : "Make video ($0)"}
+            </button>
+          )
+        )}
+      </div>
+
+      {data.blocked && !data.busy && (
+        <p className="mt-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+          {data.blocked}
+        </p>
+      )}
+      {data.busy && (
+        <p className="mt-3 text-sm text-ink-200" aria-live="polite">
+          Making the video… It takes a few minutes, and you can leave this page.
+        </p>
+      )}
+      {data.error && (
+        <p className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          The last video wasn&apos;t made: {data.error}
+        </p>
+      )}
+
+      {data.video && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <img
+            src={api.renderThumb(data.video.render_id)}
+            alt=""
+            className="h-16 aspect-video rounded-md object-cover bg-ink-800"
+          />
+          <div className="text-xs text-ink-300">
+            <Link href={`/projects/${data.project_id}/render?id=${data.video.render_id}`} className="btn-primary text-sm">
+              Watch and publish
+            </Link>
+            {data.video.outdated && <p className="mt-2">Made from an earlier version of the story.</p>}
+          </div>
+        </div>
+      )}
+
+      {chapters.length > 0 && !data.busy && (
+        <>
+          {many && (
+            <p className="mt-3 text-xs text-ink-300">
+              One picture is enough for the whole story. Give a chapter its own and the video changes to it there.
+            </p>
+          )}
+          <ol className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+            {chapters.map((c, i) => {
+              const own = picks[c.index];
+              const pic = shown(i);
+              return (
+                <li key={c.index} className="flex items-center gap-3 rounded-lg border border-ink-800 p-2">
+                  <button
+                    type="button"
+                    onClick={() => setChoosing(c.index)}
+                    className="shrink-0 h-14 aspect-video rounded-md overflow-hidden bg-ink-800 border border-ink-700 hover:border-iris/60 text-[11px] text-ink-300"
+                    aria-label={`${own ? "Change" : "Choose"} the picture for ${c.title}`}
+                  >
+                    {pic ? (
+                      <img src={pic.url} alt="" className={`h-full w-full object-cover ${own ? "" : "opacity-40"}`} />
+                    ) : (
+                      "Choose"
+                    )}
+                  </button>
+                  <div className="min-w-0 text-xs">
+                    <div className="truncate text-ink-200" title={c.title}>
+                      {c.title}
+                    </div>
+                    <div className="text-ink-400 tabular-nums">{fmtClock(c.start)}</div>
+                    <div className="mt-0.5 flex gap-3">
+                      <button type="button" className="underline text-ink-300" onClick={() => setChoosing(c.index)}>
+                        {own ? "Change" : "Choose"}
+                      </button>
+                      {own && (
+                        <button
+                          type="button"
+                          className="underline text-ink-400"
+                          onClick={() => setPicks(({ [c.index]: _gone, ...rest }) => rest)}
+                        >
+                          Remove
+                        </button>
+                      )}
+                      {!own && pic && <span className="text-ink-500">Same picture</span>}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-ink-200">
+            <label className="inline-flex items-center gap-2">
+              <input type="checkbox" className="accent-iris" checked={dark} onChange={(e) => setDark(e.target.checked)} />
+              Fade to a black screen after
+            </label>
+            <input
+              className="input w-16 py-1 text-xs"
+              inputMode="numeric"
+              aria-label="Minutes before the screen goes black"
+              value={darkAfter}
+              disabled={!dark}
+              onChange={(e) => setDarkAfter(e.target.value.replace(/\D/g, "").slice(0, 3))}
+            />
+            <span>minutes (good for falling asleep; the story plays on)</span>
+          </div>
+          {data.flagged > 0 && (
+            <p className="mt-2 text-xs text-amber-300">
+              {data.flagged} clip{data.flagged === 1 ? "" : "s"} marked to check {data.flagged === 1 ? "is" : "are"} in
+              this story. Listen to {data.flagged === 1 ? "it" : "them"} before you publish the video.
+            </p>
+          )}
+        </>
+      )}
+
+      {choosing !== null && (
+        <PicturePicker
+          onClose={() => setChoosing(null)}
+          onPick={(p) => {
+            setPicks((now) => ({ ...now, [choosing]: { kind: p.kind, id: p.id, url: p.url } }));
+            setChoosing(null);
+          }}
+        />
+      )}
+    </section>
+  );
+}

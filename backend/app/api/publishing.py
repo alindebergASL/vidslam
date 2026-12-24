@@ -36,7 +36,7 @@ class PublishOverviewItem(BaseModel):
     render_version_label: str = ""
     project_id: int
     project_title: str
-    project_kind: Literal["storyboard", "ambient"]
+    project_kind: Literal["storyboard", "ambient", "story"]
     project_url: str
     render_url: str
     title: str
@@ -74,7 +74,7 @@ class NotPostedItem(BaseModel):
     render_version_label: str = ""
     project_id: int
     project_title: str
-    project_kind: Literal["storyboard", "ambient"]
+    project_kind: Literal["storyboard", "ambient", "story"]
     project_url: str
     publish_url: str
     thumbnail_url: Optional[str]
@@ -106,7 +106,7 @@ class ResultRow(BaseModel):
     render_version_label: str = ""
     project_id: int
     project_title: str
-    project_kind: Literal["storyboard", "ambient"]
+    project_kind: Literal["storyboard", "ambient", "story"]
     project_url: str
     title: str
     external_url: str

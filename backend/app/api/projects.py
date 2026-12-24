@@ -37,15 +37,18 @@ from .auth import require_auth
 router = APIRouter(dependencies=[Depends(require_auth)])
 
 AMBIENT_REFUSED = "This is an Ambient scene: use the Ambient page"
+STORY_REFUSED = "This is a story's video: change it from the story, in Sound Studio"
 
 
 def refuse_ambient(project: Optional[models.VideoProject]) -> None:
     """409 for the storyboard tools (plan, render, re-roll, shot and take
-    edits) on an Ambient scene: its loop clip is a shot row too, and a
+    edits) on a story video, which has no shots, and on an Ambient scene: its loop clip is a shot row too, and a
     storyboard re-roll or recompose of it makes an unrelated clip and leaves
     the scene stuck. The Ambient page has its own routes for all of this."""
     if project is not None and project.mode == "ambient_loop":
         raise HTTPException(409, AMBIENT_REFUSED)
+    if project is not None and project.mode == "story_video":
+        raise HTTPException(409, STORY_REFUSED)
 
 
 def _apply_cast(db: Session, project: models.VideoProject, cast: list[CastMemberIn]) -> None:
@@ -217,6 +220,8 @@ def update_project(
     p = db.get(models.VideoProject, project_id)
     if p is None:
         raise HTTPException(404, "project not found")
+    if p.mode == "story_video":
+        raise HTTPException(409, STORY_REFUSED)
     _refuse_clip_changes_while_busy(db, p, body)
     _check_shown_words(p, body)
     if body.voiceover_source == "upload" != p.voiceover_source:

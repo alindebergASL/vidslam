@@ -451,7 +451,9 @@ export type Project = {
   id: number;
   title: string;
   original_script: string;
-  mode: "reel_montage" | "talking_head_beta" | "static_motion" | "ambient_loop";
+  mode: "reel_montage" | "talking_head_beta" | "static_motion" | "ambient_loop" | "story_video";
+  /** A story's video: its Sound Studio story (null once that is deleted). */
+  story_id?: number | null;
   aspect_ratio: string;
   target_duration_seconds: number;
   /** Newest completed render, for list thumbnails (GET /projects only). */
@@ -1223,7 +1225,10 @@ export type PublishMeta = {
   tags: string[];
   category_id: string;
   contains_synthetic_media: boolean;
-  made_for_kids: boolean;
+  /** null: not known, the person has to say (a story's video). */
+  made_for_kids: boolean | null;
+  /** Things to know before publishing this one. */
+  notes?: string[];
 };
 
 export type YouTubeStatus = {
@@ -1266,7 +1271,7 @@ export type PublishJob = {
 export type PublishState =
   | "uploading" | "published" | "scheduled" | "private" | "processing" | "removed" | "failed";
 
-export type ProjectKind = "storyboard" | "ambient";
+export type ProjectKind = "storyboard" | "ambient" | "story";
 
 export type PublishFilter = "all" | "scheduled" | "published" | "failed" | "uploading";
 
@@ -2115,6 +2120,28 @@ export type StoryRenderProgress = {
   blocks_total: number;
   /** The chapter being mixed (1-based). */
   chapter: number;
+};
+
+/** The video of a finished story: what it can be made of, and the newest one. */
+export type StoryVideo = {
+  project_id: number | null;
+  /** Why it can't be made now, in words; "" when it can. */
+  blocked: string;
+  busy: boolean;
+  chapters: {
+    index: number;
+    title: string;
+    start: number;
+    end: number;
+    /** Chosen last time and still there. `url` is a path on the API. */
+    picture: { kind: "studio" | "asset"; id: number; url: string } | null;
+  }[];
+  duration: number | null;
+  dark_after_minutes: number | null;
+  /** Clips marked to check that are in the story's render. */
+  flagged: number;
+  error: string;
+  video: { render_id: number; created_at: string; outdated: boolean } | null;
 };
 
 export type StoryRenders = {
@@ -3177,6 +3204,18 @@ export const api = {
       { method: "POST", body: JSON.stringify(body) }
     ),
   storyRenders: (id: number) => req<StoryRenders>(`/api/sound/stories/${id}/renders`),
+  storyVideo: (id: number) => req<StoryVideo>(`/api/sound/stories/${id}/video`),
+  makeStoryVideo: (
+    id: number,
+    body: {
+      pictures: { chapter: number; kind: "studio" | "asset"; id: number }[];
+      dark_after_minutes: number | null;
+    }
+  ) =>
+    req<{ project_id: number; job_id: string; status: string }>(`/api/sound/stories/${id}/video`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   /** A render file's URL (from the API), made absolute. */
   renderFileUrl: (path: string) => `${API_BASE}${path}`,
 

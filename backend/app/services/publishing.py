@@ -30,7 +30,7 @@ FILTERS = {
 
 
 def project_kind(p: models.VideoProject) -> str:
-    return "ambient" if p.mode == AMBIENT_MODE else "storyboard"
+    return {AMBIENT_MODE: "ambient", "story_video": "story"}.get(p.mode, "storyboard")
 
 
 def project_url(p: models.VideoProject) -> str:
@@ -241,6 +241,8 @@ def _duration(p: models.VideoProject) -> Optional[float]:
 def _character(p: models.VideoProject, avatars: dict[int, str]) -> str:
     if p.mode == AMBIENT_MODE:
         return "No character (ambient)"
+    if p.mode == "story_video":
+        return "No character (story)"
     if p.primary_avatar_id and p.primary_avatar_id in avatars:
         return avatars[p.primary_avatar_id]
     for m in p.cast_members:
@@ -360,9 +362,11 @@ def _project_facts(db: Session, projects: list[models.VideoProject]) -> dict[int
         facts[p.id] = {
             "duration_seconds": dur,
             "length_bucket": length_bucket(dur),
-            "preset": (cfg.get("scene_preset") or "custom") if ambient else "Storyboard (no preset)",
+            "preset": (cfg.get("scene_preset") or "custom") if ambient
+            else "Story (no preset)" if p.mode == "story_video" else "Storyboard (no preset)",
             "time_weather": (f"{cfg.get('time_of_day') or 'any'} · {cfg.get('weather') or 'any'}"
-                             if ambient else "Storyboard (no time or weather)"),
+                             if ambient else "Story (no time or weather)" if p.mode == "story_video"
+                             else "Storyboard (no time or weather)"),
             "character": _character(p, avatars),
             "model": _model(p, from_jobs),
             "aspect_ratio": p.aspect_ratio or "",
@@ -550,7 +554,7 @@ def group_rows(rows: list[dict], by: str) -> list[dict]:
     for r in rows:
         key = r.get(field) or "Unknown"
         if field == "project_kind":
-            key = "Ambient" if key == "ambient" else "Storyboard"
+            key = {"ambient": "Ambient", "story": "Story"}.get(key, "Storyboard")
         buckets[key].append(r)
     out = []
     for key, items in buckets.items():

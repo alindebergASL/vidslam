@@ -489,7 +489,7 @@ def check_base(db: Session, render: Optional[models.Render], project_id: Optiona
     if render is None or (project_id is not None and render.project_id != project_id):
         raise HookLabError("render not found", 404)
     project = db.get(models.VideoProject, render.project_id)
-    if project is None or project.mode == "ambient_loop":
+    if project is None or project.mode in ("ambient_loop", "story_video"):
         raise HookLabError("Other openings work on storyboard videos only.", 409)
     if render.hook_variant_id:
         raise HookLabError("This video is already another opening; start from the version it was made from.")

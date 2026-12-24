@@ -45,7 +45,9 @@ class PublishRequest(BaseModel):
     category_id: str = Field(default="22", max_length=10)
     privacy: Literal["private", "unlisted", "public"] = "private"
     publish_at: Optional[datetime] = None
-    made_for_kids: bool = False
+    # A story's video must say (None is refused): YouTube asks every channel,
+    # and a wrong "no" on a story for children is the channel's problem.
+    made_for_kids: Optional[bool] = None
     contains_synthetic_media: bool = True
     set_thumbnail: bool = True
     # Required to upload a render that's already on YouTube (or uploading).
@@ -148,6 +150,8 @@ def publish(render_id: int, body: PublishRequest, db: Session = Depends(get_db))
         raise HTTPException(422, str(e)) from e
     if any(c in body.title + body.description for c in "<>"):
         raise HTTPException(422, "YouTube doesn't allow '<' or '>' in titles or descriptions")
+    if body.made_for_kids is None and render.project is not None and render.project.mode == "story_video":
+        raise HTTPException(422, "Say whether this video is made for kids first.")
     # Check-then-insert under a lock on the render row, so two requests at
     # once (two tabs, a client retry, a double click) can't both pass.
     _lock_render(db, render.id)
@@ -157,7 +161,7 @@ def publish(render_id: int, body: PublishRequest, db: Session = Depends(get_db))
         render_id=render.id, platform="youtube", status="queued",
         title=body.title.strip(), description=body.description, tags_json=fit_tags(body.tags),
         category_id=body.category_id, privacy="private" if when else body.privacy, publish_at=when,
-        made_for_kids=body.made_for_kids, contains_synthetic_media=body.contains_synthetic_media,
+        made_for_kids=bool(body.made_for_kids), contains_synthetic_media=body.contains_synthetic_media,
         set_thumbnail=body.set_thumbnail,
     )
     db.add(job)
