@@ -394,7 +394,7 @@ function Inner() {
   return (
     <div className="p-4 sm:p-8 max-w-7xl">
       <nav className="text-sm text-ink-400 mb-3">
-        <Link href="/sound" className="hover:underline">
+        <Link href="/sound" className="tap hover:underline">
           Sound Studio
         </Link>{" "}
         / Story
@@ -715,7 +715,7 @@ function TitleEdit({ story, onSaved, busy }: { story: SoundStory; onSaved: (s: S
   };
   return (
     <input
-      className="bg-transparent text-2xl font-semibold tracking-tight w-full focus:outline-none focus:ring-1 focus:ring-violet-500 rounded"
+      className="min-h-10 bg-transparent text-2xl sm:text-3xl font-semibold tracking-tight w-full focus:outline-none focus:ring-1 focus:ring-violet-500 rounded"
       value={title}
       placeholder="Untitled story"
       aria-label="Story title"

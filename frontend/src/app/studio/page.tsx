@@ -1159,13 +1159,13 @@ function Studio() {
 
   return (
     <div className="flex flex-col h-screen">
-      {/* On a phone the subtitle wraps to its own line under the title and the button. */}
-      <header className="border-b border-ink-800 px-6 py-4 flex flex-wrap items-center gap-x-3 gap-y-1">
+      {/* On a phone the title, the subtitle and the buttons each take their own line. */}
+      <header className="border-b border-ink-800 px-3 sm:px-6 py-4 flex flex-wrap items-center gap-x-3 gap-y-1">
         <h1 className="text-xl sm:text-2xl leading-7 sm:leading-7 font-semibold tracking-tight shrink-0">Studio</h1>
-        <span className="text-xs text-ink-400 min-w-0 order-last basis-full sm:order-none sm:basis-auto sm:flex-1 sm:ml-2">
+        <span className="text-xs text-ink-400 min-w-0 basis-full sm:basis-auto sm:flex-1 sm:ml-2">
           Make pictures and clips, and save the good ones to your cast.
         </span>
-        <div className="ml-auto flex shrink-0 flex-wrap gap-1">
+        <div className="flex basis-full flex-wrap gap-2 sm:ml-auto sm:basis-auto sm:shrink-0">
           <button
             type="button"
             className="btn-ghost text-xs whitespace-nowrap px-3 sm:px-4"
@@ -1185,7 +1185,7 @@ function Studio() {
         </div>
       </header>
 
-      <div className="px-6 pt-4 flex flex-wrap gap-2">
+      <div className="px-3 sm:px-6 pt-4 flex flex-wrap gap-2">
         {VIEWS.map((v) => (
           <button
             key={v.id}

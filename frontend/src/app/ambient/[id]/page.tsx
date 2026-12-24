@@ -394,7 +394,7 @@ function Inner() {
                 </div>
                 {rendered && (
                   <a href={api.renderDownload(render.id)} className="btn-primary text-sm" download>
-                    Download MP4
+                    Download video
                   </a>
                 )}
                 {rendering && (

@@ -83,7 +83,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
               AvatarVideoStudio
             </div>
             <div className="text-xs text-ink-400 mt-1 uppercase tracking-widest">
-              Cast → Studio → Video
+              Videos, stories, scenes
             </div>
             <div className="text-sm text-ink-300 mt-3">
               {needCode

@@ -405,9 +405,9 @@ function Inner() {
               <div className="label">Shape</div>
               <div role="group" aria-label="Shape" className="flex flex-wrap gap-2">
                 {[
-                  { id: "9:16", label: "9:16 Vertical" },
-                  { id: "1:1", label: "1:1 Square" },
-                  { id: "16:9", label: "16:9 Wide" },
+                  { id: "9:16", label: "9:16 upright" },
+                  { id: "1:1", label: "1:1 square" },
+                  { id: "16:9", label: "16:9 wide" },
                 ].map((a) => (
                   <button
                     key={a.id}

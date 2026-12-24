@@ -340,16 +340,13 @@ function KeyRow({
         {autoOn && <> Turns on when you save a key.</>}
         {!on && !autoOn && <> Off: its models are hidden and new work that needs it is refused.</>}
         {updated && <> Saved {updated}.</>}
-        {row.docs_url && (
-          <>
-            {" "}
-            <a href={row.docs_url} target="_blank" rel="noopener noreferrer" className="tap underline hover:text-ink-200">
-              Get your {row.label} key
-              <span className="sr-only"> (opens in a new tab)</span>
-            </a>
-          </>
-        )}
       </p>
+      {row.docs_url && (
+        <a href={row.docs_url} target="_blank" rel="noopener noreferrer" className="tap text-xs text-ink-400 underline hover:text-ink-200">
+          Get your {row.label} key
+          <span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      )}
 
       <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={save} autoComplete="off">
         <div className="flex-1 min-w-[12rem]">

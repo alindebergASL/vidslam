@@ -8,7 +8,7 @@ import { PublishPanel } from "@/components/PublishPanel";
 import { GenerationProgress } from "@/components/GenerationProgress";
 import { PageHeader } from "@/components/PageHeader";
 import { useEvents } from "@/components/NotificationsProvider";
-import { api, errorText, Project, Render, renderLabel } from "@/lib/api";
+import { api, ApiError, errorText, Project, Render, renderLabel } from "@/lib/api";
 import { versionTime } from "@/lib/labels";
 import { usePoll } from "@/lib/usePoll";
 
@@ -34,6 +34,7 @@ function Inner() {
   const [allRenders, setAllRenders] = useState<Render[]>([]);
   const toast = useToast();
 
+  const [missing, setMissing] = useState(false);
   const load = async () => {
     try {
       const [p, rs] = await Promise.all([api.getProject(projectId), api.listRenders(projectId)]);
@@ -51,6 +52,7 @@ function Inner() {
         : null;
       setCompareRender(secondary);
     } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return setMissing(true);
       // One toast for a run of failed ticks (a restart or a blip), not one per tick.
       toast.error(errorText(e, "Couldn't load the video"), { key: "render-load-error" });
     }
@@ -77,6 +79,14 @@ function Inner() {
   const poke = usePoll(load, { enabled: running || waiting || kicked, interval: 3000 });
   useEvents({ project_id: projectId }, () => poke());
 
+  if (missing) {
+    return (
+      <div className="p-4 sm:p-8 text-ink-300">
+        <p>This project isn&apos;t here any more.</p>
+        <Link href="/projects" className="tap mt-2 underline hover:text-ink-100">Back to projects</Link>
+      </div>
+    );
+  }
   if (!project) return <div className="p-4 sm:p-8 text-ink-300">Loading…</div>;
 
   const versionOf = (r: Render) => renderLabel(r);

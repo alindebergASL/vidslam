@@ -56,7 +56,7 @@ export function SharePlayer({ token }: { token: string }) {
                 download
                 className="btn-ghost text-xs"
               >
-                Download MP4
+                Download video
               </a>
             </div>
           </>

@@ -8,19 +8,19 @@ const usd = (n: number) => `$${n.toFixed(2)}`;
 
 // Same choices as the New Project page.
 const MODES = [
-  { id: "reel_montage", label: "Reel Montage", desc: "2–5 short cuts (most reliable)" },
-  { id: "talking_head_beta", label: "Talking Head", desc: "Beta — lip sync may not be perfect" },
-  { id: "static_motion", label: "Static Motion", desc: "Hero image with subtle motion" },
+  { id: "reel_montage", label: "Reel montage", desc: "2 to 5 short clips cut together (most reliable)" },
+  { id: "talking_head_beta", label: "Talking head", desc: "Your character talks to the camera (still being tested: the lips may not match perfectly)" },
+  { id: "static_motion", label: "Static motion", desc: "One main picture that moves gently" },
 ];
 const CAPTION_STYLES = [
-  { id: "clean_white", label: "Clean White" },
-  { id: "influencer_bold", label: "Influencer Bold" },
-  { id: "minimal_lower_third", label: "Minimal Lower Third" },
+  { id: "clean_white", label: "Clean white" },
+  { id: "influencer_bold", label: "Influencer bold" },
+  { id: "minimal_lower_third", label: "Minimal lower third" },
 ];
 const ASPECTS = [
-  { id: "9:16", label: "9:16 Vertical" },
-  { id: "1:1", label: "1:1 Square" },
-  { id: "16:9", label: "16:9 Wide" },
+  { id: "9:16", label: "9:16 upright" },
+  { id: "1:1", label: "1:1 square" },
+  { id: "16:9", label: "16:9 wide" },
 ];
 
 type Draft = {
@@ -324,7 +324,7 @@ export function ProjectSettingsCard({
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <div className="label">Mode</div>
+              <div className="label">Kind of video</div>
               <div className="flex flex-col gap-2">
                 {MODES.map((m) => (
                   <button
@@ -359,7 +359,7 @@ export function ProjectSettingsCard({
                 <div className="text-sm">{draft.target_duration_seconds}s</div>
               </div>
               <div>
-                <div className="label">Aspect ratio</div>
+                <div className="label">Shape</div>
                 <div className="flex flex-wrap gap-2">
                   {ASPECTS.map((a) => (
                     <button
@@ -404,12 +404,12 @@ export function ProjectSettingsCard({
                   checked={draft.include_disclosure}
                   onChange={(e) => set("include_disclosure", e.target.checked)}
                 />
-                Show disclosure overlay
+                Show an “AI-made” note on the video
               </label>
               {draft.include_disclosure && (
                 <input
                   className="input"
-                  aria-label="Disclosure text"
+                  aria-label="Words of the note"
                   value={draft.disclosure_text}
                   onChange={(e) => set("disclosure_text", e.target.value)}
                   placeholder="AI-generated virtual creator"
@@ -417,7 +417,7 @@ export function ProjectSettingsCard({
               )}
             </div>
             <div>
-              <label className="label" htmlFor="ps-cta">End-card text</label>
+              <label className="label" htmlFor="ps-cta">Closing line (optional)</label>
               <input id="ps-cta" className="input" value={draft.cta_text} onChange={(e) => set("cta_text", e.target.value)} />
               <div className="text-xs text-ink-400 mt-1">Clear it to drop the end card.</div>
             </div>
