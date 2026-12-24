@@ -352,19 +352,22 @@ function Studio() {
   const oldestListed = useRef<number | null>(null);
   const loadJobs = async (fresh = false) => {
     const seq = ++listSeq.current;
-    const want = fresh ? PAGE_SIZE : Math.max(PAGE_SIZE, jobsRef.current.length + 10);
-    const rows: StudioJob[] = [];
+    // Down to the oldest one loaded before (at least one page), so a reload
+    // never makes the list longer than what was added on top.
+    const until = fresh ? null : oldestListed.current;
+    const limit = until === null ? PAGE_SIZE : Math.min(LIST_MAX, Math.max(PAGE_SIZE, jobsRef.current.length + 10));
+    let rows: StudioJob[] = [];
     let more = true;
-    // The server gives at most LIST_MAX at a time.
-    while (more && rows.length < want) {
-      const limit = Math.min(LIST_MAX, want - rows.length);
-      const before_id = rows.length > 0 ? Math.min(...rows.map((j) => j.id)) : undefined;
-      const page = await api.listStudioJobs({ ...queryRef.current, limit, before_id });
+    while (more && (rows.length < PAGE_SIZE || (until !== null && rows[rows.length - 1].id > until))) {
+      const page = await api.listStudioJobs({ ...queryRef.current, limit, before_id: rows[rows.length - 1]?.id });
       if (seq !== listSeq.current) return;
-      rows.push(...page.map(newest));
+      rows.push(...page.map(newest)); // newest first
       more = page.length === limit;
     }
-    oldestListed.current = rows.length > 0 ? Math.min(...rows.map((j) => j.id)) : null;
+    const kept = rows.filter((j, n) => n < PAGE_SIZE || (until !== null && j.id >= until));
+    more = more || kept.length < rows.length;
+    rows = kept;
+    oldestListed.current = rows.length > 0 ? rows[rows.length - 1].id : null;
     setJobs(rows);
     setHasMore(more);
     trackRunning(rows);
