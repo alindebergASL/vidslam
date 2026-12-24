@@ -2,10 +2,11 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import type { Asset, FrameAt, StudioJob } from "@/lib/api";
+import { api, type Asset, type FrameAt, type StudioJob } from "@/lib/api";
 import { serverDate } from "@/lib/days";
 import { costText, ranOnText, studioStatusLabel } from "@/components/StudioLibrary";
 import { downloadFile, extFromMime, extFromPath } from "@/lib/download";
+import { TileMenu, type TileMenuItem } from "@/components/TileMenu";
 import { useToast } from "@/components/Toaster";
 import { sourceChipText } from "@/components/ImageOps";
 import { jobFor, NOBODY } from "@/components/StudioOwner";
@@ -82,6 +83,50 @@ export function downloadName(item: ViewerItem): { base: string; ext: string } {
     base: `cast-${item.assetId ?? "picture"}`,
     ext: extFromMime(a?.mime_type) || extFromPath(a?.original_filename),
   };
+}
+
+/** Conversions on their way: a very large picture takes a while, and a second click shouldn't start another. */
+const converting = new Set<string>();
+
+/** Save the item's own file, or (a picture) converted to `as`. */
+export async function downloadItem(
+  item: ViewerItem,
+  toast: ReturnType<typeof useToast>,
+  as?: "jpg" | "png"
+): Promise<void> {
+  const url = as ? api.pictureAs({ jobId: item.job?.id, assetId: item.assetId }, as) : item.imageUrl || item.videoUrl;
+  if (!url || converting.has(url)) return;
+  const n = downloadName(item);
+  const key = as ? `download ${url}` : "download";
+  if (as) {
+    converting.add(url);
+    toast.info(`Converting to ${as.toUpperCase()}…`, { key, duration: 0 });
+  }
+  const ok = await downloadFile(url, n.base, as || n.ext);
+  converting.delete(url);
+  if (!ok) toast.error("Couldn't download the file", { action: { label: "Open", href: url }, key });
+  else if (as) toast.success(`Converted to ${as.toUpperCase()}`, { key });
+}
+
+/** "Download as JPG" and "Download as PNG" for a picture, without the type it already is. */
+export function downloadAsItems(item: ViewerItem, onPick: (as: "jpg" | "png") => void): TileMenuItem[] {
+  const own = downloadName(item).ext;
+  return (["jpg", "png"] as const)
+    .filter((as) => item.imageUrl && as !== own)
+    .map((as) => ({
+      label: `Download as ${as.toUpperCase()}`,
+      onSelect: () => onPick(as),
+      title:
+        as === "jpg"
+          ? "Opens almost anywhere. A see-through background becomes white"
+          : "Loses nothing and keeps a see-through background, but the file is bigger",
+    }));
+}
+
+/** "Download the original file (WEBP)". */
+export function downloadTitle(item: ViewerItem): string {
+  const ext = downloadName(item).ext;
+  return `Download the original file${ext ? ` (${ext.toUpperCase()})` : ""}`;
 }
 
 /** "9:16" / "16:9" / "1:1" nearest to a real size. */
@@ -172,7 +217,7 @@ export function StudioViewer({
         return;
       }
       const t = e.target as HTMLElement | null;
-      const inControl = t && (t.tagName === "VIDEO" || t.tagName === "INPUT" || t.tagName === "TEXTAREA");
+      const inControl = t && (t.tagName === "VIDEO" || t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.closest('[role="menu"]'));
       if (!inControl && e.key === "ArrowLeft" && n.prev) {
         e.preventDefault();
         n.onNavigate(n.prev.key);
@@ -337,14 +382,10 @@ export function StudioViewer({
             onClick={(e) => {
               if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
               e.preventDefault();
-              const n = downloadName(item);
-              downloadFile(url, n.base, n.ext).then((ok) => {
-                if (!ok)
-                  toast.error("Couldn't download the file", { action: { label: "Open", href: url }, key: "download" });
-              });
+              downloadItem(item, toast);
             }}
             className="chip text-xs py-1 shrink-0"
-            title="Download the full-size file"
+            title={downloadTitle(item)}
           >
             Download
           </a>
@@ -621,6 +662,12 @@ export function StudioViewer({
               {actions.isRef?.(item.assetId) ? "✓ Used as reference" : "+ Use as reference"}
             </button>
           )}
+          <TileMenu
+            key={item.key}
+            text="Download as…"
+            className={act}
+            items={downloadAsItems(item, (as) => downloadItem(item, toast, as))}
+          />
           <button onClick={() => actions.onDelete(item)} className={clsx(act, "hover:text-accent")}>
             Delete
           </button>

@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile
-from fastapi.responses import FileResponse
 from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
@@ -49,6 +48,7 @@ from ..schemas.api import (
 from ..services import provider_gate
 from ..services.image_ops import NOBODY, beside, kept_with, live_folder, owner_exists
 from ..services.model_registry import LOCAL_PREFIX
+from ..services.pictures import picture_response
 from ..services.pipeline import (
     PICK_AN_OWNER,
     STUDIO_DELETED,
@@ -384,11 +384,18 @@ def update_job(job_id: int, body: StudioJobUpdate, db: Session = Depends(get_db)
 
 
 @router.get("/jobs/{job_id}/preview")
-def preview_job(job_id: int, db: Session = Depends(get_db)) -> FileResponse:
+def preview_job(job_id: int, ext: Optional[Literal["jpg", "png"]] = Query(None, alias="as"),
+                db: Session = Depends(get_db)) -> Response:
+    """The result's file as it is stored; `?as=jpg` or `?as=png` converts a
+    picture."""
     j = _live_job(db, job_id)
     if j is None or not j.result_path or not Path(j.result_path).exists():
         raise HTTPException(404, "result not ready")
-    return FileResponse(j.result_path, media_type=media_type_of(j.result_path, j.output_kind))
+    if ext and j.output_kind != "image":
+        raise HTTPException(400, "Only pictures can be converted")
+    path, mime = Path(j.result_path), media_type_of(j.result_path, j.output_kind)
+    db.close()  # a conversion can wait for its turn: not with a connection
+    return picture_response(path, mime, ext)
 
 
 _MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
