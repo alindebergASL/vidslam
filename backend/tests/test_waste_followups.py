@@ -1,7 +1,7 @@
 """Follow-ups to the "don't waste paid work" changes:
 
 - a video job whose download was interrupted (stuck in "completing") stops
-  counting as being made, and the sweeper fails it;
+  counting as being made, and the sweeper has it fetched again;
 - Retry on a project rendered before voiceover fingerprints existed reuses
   the voiceover instead of buying it again;
 - an empty spoken script renders without a voice instead of failing;
@@ -94,21 +94,30 @@ def test_a_job_stuck_in_completing_does_not_block_later_renders(auth_client):
     assert st["project_status"] == "completed"
 
 
-def test_the_sweeper_fails_a_stuck_job_so_the_shot_can_be_retried(auth_client):
+def test_the_sweeper_fetches_an_interrupted_download_again(auth_client):
     from app import models
     from app.services import video_jobs
 
     pid = _rendered(auth_client)
     shot_id, job_id = _put_shot_in_flight(pid)
     _stick(job_id, minutes_ago=30)
+    before = _video_jobs(pid)
     video_jobs.sweep()
     db = _db()
     job = db.get(models.VideoJob, job_id)
-    assert job.status == "failed" and "interrupted" in job.error
-    assert db.get(models.VideoShot, shot_id).status == "failed"
+    assert job.status == "running" and video_jobs.made(job)
+    assert db.get(models.VideoShot, shot_id).error == video_jobs.FETCHING_AGAIN
+    job.next_check_at = datetime.utcnow() - timedelta(seconds=1)
+    db.commit()
+    video_jobs.sweep()
+    db.expire_all()
+    assert db.get(models.VideoJob, job_id).status == "completed"
+    shot = db.get(models.VideoShot, shot_id)
+    assert shot.status == "completed" and shot.error == "" and Path(shot.clip_path).exists()
     db.close()
-    assert auth_client.post(f"/api/projects/{pid}/retry").json()["action"] == "resume"
+    assert auth_client.post(f"/api/projects/{pid}/retry").status_code in (200, 202)
     assert auth_client.get(f"/api/projects/{pid}/status").json()["project_status"] == "completed"
+    assert _video_jobs(pid) == before, "nothing was bought again"
 
 
 # ---------- a voiceover made before fingerprints existed ----------

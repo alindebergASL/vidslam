@@ -59,6 +59,7 @@ from .base import (
     VideoCapabilities,
     VideoProvider,
 )
+from .fetch import paid_result
 
 log = logging.getLogger("avs.runware")
 _sleep = time.sleep  # tests patch this
@@ -1298,17 +1299,19 @@ def _over_with_in_flight(db) -> Optional[str]:  # noqa: ANN001
     once would otherwise pass the check on each one."""
     from .. import models
     from ..services import spend
-    from ..services.video_jobs import ACTIVE
+    from ..services.video_jobs import ACTIVE, made
 
     b = spend.get_budget(db)
     if not b["hard_stop"] or b["monthly_usd"] <= 0 or get_settings().mock_providers:
         return None
     pending = 0.0
-    for model, ctx in db.query(models.VideoJob.model, models.VideoJob.context_json).filter(
+    for job in db.query(models.VideoJob).filter(
             models.VideoJob.provider == "runware", models.VideoJob.status.in_(ACTIVE)):
+        if made(job):
+            continue  # finished, only not downloaded yet: its spend is recorded
+        ctx = job.context_json or {}
         try:
-            pending += video_cost_usd(model, float((ctx or {}).get("duration") or 5.0),
-                                      audio=bool((ctx or {}).get("audio")))
+            pending += video_cost_usd(job.model, float(ctx.get("duration") or 5.0), audio=bool(ctx.get("audio")))
         except Exception:  # noqa: BLE001 — an unknown model: count nothing
             continue
     if pending <= 0:
@@ -1496,7 +1499,7 @@ class RunwareImageProvider(ImageProvider):
             raise RunwareError(f"Runware returned no image for {air(model)}")
         if row.get("NSFWContent") is not None:
             log.info("runware %s: NSFWContent=%s", air(model), row.get("NSFWContent"))
-        return RunwareClient.download(url)
+        return paid_result(RunwareClient.download, url)
 
 
 def _prepared_input(model: str, image_bytes: bytes, mime: str) -> tuple[bytes, str, int, int, bool]:
@@ -1600,7 +1603,7 @@ class RunwareImageOpProvider(ImageOpProvider):
         url = row.get("imageURL")
         if not url:
             raise RunwareError(f"Runware returned no picture for {air(model)}")
-        result = RunwareClient.download(url)
+        result = paid_result(RunwareClient.download, url)
         if alpha and op == "upscale" and not keeps_transparency(model):
             # Upscalers don't list 'transparency': keep a cut-out a cut-out.
             result = restore_alpha(data, result)

@@ -49,6 +49,7 @@ from .base import (
     VideoCapabilities,
     VideoProvider,
 )
+from .fetch import paid_result
 
 log = logging.getLogger("avs.sogni")
 
@@ -1324,7 +1325,7 @@ class SogniImageProvider(ImageProvider):
         url = self.client.artifact_url(wf, "image")
         if not url:
             raise SogniError(f"Sogni workflow {wf.get('status')} without an image")
-        data = self.client.download(url)
+        data = paid_result(self.client.download, url)
         from ..services import spend
 
         spend.record_rate_card("sogni", "image", model, image_spend_usd(model),
@@ -1350,7 +1351,7 @@ class SogniImageProvider(ImageProvider):
         url = self.client.artifact_url(wf, "image")
         if not url:
             raise SogniError(f"Sogni edit workflow {wf.get('status')} without an image")
-        data = self.client.download(url)
+        data = paid_result(self.client.download, url)
         from ..services import spend
 
         n = len(route.refs)

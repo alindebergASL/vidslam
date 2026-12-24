@@ -1510,8 +1510,14 @@ def submit_talking_head(
 
 def _no_fallback(job: models.VideoJob) -> bool:
     """A failed lip-sync the video model isn't tried for: out of OpenRouter
-    credit (_credit_stop), or OpenRouter may have made it after all."""
+    credit (_credit_stop), OpenRouter may have made it after all, or it was
+    made and paid for but couldn't be downloaded (a second one is only bought
+    when the person asks for it)."""
     from ..providers.openrouter_errors import CREDIT, TOO_BIG
+    from .video_jobs import made
+
+    if made(job):
+        return True
 
     err = (job.context_json or {}).get("error") or {}
     return err.get("kind") == "unknown" or (err.get("kind") == CREDIT and err.get("reason") != TOO_BIG)
