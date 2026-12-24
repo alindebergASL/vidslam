@@ -8,6 +8,7 @@ import { AuthGate } from "@/components/AuthGate";
 import { fmtLocal, PublishStateBadge, PublishWarning } from "@/components/PublishState";
 import { useToast } from "@/components/Toaster";
 import { errText, VideoThumb } from "@/components/VideoThumb";
+import { kindLabel } from "@/lib/labels";
 import {
   api,
   NotPostedItem,
@@ -378,7 +379,7 @@ function UploadRow({
           <Link href={it.project_url} className="hover:underline text-ink-200">{it.project_title || "Untitled"}</Link>
           <span className="text-ink-500">
             {" · "}
-            {it.project_kind === "ambient" ? "Ambient" : "Storyboard"}
+            {kindLabel(it.project_kind)}
             {it.render_version_label
               ? ` · ${it.render_version_label}`
               : it.render_version != null && ` · Version ${it.render_version}`}
@@ -502,7 +503,7 @@ function NotPosted() {
                 {it.project_title || "Untitled"}
               </Link>
               <div className="text-xs text-ink-400 mt-0.5">
-                {it.project_kind === "ambient" ? "Ambient" : "Storyboard"}
+                {kindLabel(it.project_kind)}
                 {it.render_version_label
               ? ` · ${it.render_version_label}`
               : it.render_version != null && ` · Version ${it.render_version}`}

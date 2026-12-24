@@ -7,6 +7,7 @@ const MODES: Record<string, string> = {
   talking_head_beta: "Talking head",
   static_motion: "Static motion",
   ambient_loop: "Ambient scene",
+  story_video: "Story video",
 };
 
 const SHOT_TYPES: Record<string, string> = {
@@ -33,9 +34,13 @@ function humanize(id: string): string {
 }
 
 export const modeLabel = (mode: string) => MODES[mode] ?? humanize(mode);
-/** A project's page: Ambient scenes have their own, everything else the storyboard editor. */
+/** Kinds of video, as Results and Publishing name them. */
+export const kindLabel = (kind: string) =>
+  ({ ambient: "Ambient", story: "Story" } as Record<string, string>)[kind] ?? "Storyboard";
+/** A project's page: Ambient scenes have their own, a story's video has no
+ *  shots to edit (its page is the video), everything else the storyboard editor. */
 export const projectHref = (id: number, mode?: string | null) =>
-  mode === "ambient_loop" ? `/ambient/${id}` : `/projects/${id}`;
+  mode === "ambient_loop" ? `/ambient/${id}` : mode === "story_video" ? `/projects/${id}/render` : `/projects/${id}`;
 export const shotTypeLabel = (t: string) => SHOT_TYPES[t] ?? humanize(t);
 export const statusLabel = (s: string) => STATUSES[s] ?? (s || "").replace(/_/g, " ");
 

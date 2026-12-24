@@ -200,6 +200,23 @@ create** (one scene per preset, generated and rendered one at a time).
 Which video models go past 10s, which can close a loop, and which to pick:
 [`docs/ambient_providers.md`](docs/ambient_providers.md).
 
+### Story videos
+
+A finished Sound Studio story can become a video: on the story's page, choose
+a picture (one for the whole story, or one per chapter) and press **Make
+video**. It is free: it uses pictures you already have and the story's own
+render, whose loudness is kept.
+
+- Pictures are held still and dissolve at the chapters. An upright picture is
+  shown whole over a dim blurred copy of itself. The screen can go black after
+  a number of minutes, which sleep styles start with.
+- A picture is encoded once and repeated by copying, so a 90-minute story with
+  18 pictures took 3 to 5 minutes and 510 MB here (1080p).
+- The video is an ordinary project (`mode="story_video"`, linked to its story)
+  and outlives the story. Its publish form has the chapters in YouTube's
+  format, and asks whether the video is made for kids instead of assuming.
+- It is refused while the story's render is missing or out of date.
+
 ### Publishing to YouTube
 
 Settings → **YouTube** connects a channel through Google OAuth (needs

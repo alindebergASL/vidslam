@@ -30,7 +30,7 @@ FILTERS = {
 
 
 def project_kind(p: models.VideoProject) -> str:
-    return "ambient" if p.mode == AMBIENT_MODE else "storyboard"
+    return {AMBIENT_MODE: "ambient", "story_video": "story"}.get(p.mode, "storyboard")
 
 
 def project_url(p: models.VideoProject) -> str:
@@ -241,6 +241,8 @@ def _duration(p: models.VideoProject) -> Optional[float]:
 def _character(p: models.VideoProject, avatars: dict[int, str]) -> str:
     if p.mode == AMBIENT_MODE:
         return "No character (ambient)"
+    if p.mode == "story_video":
+        return "No character (story)"
     if p.primary_avatar_id and p.primary_avatar_id in avatars:
         return avatars[p.primary_avatar_id]
     for m in p.cast_members:
@@ -288,6 +290,28 @@ def project_costs(db: Session, project_ids: Iterable[int]) -> dict[int, tuple[fl
     rows = (db.query(S.project_id, func.coalesce(func.sum(S.cost_usd), 0.0), func.max(est))
             .filter(S.project_id.in_(ids)).group_by(S.project_id).all())
     return {pid: (round(float(total or 0), 4), bool(e)) for pid, total, e in rows}
+
+
+def story_costs(db: Session, pairs: Iterable[tuple[models.Render, models.VideoProject]]
+                ) -> dict[int, tuple[float, bool]]:
+    """Story video render id → what its Sound Studio story cost (voices,
+    effects, writing), any part estimated. The story's spend has no project:
+    it is found by the story, also once that is deleted."""
+    from . import sound_studio
+
+    refs = {}
+    for r, p in pairs:
+        story_id = (r.composition_json or {}).get("story_id") or p.story_id
+        if p.mode == "story_video" and story_id:
+            refs[r.id] = sound_studio.ref(int(story_id))
+    if not refs:
+        return {}
+    S = models.SpendEntry
+    est = case((or_(S.is_estimate.is_(True), S.source == "pending"), 1), else_=0)
+    spent = {ref: (float(total or 0), bool(e)) for ref, total, e in
+             db.query(S.ref, func.coalesce(func.sum(S.cost_usd), 0.0), func.max(est))
+             .filter(S.ref.in_(set(refs.values()))).group_by(S.ref).all()}
+    return {rid: spent.get(ref, (0.0, False)) for rid, ref in refs.items()}
 
 
 def variant_render_costs(db: Session, project_ids: Iterable[int]) -> dict[int, tuple[int, float, bool]]:
@@ -360,9 +384,11 @@ def _project_facts(db: Session, projects: list[models.VideoProject]) -> dict[int
         facts[p.id] = {
             "duration_seconds": dur,
             "length_bucket": length_bucket(dur),
-            "preset": (cfg.get("scene_preset") or "custom") if ambient else "Storyboard (no preset)",
+            "preset": (cfg.get("scene_preset") or "custom") if ambient
+            else "Story (no preset)" if p.mode == "story_video" else "Storyboard (no preset)",
             "time_weather": (f"{cfg.get('time_of_day') or 'any'} · {cfg.get('weather') or 'any'}"
-                             if ambient else "Storyboard (no time or weather)"),
+                             if ambient else "Story (no time or weather)" if p.mode == "story_video"
+                             else "Storyboard (no time or weather)"),
             "character": _character(p, avatars),
             "model": _model(p, from_jobs),
             "aspect_ratio": p.aspect_ratio or "",
@@ -468,6 +494,7 @@ def result_rows(db: Session, now: Optional[datetime] = None) -> list[dict]:
     versions = render_versions(db, [p.id for _, _, p in rows])
     labels = version_labels(db, [r for _, r, _ in rows])
     variant_costs = variant_render_costs(db, [p.id for _, _, p in rows])
+    stories = story_costs(db, [(r, p) for _, r, p in rows])
     hooks = _hook_facts(db, [(r, p) for _, r, p in rows])
     facts = _project_facts(db, list({p.id: p for _, _, p in rows}.values()))
     comp_avatars = {(r.composition_json or {}).get("avatar_id") for _, r, _ in rows} - {None}
@@ -490,6 +517,8 @@ def result_rows(db: Session, now: Optional[datetime] = None) -> list[dict]:
             # The project's spend, without what its other openings cost.
             cost, est = costs.get(p.id, (0.0, False))
             cost = round(max(cost - sum(c for pid, c, _ in variant_costs.values() if pid == p.id), 0.0), 4)
+            if render.id in stories:
+                cost, est = round(cost + stories[render.id][0], 4), est or stories[render.id][1]
             cost_scope = "project"
         views = last.views if last else None
         live_days = max(age, 1.0)
@@ -550,7 +579,7 @@ def group_rows(rows: list[dict], by: str) -> list[dict]:
     for r in rows:
         key = r.get(field) or "Unknown"
         if field == "project_kind":
-            key = "Ambient" if key == "ambient" else "Storyboard"
+            key = {"ambient": "Ambient", "story": "Story"}.get(key, "Storyboard")
         buckets[key].append(r)
     out = []
     for key, items in buckets.items():

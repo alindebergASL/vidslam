@@ -25,6 +25,7 @@ REQUIRED_QUEUES = (DEFAULT_QUEUE, DIRECTOR_QUEUE, LOW_QUEUE, RENDER_QUEUE)
 # not for memory, and not for one project's rows and files.
 RENDER_JOBS = frozenset({
     "render_ambient_job",
+    "render_story_video_job",
     "compose_render_job",
     "recompose_project_job",
     "recompose_after_regen_job",

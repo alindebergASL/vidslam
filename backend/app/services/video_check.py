@@ -50,7 +50,7 @@ def _steps(source: list[str], frames: int, name: str) -> list[float]:
                      "scale=320:180,format=gray,signalstats,"
                      "metadata=print:key=lavfi.signalstats.YDIF:file=-",
                      "-frames:v", str(frames), "-f", "null", "-"])
-    steps = [float(x) for x in re.findall(r"signalstats\.YDIF=([\d.]+)", said)]
+    steps = [float(x) for x in re.findall(r"signalstats\.YDIF=([\d.]+(?:e[-+]?\d+)?)", said)]
     odd = [x for x in said.splitlines() if x.strip() and not x.startswith(("frame:", "lavfi."))]
     if rc != 0 or odd or len(steps) < frames:
         raise VideoCheckFailed(f"{name} doesn't play cleanly ({len(steps)} of {frames} pictures): "

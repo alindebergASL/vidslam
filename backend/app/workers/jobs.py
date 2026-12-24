@@ -157,6 +157,22 @@ def render_ambient_job(project_id: int, claim_token: str = "", accept_seam: Opti
         db.close()
 
 
+def render_story_video_job(project_id: int, claim_token: str = "") -> None:
+    """Make the video of a finished Sound Studio story (free, local)."""
+    from ..services import story_video
+
+    db = SessionLocal()
+    try:
+        # Cancelled or replaced while queued: do nothing.
+        if not claim_token or not pipeline.consume_claim(db, project_id, "generating", claim_token):
+            db.rollback()
+            return
+        db.commit()
+        story_video.render(db, project_id)
+    finally:
+        db.close()
+
+
 def find_loop_point_job(project_id: int) -> None:
     """Look for a better loop point (free, local). Never claims the scene."""
     from ..services import ambient

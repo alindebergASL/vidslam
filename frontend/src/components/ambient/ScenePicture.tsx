@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
+import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/Toaster";
 import { IMAGE_ACCEPT } from "@/components/Dropzone";
 import { askBeforeDiscard, loopAtStakeText, ownPictureVideo } from "@/components/ambient/shared";
@@ -43,50 +44,36 @@ export function PicturePicker({ onPick, onClose }: { onPick: (p: PickedImage) =>
     loadChoices().then(setItems);
   }, []);
   return (
-    <div className="fixed inset-0 z-30 bg-black/70 flex items-center justify-center p-4" onClick={onClose}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="picker-h"
-        className="card w-full max-w-3xl p-5 max-h-[85vh] overflow-y-auto"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between mb-3">
-          <h2 id="picker-h" className="text-lg font-medium">Choose a picture</h2>
-          <button className="text-ink-300 hover:text-white" onClick={onClose} aria-label="Close">
-            ✕
-          </button>
+    <Dialog title="Choose a picture" onClose={onClose} className="max-w-3xl">
+      {items === null ? (
+        <div className="text-sm text-ink-400">Loading…</div>
+      ) : items.length === 0 ? (
+        <div className="text-sm text-ink-400">
+          No images yet. Generate one in Studio, or add images to your Cast, then come back.
         </div>
-        {items === null ? (
-          <div className="text-sm text-ink-400">Loading…</div>
-        ) : items.length === 0 ? (
-          <div className="text-sm text-ink-400">
-            No images yet. Generate one in Studio, or add images to your Cast, then come back.
-          </div>
-        ) : (
-          <ul className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-            {items.map((it) => (
-              <li key={`${it.kind}-${it.id}`}>
-                <button
-                  type="button"
-                  onClick={() => onPick(it)}
-                  className="group block w-full text-left"
-                  title={it.label}
-                >
-                  <div className="aspect-video rounded-md overflow-hidden bg-ink-800 border border-ink-700 group-hover:border-iris/60">
-                    <img src={it.url} alt="" className="w-full h-full object-cover" loading="lazy" />
-                  </div>
-                  <div className="text-[11px] text-ink-300 mt-1 truncate">
-                    <span className="text-ink-400">{it.kind === "studio" ? "Studio" : "Cast"} · </span>
-                    {it.label}
-                  </div>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </div>
+      ) : (
+        <ul className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+          {items.map((it) => (
+            <li key={`${it.kind}-${it.id}`}>
+              <button
+                type="button"
+                onClick={() => onPick(it)}
+                className="group block w-full text-left"
+                title={it.label}
+              >
+                <div className="aspect-video rounded-md overflow-hidden bg-ink-800 border border-ink-700 group-hover:border-iris/60">
+                  <img src={it.url} alt="" className="w-full h-full object-contain" loading="lazy" />
+                </div>
+                <div className="text-[11px] text-ink-300 mt-1 truncate">
+                  <span className="text-ink-400">{it.kind === "studio" ? "Studio" : "Cast"} · </span>
+                  {it.label}
+                </div>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Dialog>
   );
 }
 

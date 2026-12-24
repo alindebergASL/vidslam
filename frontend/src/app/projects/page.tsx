@@ -6,7 +6,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/Toaster";
 import { useEvents } from "@/components/NotificationsProvider";
 import { api, Project } from "@/lib/api";
-import { formatDuration, modeLabel } from "@/lib/labels";
+import { formatDuration, modeLabel, projectHref } from "@/lib/labels";
 
 export default function ProjectsPage() {
   return (
@@ -144,7 +144,7 @@ function Inner() {
             <div key={p.id} className="card overflow-hidden card-hover group relative">
               {/* Ambient scenes live in their own section; the storyboard
                   editor would make no sense for them. */}
-              <Link href={p.mode === "ambient_loop" ? `/ambient/${p.id}` : `/projects/${p.id}`} className="block">
+              <Link href={projectHref(p.id, p.mode)} className="block">
                 <div className="h-36 bg-ink-800 overflow-hidden flex items-center justify-center">
                   {p.latest_render_id ? (
                     <img
@@ -174,7 +174,7 @@ function Inner() {
               {/* Always-visible icon buttons (touch-friendly); aria-labels
                   give screen readers something to announce beyond the glyph. */}
               <div className="absolute top-2 right-2 flex items-center gap-2 rounded-md bg-black/60 px-2 py-1 opacity-80 md:opacity-0 md:group-hover:opacity-100 focus-within:opacity-100 transition">
-                {p.mode !== "ambient_loop" && (
+                {p.mode !== "ambient_loop" && p.mode !== "story_video" && (
                 <button
                   className="text-ink-400 hover:text-ink-100 text-xs"
                   title="Duplicate project"

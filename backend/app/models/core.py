@@ -158,7 +158,7 @@ class VideoProject(Base):
     title: Mapped[str] = mapped_column(String(200), default="")
     original_script: Mapped[str] = mapped_column(Text, default="")
     mode: Mapped[str] = mapped_column(String(40), default="reel_montage")
-    # reel_montage | talking_head_beta | static_motion | ambient_loop
+    # reel_montage | talking_head_beta | static_motion | ambient_loop | story_video
     aspect_ratio: Mapped[str] = mapped_column(String(10), default="9:16")
     target_duration_seconds: Mapped[int] = mapped_column(Integer, default=25)
     cta_text: Mapped[str] = mapped_column(String(280), default="")
@@ -187,6 +187,13 @@ class VideoProject(Base):
     # other mode. Kept as JSON because these knobs evolve faster than the
     # storyboard pipeline's columns and never need to be queried individually.
     ambient_config_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # mode="story_video" (migration 0015): the video of a finished Sound
+    # Studio story, one project per story (services/story_video.py). The
+    # video outlives its story: NULL once that is deleted.
+    story_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("sound_stories.id", ondelete="SET NULL"), nullable=True, unique=True)
+    # Its pictures per chapter and settings, as last asked for.
+    story_config_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # The project's own TTS voice; None = the primary character's voice
     # (and so the voiceover fingerprint of older projects is unchanged).
     voice_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)

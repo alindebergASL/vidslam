@@ -303,6 +303,7 @@ class ProjectOut(BaseModel):
     brand_kit_id: Optional[int]
     generated_plan_json: Optional[dict]
     ambient_config_json: Optional[dict] = None
+    story_id: Optional[int] = None  # mode "story_video": its Sound Studio story
     # Newest completed render (for list thumbnails); set by GET /projects only.
     latest_render_id: Optional[int] = None
     created_at: datetime

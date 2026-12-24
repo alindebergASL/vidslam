@@ -15,6 +15,7 @@ TAGS_MAX_CHARS = 500
 # verify against videoCategories.list for your region if a call 400s).
 CATEGORY_MUSIC = "10"
 CATEGORY_PEOPLE = "22"
+CATEGORY_ENTERTAINMENT = "24"
 
 
 def _clean(text: str) -> str:
@@ -65,6 +66,8 @@ def draft(project: models.VideoProject, render: Optional[models.Render] = None) 
     script and opening, e.g. a hook-lab variant's)."""
     if project.mode == "ambient_loop":
         return _ambient(project)
+    if project.mode == "story_video":
+        return _story(project, render)
     return _storyboard(project, render)
 
 
@@ -107,6 +110,52 @@ def _ambient(project: models.VideoProject) -> dict:
         "category_id": CATEGORY_MUSIC if music_label else CATEGORY_PEOPLE,
         "contains_synthetic_media": True,
         "made_for_kids": False,
+    }
+
+
+# What a story is called, by its style (sound_studio.STYLES).
+_STORY_WORDS = {"sleep": "sleep story", "whisper": "whispered story", "asmr": "ASMR story", "cozy": "cozy story",
+                "spooky": "spooky story", "meditation": "guided meditation", "romance": "romance story",
+                "drama": "audio drama", "adventure": "adventure story"}
+CHILD_NOTE = ("A child is in this story. That alone doesn't make it for kids: say yes if children are who you "
+              "made it for.")
+ADULT_NOTE = ("This story is written for adults. YouTube removes sexual audio, and a romantic one may need its age "
+              "limit switched on in YouTube Studio. It uploads as private so you can check it there first.")
+
+
+def _length(seconds: int) -> str:
+    h, m = divmod(max(1, round(seconds / 60)), 60)
+    parts = [f"{n} {word}{'' if n == 1 else 's'}" for n, word in ((h, "hour"), (m, "minute")) if n]
+    return " and ".join(parts)
+
+
+def _story(project: models.VideoProject, render: Optional[models.Render]) -> dict:
+    """A story's video, from what that version was made of. Whether it is
+    made for kids is never guessed (None): the person has to say."""
+    from .story_video import youtube_chapters
+
+    if render is None:
+        render = max((r for r in project.renders if r.status == "completed"), key=lambda r: r.id, default=None)
+    comp = (render.composition_json or {}) if render is not None else {}
+    total = float(comp.get("duration_seconds") or project.target_duration_seconds or 0)
+    title = comp.get("story_title") or project.title or "A story"
+    style = str(comp.get("style") or "")
+    what = _STORY_WORDS.get(style, "ASMR story" if comp.get("story_kind") == "asmr" else "audio story")
+    lines = [f"{title}: {'an' if what[0] in 'aeiouA' else 'a'} {what} to listen to, {_length(int(total))} long."]
+    chapters = youtube_chapters(comp.get("chapters") or [], total)
+    if chapters:
+        lines += ["", "Chapters", *chapters]
+    lines += ["", "The voices, sounds and pictures in this video were made with AI."]
+    who = comp.get("audience") or {}
+    words = [w.strip(".,!?:;'\"").lower() for w in title.split()]
+    return {
+        "title": _fit_title(title),
+        "description": _fit_desc("\n".join(lines)),
+        "tags": fit_tags([what, "audio story", "storytelling", "narrated story", *[w for w in words if len(w) > 3]]),
+        "category_id": CATEGORY_ENTERTAINMENT,
+        "contains_synthetic_media": True,
+        "made_for_kids": None,
+        "notes": [n for n, on in ((ADULT_NOTE, who.get("adult")), (CHILD_NOTE, who.get("child"))) if on],
     }
 
 

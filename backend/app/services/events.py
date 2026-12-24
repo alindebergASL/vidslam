@@ -78,6 +78,8 @@ def project_url(project: Optional[models.VideoProject]) -> str:
         return ""
     if project.mode == "ambient_loop":
         return f"/ambient/{project.id}"
+    if project.mode == "story_video":  # no shots to edit: the video itself
+        return f"/projects/{project.id}/render"
     return f"/projects/{project.id}"
 
 

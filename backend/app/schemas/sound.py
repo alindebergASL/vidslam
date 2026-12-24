@@ -136,6 +136,22 @@ class ResumeIn(BaseModel):
     task: Optional[Literal["writer", "clips"]] = None
 
 
+class StoryPicture(BaseModel):
+    chapter: int = Field(ge=0)
+    kind: Literal["studio", "asset"]
+    id: int
+
+
+class StoryVideoIn(BaseModel):
+    """The video of a finished story: a picture for each chapter that has its
+    own (the others keep the one before), and when it goes dark."""
+
+    # The story's render whose chapters the pictures were chosen for.
+    sound_render_id: int
+    pictures: list[StoryPicture] = Field(default_factory=list, max_length=400)
+    dark_after_minutes: Optional[int] = Field(default=None, ge=1, le=600)
+
+
 class RenderIn(BaseModel):
     """A render of the whole story (free: the clips already made, mixed).
     M4A and MP3 are always made."""
