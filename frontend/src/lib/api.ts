@@ -2879,16 +2879,23 @@ export const api = {
     }
     return out;
   },
-  /** Move results to a folder (null = out of theirs); each comes back with the folder it was in. */
+  /** Move results to a folder (null = out of theirs); each comes back with the folder it was in.
+   *  When a later request fails, `failed` says why and `moved` still has what moved before it. */
   bulkMoveStudioJobs: async (ids: number[], folder_id: number | null) => {
-    const out = { moved: [] as StudioMoved[], missing: [] as number[] };
+    const out = { moved: [] as StudioMoved[], missing: [] as number[], failed: null as unknown };
     for (const part of chunks(ids, STUDIO_BULK_MAX)) {
-      const r = await req<{ moved: StudioMoved[]; missing: number[] }>("/api/studio/jobs/bulk-move", {
-        method: "POST",
-        body: JSON.stringify({ ids: part, folder_id }),
-      });
-      out.moved.push(...r.moved);
-      out.missing.push(...r.missing);
+      try {
+        const r = await req<{ moved: StudioMoved[]; missing: number[] }>("/api/studio/jobs/bulk-move", {
+          method: "POST",
+          body: JSON.stringify({ ids: part, folder_id }),
+        });
+        out.moved.push(...r.moved);
+        out.missing.push(...r.missing);
+      } catch (e) {
+        if (out.moved.length === 0) throw e;
+        out.failed = e;
+        break;
+      }
     }
     return out;
   },

@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { Asset, FrameAt, StudioJob } from "@/lib/api";
+import { serverDate } from "@/lib/days";
 import { costText, ranOnText, studioStatusLabel } from "@/components/StudioLibrary";
 import { downloadFile, extFromMime, extFromPath } from "@/lib/download";
 import { useToast } from "@/components/Toaster";
@@ -99,9 +100,7 @@ function secondsText(n: number): string {
 }
 
 function when(iso?: string): string {
-  if (!iso) return "";
-  const d = new Date(iso.endsWith("Z") || /[+-]\d\d:?\d\d$/.test(iso) ? iso : `${iso}Z`);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString();
+  return serverDate(iso)?.toLocaleString() ?? "";
 }
 
 /**
