@@ -365,6 +365,8 @@ export type RenderPlanShot = {
   reason: string;
   lipsync: boolean;
   cost: number;
+  /** What a new clip of this shot costs, also when the current one is reused. */
+  new_clip_cost: number;
   /** Lip-synced and the voiceover is out of date: only Generate video fixes it, a re-roll would not. */
   needs_new_voiceover?: boolean;
 };

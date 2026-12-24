@@ -198,6 +198,26 @@ def test_an_empty_spoken_script_renders_without_a_voice(auth_client, monkeypatch
     assert st["latest_render"]["audio_path"] == ""
 
 
+# ---------- the price of a new clip, asked before it is made ----------
+
+
+def test_a_new_clip_is_priced_at_its_own_shots_rate_even_when_the_clip_is_reused(auth_client, monkeypatch):
+    from app.services import pipeline
+
+    pid = _planned(auth_client)
+    assert auth_client.post(f"/api/projects/{pid}/generate-video?force=true").status_code == 202
+    shots = _body(auth_client, pid)
+    assert len(shots) >= 2
+    # One shot on a paid model, the others on a free one.
+    paid = shots[0]
+    monkeypatch.setattr(pipeline, "_video_rate", lambda shot: 0.5 if shot.id == paid["id"] else 0.0)
+    plan = auth_client.get(f"/api/projects/{pid}/render-plan").json()
+    rows = {r["id"]: r for r in plan["shots"]}
+    assert all(r["action"] == "reuse" and r["cost"] == 0 for r in rows.values()) and plan["clip_cost"] == 0
+    assert rows[paid["id"]]["new_clip_cost"] == round(0.5 * paid["duration_seconds"], 4)
+    assert all(rows[s["id"]]["new_clip_cost"] == 0 for s in shots[1:])
+
+
 # ---------- re-rolling a lip-synced shot against an old voiceover ----------
 
 

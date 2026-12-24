@@ -2180,14 +2180,15 @@ def render_plan(db: Session, project: models.VideoProject) -> dict:
                       else "edited since this clip was made")
         else:
             action, reason = "generate", "no clip yet"
-        cost = 0.0
         lipsync = shot.shot_type == "talking_head" and lipsync_on
-        if action == "generate" or unsent:
-            seconds = float(shot.duration_seconds or 5.0)
-            cost = seconds * (rates.cost_avatar_per_second if lipsync else _video_rate(shot))
-            clip_cost += cost
+        seconds = float(shot.duration_seconds or 5.0)
+        new_clip_cost = seconds * (rates.cost_avatar_per_second if lipsync else _video_rate(shot))
+        cost = new_clip_cost if action == "generate" or unsent else 0.0
+        clip_cost += cost
         shots.append({"id": shot.id, "shot_order": shot.shot_order, "action": action, "reason": reason,
                       "lipsync": lipsync, "cost": round(cost, 4),
+                      # What a new clip costs even when this one is reused.
+                      "new_clip_cost": round(new_clip_cost, 4),
                       # A single re-roll would lip-sync to the old voiceover.
                       "needs_new_voiceover": lipsync and voiceover_changed})
     return {

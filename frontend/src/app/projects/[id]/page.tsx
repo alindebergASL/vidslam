@@ -971,7 +971,6 @@ function Inner() {
         <NewClipsDialog
           ask={newClips}
           projectId={projectId}
-          planRows={planRows}
           hasVideo={project.status === "completed"}
           onClose={() => setNewClips(null)}
           onConfirm={() => makeNewClips(newClips)}
@@ -1045,45 +1044,33 @@ function Inner() {
 
 type NewClips = { shots: Shot[]; recompose: boolean; bulk: boolean };
 
-/** What a new clip of this shot costs, or null when that isn't known. The
- *  render plan prices the clips it would make; otherwise the project
- *  estimate's price per second, times the shot's length. */
-function newClipPrice(shot: Shot, row: RenderPlanShot | undefined, cost: CostEstimate | null | undefined): number | null {
-  if (row && row.cost > 0) return row.cost;
-  const line = (start: string) => cost?.lines.find((l) => l.item.startsWith(start));
-  const lipsync = row ? row.lipsync : shot.shot_type === "talking_head";
-  const rate = ((lipsync && line("Lip-sync clips")) || line("Video clips"))?.unit_cost;
-  return rate && shot.duration_seconds > 0 ? rate * shot.duration_seconds : null;
-}
-
 /** Asks before new clips are made: they are paid, and can't be taken back once sent. */
 function NewClipsDialog({
   ask,
   projectId,
-  planRows,
   hasVideo,
   onClose,
   onConfirm,
 }: {
   ask: NewClips;
   projectId: number;
-  planRows: Map<number, RenderPlanShot>;
   hasVideo: boolean;
   onClose: () => void;
   onConfirm: () => Promise<void>;
 }) {
   const { shots, recompose } = ask;
   // undefined = loading; null = could not be worked out.
-  const [cost, setCost] = useState<CostEstimate | null | undefined>(undefined);
+  const [plan, setPlan] = useState<RenderPlan | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    api.costEstimate(projectId).then(setCost).catch(() => setCost(null));
+    api.renderPlan(projectId).then(setPlan).catch(() => setPlan(null));
   }, [projectId]);
 
   const one = shots.length === 1;
-  const prices = shots.map((s) => newClipPrice(s, planRows.get(s.id), cost));
+  // Each shot's own price: shots can use models that cost different amounts.
+  const prices = shots.map((s) => plan?.shots.find((row) => row.id === s.id)?.new_clip_cost ?? null);
   const total = prices.every((p): p is number => p !== null) ? prices.reduce((sum, p) => sum + p, 0) : null;
-  const waiting = total === null && cost === undefined;
+  const waiting = plan === undefined;
   const orders = shots.map((s) => s.shot_order).sort((a, b) => a - b);
   const names = one ? `shot ${orders[0]}` : `shots ${orders.slice(0, -1).join(", ")} and ${orders[orders.length - 1]}`;
   const hadClip = shots.some((s) => s.clip_path);
@@ -1096,7 +1083,9 @@ function NewClipsDialog({
           {waiting
             ? "Working out the price…"
             : total !== null
-              ? `${one ? "It costs" : "Together they cost"} about ${usd(total)}.`
+              ? total === 0
+                ? `${one ? "It's" : "They're"} free.`
+                : `${one ? "It costs" : "Together they cost"} about ${usd(total)}.`
               : `${one ? "A new clip is" : "New clips are"} paid for.`}
         </p>
         <p>
@@ -1120,7 +1109,7 @@ function NewClipsDialog({
             await onConfirm();
           }}
         >
-          {busy ? "Sending…" : `Make ${one ? "it" : "them"}${total !== null ? ` (about ${usd(total)})` : ""}`}
+          {busy ? "Sending…" : `Make ${one ? "it" : "them"}${total ? ` (about ${usd(total)})` : ""}`}
         </button>
       </div>
     </Dialog>
