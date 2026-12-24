@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
+import { PageHeader } from "@/components/PageHeader";
 import { useToast } from "@/components/Toaster";
 import { IMAGE_ACCEPT, isHeicFile } from "@/components/Dropzone";
 import { EnhanceButton } from "@/components/EnhanceButton";
@@ -21,9 +22,12 @@ import {
   ownPictureVideo,
   PlanSummary,
   seamBlendHint,
+  secondsText,
+  shapeText,
   SceneArt,
   SoundControls,
   VarietyControls,
+  durationText,
   fmtDuration,
   presetFor,
   previewSrc,
@@ -72,8 +76,8 @@ export default function NewAmbientPage() {
 }
 
 const STILLNESS: { factor: number; label: string; hint: string }[] = [
-  { factor: 1, label: "Natural", hint: "As generated" },
-  { factor: 1.5, label: "Slower", hint: "⅔ speed" },
+  { factor: 1, label: "Natural", hint: "As it was made" },
+  { factor: 1.5, label: "Slower", hint: "Two thirds of the speed" },
   { factor: 2, label: "Barely moves", hint: "Half speed" },
 ];
 
@@ -102,6 +106,20 @@ function Inner() {
   const [previewRun, setPreviewRun] = useState<{ ids: string[]; started: number } | null>(null);
   const [previewProgress, setPreviewProgress] = useState<{ done: number; total: number } | null>(null);
   const genPreviews = previewRun !== null;
+  // What one example picture costs: they are made with the default picture
+  // model, whatever this scene uses.
+  const missingPreviews = (presets?.scenes ?? []).filter((p) => p.prompt && !p.preview_url).length;
+  const needsPreviews = missingPreviews > 0;
+  const [previewCost, setPreviewCost] = useState<number | null>(null);
+  useEffect(() => {
+    if (!needsPreviews) return;
+    api
+      .ambientEstimate(DEFAULT_AMBIENT_CONFIG)
+      .then((e) => setPreviewCost(e.picture_cost ?? null))
+      .catch(() => {});
+  }, [needsPreviews]);
+  const previewPrice =
+    previewCost === null ? "paid" : previewCost < 0.005 ? "free" : `about $${(previewCost * missingPreviews).toFixed(2)}`;
   // Optional picture to build the scene from: a file to upload, or a
   // Studio/Cast image. Attached right after the scene is created.
   const [picture, setPicture] = useState<{ file?: File; picked?: PickedImage; url: string } | null>(null);
@@ -155,10 +173,10 @@ function Inner() {
     const done = p.scenes.filter((x) => want.has(x.id) && x.preview_url).length;
     setPreviewProgress({ done, total: want.size });
     if (done >= want.size) {
-      toast.success(`Generated ${done} preview image${done === 1 ? "" : "s"}`);
+      toast.success(`Made ${done} example picture${done === 1 ? "" : "s"}`);
       startPreviewRun(null);
     } else if (Date.now() - run.started > PREVIEW_RUN_MAX_MS) {
-      toast.info(`${done} of ${want.size} previews ready; the rest are still being made`);
+      toast.info(`${done} of ${want.size} example pictures ready; the rest are still being made`);
       startPreviewRun(null);
     }
   };
@@ -292,7 +310,7 @@ function Inner() {
         router.push(`/ambient/${scene.id}`);
         return;
       }
-      toast.success(generateNow ? "Scene created — generating the loop" : "Scene created");
+      toast.success(generateNow ? "Scene created. Making the loop." : "Scene created");
       router.push(`/ambient/${scene.id}`);
     } catch (e: any) {
       setError(errorText(e, "Could not create scene"));
@@ -302,19 +320,17 @@ function Inner() {
   };
 
   return (
-    <div className="p-8 max-w-6xl">
+    <div className="p-4 sm:p-8 max-w-6xl">
       <nav className="text-xs text-ink-400 mb-3" aria-label="Breadcrumb">
-        <Link href="/ambient" className="hover:text-ink-100">
+        <Link href="/ambient" className="tap hover:text-ink-100">
           Ambient
         </Link>{" "}
         / New scene
       </nav>
-      <header className="mb-6">
-        <h1 className="text-3xl font-semibold tracking-tight">New ambient scene</h1>
-        <p className="text-sm text-ink-300 mt-1">
-          Pick a place, a loop length and a mood. Everything past the loop is free.
-        </p>
-      </header>
+      <PageHeader title="New ambient scene">
+        Pick a place, a length and a mood. You pay for the picture, the loop and the sound; making the full-length
+        video is free.
+      </PageHeader>
 
       {error && (
         <div role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
@@ -327,45 +343,55 @@ function Inner() {
         <div className="lg:col-span-2 space-y-6">
           {/* 1. Scene */}
           <section className="card p-5">
-            <div className="flex items-start justify-between gap-3">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-x-3">
               <StepHeading n={1} title="Scene" hint="Where are we?" />
-              {presets && presets.scenes.some((p) => p.prompt && !p.preview_url) && (
+              {needsPreviews && (
                 <button
                   type="button"
                   className="btn-ghost text-xs shrink-0"
                   disabled={genPreviews}
                   onClick={async () => {
+                    const each =
+                      previewCost === null
+                        ? "Each is a paid picture."
+                        : previewCost < 0.005
+                        ? "They are free."
+                        : `Each is a paid picture (about $${previewCost.toFixed(2)}), so ${previewPrice} in all.`;
+                    const what =
+                      missingPreviews === 1
+                        ? "Make an example picture for the scene without one?"
+                        : `Make an example picture for each of the ${missingPreviews} scenes without one?`;
+                    if (!window.confirm(`${what} ${each} You can also pick a scene without them.`)) return;
                     try {
                       const r = await api.generatePresetPreviews();
                       // Inline in dev; with a worker it runs in the background, one
                       // image at a time (about 2 minutes each on the best model):
                       // keep checking until every requested preview is there.
                       if (r.presets.length === 0) {
-                        toast.info("Every preview is already there");
+                        toast.info("Every example picture is already there");
                         api.ambientPresets().then(setPresets).catch(() => {});
                         return;
                       }
                       setPreviewProgress({ done: 0, total: r.presets.length });
                       startPreviewRun({ ids: r.presets, started: Date.now() });
                     } catch (e: any) {
-                      toast.error(errorText(e, "Preview generation failed"));
+                      toast.error(errorText(e, "Could not make the example pictures"));
                     }
                   }}
-                  title="One image-model call per preset; cached afterwards"
                 >
                   {genPreviews
                     ? previewProgress
-                      ? `Generating… ${previewProgress.done} of ${previewProgress.total}`
-                      : "Generating…"
-                    : "Generate preview images"}
+                      ? `Making pictures… ${previewProgress.done} of ${previewProgress.total}`
+                      : "Making pictures…"
+                    : `Make example pictures (${missingPreviews}, ${previewPrice})`}
                 </button>
               )}
             </div>
             {ownPicture ? (
               <p className="text-xs text-ink-400">
-                Your picture is the scene, so no preset is needed.{" "}
+                Your picture is the scene, so you don&apos;t need to pick one here.{" "}
                 <button type="button" className="text-iris-soft hover:underline" onClick={() => setPicture(null)}>
-                  Remove the picture to pick a preset instead
+                  Remove the picture to pick a scene instead
                 </button>
               </p>
             ) : !presets ? (
@@ -375,7 +401,7 @@ function Inner() {
                 ))}
               </div>
             ) : (
-              <div role="radiogroup" aria-label="Scene preset" className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div role="radiogroup" aria-label="Scene" className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 {presets.scenes.map((p) => {
                   const active = p.id === cfg.scene_preset;
                   return (
@@ -411,7 +437,7 @@ function Inner() {
               value={cfg.scene_prompt}
               placeholder={
                 picture
-                  ? "e.g. gentle ripples on the lake, clouds drifting slowly"
+                  ? "For example: gentle ripples on the lake, clouds drifting slowly"
                   : preset?.prompt || "Describe the place in a sentence or two…"
               }
               onChange={(e) => {
@@ -422,8 +448,8 @@ function Inner() {
             <p className="text-xs text-ink-400 mt-1">
               {picture
                 ? "With a picture, this only guides what moves; the picture sets the scene and its style."
-                : "Leave blank to use the preset text."}{" "}
-              We add &ldquo;static camera, no cuts, no people, seamless loop&rdquo; directives automatically.
+                : "Leave it empty to use the text of the scene you picked."}{" "}
+              We always add that the camera stays still, with no cuts and no people, and that it repeats smoothly.
             </p>
             <EnhanceButton
               className="mt-2"
@@ -450,7 +476,7 @@ function Inner() {
                     title={picture.file.name}
                   >
                     <span className="text-xs text-ink-100 truncate max-w-full">{picture.file.name}</span>
-                    <span className="text-[11px] text-ink-400 mt-1">Preview after upload (HEIC)</span>
+                    <span className="text-xs text-ink-400 mt-1">Preview after upload (HEIC)</span>
                   </div>
                 ) : (
                   <img src={picture.url} alt="Chosen picture" className="w-full sm:w-40 aspect-video object-cover rounded-md border border-ink-700" />
@@ -472,7 +498,7 @@ function Inner() {
                 <p className="text-xs text-ink-400 mt-1">
                   {picture
                     ? pictureUse(cfg.source)
-                    : "Use your own photo or artwork instead of a generated image."}
+                    : "Use your own photo or artwork instead of a picture made for you."}
                 </p>
               </div>
             </div>
@@ -499,20 +525,20 @@ function Inner() {
               />
             )}
 
-            <div className="label mt-5">Source</div>
-            <div role="radiogroup" aria-label="Scene source" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="label mt-5">Made from</div>
+            <div role="radiogroup" aria-label="Made from" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <SourceOption
                 active={cfg.source === "video"}
                 onClick={() => pickSource("video")}
                 title="Video clip"
-                desc="Real motion (water, flames). Long loops are chained clips; they close on an anchor frame when the model supports it."
+                desc="Real movement, like water and flames. A long loop is made of several clips joined together."
                 badge="Best look"
               />
               <SourceOption
                 active={cfg.source === "image_drift"}
                 onClick={() => pickSource("image_drift")}
-                title="Still + slow drift"
-                desc="One generated image with a gentle, periodic push-in. Perfectly seamless by construction, ~10× cheaper."
+                title="Slow-moving picture"
+                desc="One picture that slowly zooms in and back out. It always repeats smoothly, and usually costs much less."
                 badge="Cheapest"
               />
             </div>
@@ -520,7 +546,7 @@ function Inner() {
 
           {/* 2. Look & light */}
           <section className="card p-5">
-            <StepHeading n={2} title="Look & light" hint="Realistic or artsy, any time of day, and the models that make it." />
+            <StepHeading n={2} title="Look & light" hint="Realistic or artistic, any time of day, and what makes it." />
             <LookControls cfg={cfg} set={set} presets={presets} idPrefix="new-look" hideLook={ownPicture} />
             <div className="mt-5 pt-4 border-t border-ink-800">
               <ModelControls
@@ -537,24 +563,25 @@ function Inner() {
 
           {/* 3. Length */}
           <section className="card p-5">
-            <StepHeading n={3} title="Length" hint="One loop, repeated — or a few, for less repetition." />
+            <StepHeading n={3} title="Length" hint="One loop, repeated, or a few for less repetition." />
             <div className="mb-5">
               <VarietyControls cfg={cfg} set={set} labels={plan?.variant_labels} />
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               <div>
-                <div className="label">Loop clip</div>
+                <div className="label">Loop</div>
                 <ChipRow
-                  label="Loop clip length"
+                  label="Loop length"
                   options={presets?.loop_options ?? [25, 30, 60]}
                   value={cfg.loop_seconds}
                   onChange={(v) => set("loop_seconds", v)}
-                  render={(v) => `${v}s`}
+                  render={(v) => `${v} seconds`}
                 />
                 {plan && cfg.source === "video" && plan.max_clip_seconds < cfg.loop_seconds ? (
                   <div className="mt-2 space-y-2">
                     <p className="text-xs text-ink-400">
-                      This model makes up to {plan.max_clip_seconds}s per clip.
+                      This video model makes clips of up to {plan.max_clip_seconds} seconds. Several clips joined together repeat
+                      less often; one clip costs less.
                     </p>
                     <div role="radiogroup" aria-label="When the loop is longer than one clip" className="flex flex-wrap gap-2">
                       <button
@@ -563,9 +590,9 @@ function Inner() {
                         aria-checked={cfg.chain_segments}
                         onClick={() => set("chain_segments", true)}
                         className={clsx("chip text-xs", cfg.chain_segments && "chip-active")}
-                        title="Each clip starts on the previous one's last frame"
+                        title="Each clip starts where the one before ends"
                       >
-                        Chain {Math.ceil(cfg.loop_seconds / plan.max_clip_seconds)} clips
+                        Join {Math.ceil(cfg.loop_seconds / plan.max_clip_seconds)} clips
                       </button>
                       <button
                         type="button"
@@ -575,32 +602,32 @@ function Inner() {
                         className={clsx("chip text-xs", !cfg.chain_segments && "chip-active")}
                         title="Cheaper; the scene repeats more often"
                       >
-                        One {plan.max_clip_seconds}s clip
+                        One {plan.max_clip_seconds}-second clip
                       </button>
                     </div>
                   </div>
                 ) : (
                   <p className="text-xs text-ink-400 mt-2">
                     {plan && cfg.source === "video"
-                      ? `Fits in one clip on this model (max ${plan.max_clip_seconds}s).`
+                      ? "This fits in one clip. Longer loops repeat less often."
                       : "Longer loops repeat less often."}
                   </p>
                 )}
               </div>
               <div>
-                <div className="label">Total video</div>
+                <div className="label">Full video</div>
                 <ChipRow
-                  label="Total video length"
+                  label="Length of the full video"
                   options={presets?.total_options ?? [600, 1800, 3600, 7200, 10800]}
                   value={cfg.total_seconds}
                   onChange={(v) => set("total_seconds", v)}
-                  render={(v) => fmtDuration(v)}
+                  render={(v) => durationText(v)}
                 />
               </div>
               <div>
-                <div className="label">Aspect</div>
+                <div className="label">Shape</div>
                 <ChipRow
-                  label="Aspect ratio"
+                  label="Shape"
                   options={presets?.aspect_options ?? ["16:9", "9:16", "1:1"]}
                   value={aspect}
                   onChange={setAspect}
@@ -613,22 +640,22 @@ function Inner() {
                           v === "16:9" ? "w-4 h-2.5" : v === "9:16" ? "w-2.5 h-4" : "w-3 h-3"
                         )}
                       />
-                      {v}
+                      {shapeText(v)}
                     </span>
                   )}
                 />
               </div>
               <div>
-                <div className="label">Output</div>
+                <div className="label">Quality</div>
                 <ChipRow
-                  label="Output resolution"
+                  label="Quality"
                   options={["1080p", "4k"] as const}
                   value={cfg.output_resolution}
                   onChange={(v) => set("output_resolution", v)}
-                  render={(v) => (v === "4k" ? "4K (upscaled)" : "1080p")}
+                  render={(v) => (v === "4k" ? "4K (enlarged)" : "1080p")}
                 />
                 <p className="text-xs text-ink-400 mt-2">
-                  4K is a free FFmpeg upscale; YouTube streams 4K uploads at a higher bitrate.
+                  4K is the same loop, enlarged for free. YouTube plays 4K videos in better quality.
                 </p>
               </div>
               {cfg.source === "video" && (
@@ -649,7 +676,7 @@ function Inner() {
                     ))}
                   </div>
                   <p className="text-xs text-ink-400 mt-2">
-                    Slows the generated clip down so motion reads as drift, not action.
+                    Slows the clip down, so the movement stays calm. Free.
                   </p>
                 </div>
               )}
@@ -672,7 +699,7 @@ function Inner() {
             {cfg.music_mood !== "none" && (
               <>
                 <label className="label mt-4" htmlFor="amb-music-prompt">
-                  Music prompt <span className="text-ink-400 normal-case tracking-normal">(optional)</span>
+                  Describe the music <span className="text-ink-400 normal-case tracking-normal">(optional)</span>
                 </label>
                 <AutoTextarea
                   id="amb-music-prompt"
@@ -696,15 +723,15 @@ function Inner() {
                 />
                 <div className="label mt-4">Music length</div>
                 <ChipRow
-                  label="Music bed length"
+                  label="Music length"
                   options={MUSIC_LENGTHS.map((m) => m.secs)}
                   value={cfg.music_bed_seconds}
                   onChange={(v) => set("music_bed_seconds", v)}
-                  render={(v) => MUSIC_LENGTHS.find((m) => m.secs === v)?.label ?? `${v}s`}
+                  render={(v) => MUSIC_LENGTHS.find((m) => m.secs === v)?.label ?? durationText(v)}
                 />
                 <p className="text-xs text-ink-400 mt-2">
-                  Longer beds repeat less over an hour. Beds longer than one music call are made from
-                  several tracks crossfaded together.
+                  Longer music repeats less over an hour. Very long music is made in several parts that flow into each
+                  other, and each part is paid for: see Estimated cost.
                 </p>
               </>
             )}
@@ -715,7 +742,7 @@ function Inner() {
 
           {/* 5. Overlays */}
           <section className="card p-5">
-            <StepHeading n={5} title="Overlays" hint="Optional title, watermark or timer." />
+            <StepHeading n={5} title="Words on the video" hint="A title, watermark or timer, if you like." />
             <OverlayControls cfg={cfg} set={set} idPrefix="new-overlay" />
           </section>
 
@@ -734,7 +761,7 @@ function Inner() {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mt-4">
                 <div>
                   <label className="label" htmlFor="amb-crossfade">
-                    Loop crossfade · {cfg.crossfade_seconds.toFixed(1)}s
+                    Smooth the join · {secondsText(cfg.crossfade_seconds)}
                   </label>
                   <input
                     id="amb-crossfade"
@@ -749,13 +776,13 @@ function Inner() {
                   />
                   <p className="text-xs text-ink-400 mt-1">
                     {cfg.source === "image_drift"
-                      ? "Not needed — the drift is periodic and already seamless."
-                      : `How much of the clip's tail blends into its head to hide the seam. ${seamBlendHint(cfg, null)}`}
+                      ? seamBlendHint(cfg, null)
+                      : `Blends the end of the loop into its start, so you don't see it start again. ${seamBlendHint(cfg, null)}`}
                   </p>
                 </div>
                 <div>
                   <label className="label" htmlFor="amb-fade">
-                    Fade in / out · {cfg.fade_seconds.toFixed(0)}s
+                    Fade in and out · {secondsText(cfg.fade_seconds)}
                   </label>
                   <input
                     id="amb-fade"
@@ -767,7 +794,7 @@ function Inner() {
                     onChange={(e) => set("fade_seconds", Number(e.target.value))}
                     className="w-full accent-iris"
                   />
-                  <p className="text-xs text-ink-400 mt-1">From and to black (and silence) at the very ends.</p>
+                  <p className="text-xs text-ink-400 mt-1">The very start and end of the full video fade from and to black and silence.</p>
                 </div>
               </div>
             )}
@@ -805,13 +832,13 @@ function Inner() {
               </div>
 
               <div className="rounded-lg bg-ink-800/60 border border-ink-700 p-3 text-xs">
-                <div className="text-ink-300 uppercase tracking-wider text-[10px] mb-2">Loop recipe</div>
+                <div className="text-ink-300 uppercase tracking-wider text-xs mb-2">What you get</div>
                 <PlanSummary plan={plan} total={cfg.total_seconds} />
               </div>
 
               <div>
                 <div className="flex items-baseline justify-between">
-                  <div className="text-ink-300 uppercase tracking-wider text-[10px]">Estimated cost</div>
+                  <div className="text-ink-300 uppercase tracking-wider text-xs">Estimated cost</div>
                   <div className="text-base font-semibold">
                     {estimate ? `$${estimate.total.toFixed(2)}` : "—"}
                   </div>
@@ -820,7 +847,7 @@ function Inner() {
                   <ul className="mt-1.5 space-y-1 text-xs text-ink-300">
                     {estimate.lines.map((l) => (
                       <li key={l.item} className="flex justify-between gap-3">
-                        <span className="truncate">{l.item}</span>
+                        <span className="min-w-0">{l.item}</span>
                         <span className="tabular-nums shrink-0">
                           {l.cost === 0 ? "free" : `$${l.cost.toFixed(2)}`}
                         </span>
@@ -828,13 +855,13 @@ function Inner() {
                     ))}
                   </ul>
                 )}
-                <p className="text-[11px] text-ink-400 mt-2">
-                  Same price for 10 minutes or 3 hours — only the loop clips and music hit a provider.
+                <p className="text-xs text-ink-400 mt-2">
+                  The same price for 10 minutes or 3 hours: you pay for the picture, the loop and the sound, not for the length.
                 </p>
               </div>
 
               <fieldset className="space-y-2">
-                <legend className="text-ink-300 uppercase tracking-wider text-[10px] mb-2">After creating</legend>
+                <legend className="text-ink-300 uppercase tracking-wider text-xs mb-2">After creating</legend>
                 {pictureFirstOk && (
                   <AfterOption
                     checked={mode === "picture"}
@@ -849,14 +876,14 @@ function Inner() {
                 <AfterOption
                   checked={mode === "generate"}
                   onChange={() => setAfter("generate")}
-                  title={pictureFirstOk ? "Skip the check and generate now" : "Generate now"}
+                  title={pictureFirstOk ? "Skip the check and make it all now" : "Make it now"}
                   cost={estimate ? money(estimate.total) : ""}
                   desc={
                     pictureFirstOk
                       ? "Makes the picture, the loop and the music in one go. You pay for the video before seeing the picture."
                       : cfg.source === "video" && !picture
                       ? "This video model works from text alone, so there is no picture to check first."
-                      : "Makes the loop and the music straight away."
+                      : "Makes everything in the list above straight away."
                   }
                 />
                 <AfterOption
@@ -864,7 +891,7 @@ function Inner() {
                   onChange={() => setAfter("save")}
                   title="Just save the scene"
                   cost="free"
-                  desc="Nothing is generated or charged yet."
+                  desc="Nothing is made or charged yet."
                 />
               </fieldset>
 
@@ -881,11 +908,11 @@ function Inner() {
                   : mode === "picture"
                   ? "Create and make the picture"
                   : generateNow
-                  ? "Create and generate"
+                  ? "Create and make it"
                   : "Create scene"}
               </button>
               {phase === "picture" && (
-                <p className="text-[11px] text-ink-400" role="status">
+                <p className="text-xs text-ink-400" role="status">
                   This can take a couple of minutes. The scene page opens when the picture is ready.
                 </p>
               )}
@@ -935,7 +962,7 @@ function AfterOption({
 function StepHeading({ n, title, hint }: { n: number; title: string; hint: string }) {
   return (
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-4">
-      <span className="grad text-ink-950 text-[11px] font-bold rounded-full w-5 h-5 inline-flex items-center justify-center">
+      <span className="grad text-ink-950 text-xs font-bold rounded-full w-5 h-5 inline-flex items-center justify-center">
         {n}
       </span>
       <h2 className="text-base font-medium whitespace-nowrap">{title}</h2>
@@ -971,7 +998,7 @@ function SourceOption({
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-medium">{title}</span>
         {badge && (
-          <span className="text-[10px] uppercase tracking-wider text-ink-300 border border-ink-600 rounded-full px-1.5 py-0.5">
+          <span className="text-xs uppercase tracking-wider text-ink-300 border border-ink-600 rounded-full px-1.5 py-0.5">
             {badge}
           </span>
         )}

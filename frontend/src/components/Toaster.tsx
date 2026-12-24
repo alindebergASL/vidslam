@@ -122,7 +122,7 @@ function Toaster({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: numbe
             <Link
               href={t.action.href}
               aria-label={`${t.action.label}: ${t.message}`}
-              className="shrink-0 text-xs font-medium underline underline-offset-2 hover:text-white"
+              className="tap -my-2 px-2 shrink-0 text-xs font-medium underline underline-offset-2 hover:text-white"
               onClick={() => onDismiss(t.id)}
             >
               {t.action.label}
@@ -132,7 +132,7 @@ function Toaster({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: numbe
             <button
               type="button"
               aria-label={`${t.action.label}: ${t.message}`}
-              className="shrink-0 text-xs font-medium underline underline-offset-2 hover:text-white"
+              className="tap -my-2 px-2 shrink-0 text-xs font-medium underline underline-offset-2 hover:text-white"
               onClick={() => {
                 onDismiss(t.id);
                 t.action?.onClick?.();
@@ -142,7 +142,7 @@ function Toaster({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: numbe
             </button>
           )}
           <button
-            className="text-ink-300 hover:text-white text-xs leading-none mt-0.5"
+            className="tap -my-2 -mr-2 px-3 text-ink-300 hover:text-white text-xs leading-none"
             onClick={() => onDismiss(t.id)}
             aria-label="Dismiss"
           >

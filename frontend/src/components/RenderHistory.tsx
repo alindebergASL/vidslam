@@ -2,10 +2,11 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api, Render, renderLabel, renderStopped } from "@/lib/api";
+import { PictureInFrame } from "./PictureInFrame";
 import { StatusBadge } from "./StatusBadge";
 import { useEvents, useLiveConnected } from "./NotificationsProvider";
 import { usePoll } from "@/lib/usePoll";
-import { statusLabel } from "@/lib/labels";
+import { statusLabel, versionTime } from "@/lib/labels";
 
 const DONE = ["completed", "failed", "cancelled", "expired"];
 
@@ -15,7 +16,7 @@ export function RenderHistory({
   linkFor,
 }: {
   projectId: number;
-  /** The video's shape, for the tiles ("9:16" when not given). */
+  /** The video's shape, for the tiles (wide when not given). */
   aspect?: string;
   /** Where a render's tile leads (default: the project's render page). */
   linkFor?: (renderId: number) => string;
@@ -56,24 +57,22 @@ export function RenderHistory({
 
   return (
     <section className="mb-6">
-      <div className="flex items-baseline justify-between mb-3 gap-3">
-        <h2 className="text-lg font-medium">Renders</h2>
-        <div className="flex items-baseline gap-3">
-          <span className="text-xs text-ink-400 hidden sm:inline">
-            A new version is created every time you re-compose or regenerate a shot.
-          </span>
-          {completedCount > 0 && (
-            <a
-              href={api.exportRendersUrl(projectId)}
-              className="btn-ghost text-xs whitespace-nowrap"
-              title="Download every completed render (MP4 + thumbnail) as a zip"
-            >
-              Export all ({completedCount})
-            </a>
-          )}
+      <div className="flex flex-wrap items-center justify-between mb-3 gap-3">
+        <div className="min-w-0">
+          <h2 className="text-lg font-medium">Versions</h2>
+          <p className="text-xs text-ink-300 mt-0.5">Each time the video is made again, it is added here.</p>
         </div>
+        {completedCount > 0 && (
+          <a
+            href={api.exportRendersUrl(projectId)}
+            className="btn-ghost text-xs whitespace-nowrap"
+            title="Download every finished version, with its picture, as one zip file"
+          >
+            Download all ({completedCount})
+          </a>
+        )}
       </div>
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
         {renders.map((r) => {
           const completed = r.status === "completed";
           // Stopped to ask (not cancelled by the person): say why in full.
@@ -91,43 +90,31 @@ export function RenderHistory({
                 href={linkFor ? linkFor(r.id) : `/projects/${projectId}/render?id=${r.id}`}
                 className="block"
               >
-                <div
-                  className={
-                    aspect === "16:9"
-                      ? "aspect-video bg-ink-800 relative"
-                      : aspect === "1:1"
-                      ? "aspect-square max-h-44 bg-ink-800 relative"
-                      : "aspect-9/16 max-h-44 bg-ink-800 relative"
-                  }
-                >
+                <div className={`${!aspect || aspect === "16:9" ? "aspect-video" : "h-44"} bg-ink-800 relative`}>
                   {completed ? (
-                    <img
-                      src={api.renderThumb(r.id)}
-                      alt={label}
-                      className="w-full h-full object-cover"
-                    />
+                    <PictureInFrame url={api.renderThumb(r.id)} />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center text-ink-400 text-xs px-2 text-center">
                       {stopped ? "Stopped: loop needs a look" : statusLabel(r.status)}
                     </div>
                   )}
                   {isLatest && (
-                    <span className="absolute top-2 left-2 chip text-[10px] py-0.5 grad border-transparent text-ink-950">
+                    <span className="absolute top-2 left-2 chip text-xs py-0.5 grad border-transparent text-ink-950">
                       Latest
                     </span>
                   )}
                 </div>
                 <div className="p-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span className="text-xs font-medium min-w-0 truncate" title={label}>{label}</span>
                     <StatusBadge status={stopped ? "stopped" : r.status} />
                   </div>
-                  <div className="text-[10px] text-ink-400 mt-1">
-                    {new Date(r.created_at).toLocaleString()}
+                  <div className="text-xs text-ink-400 mt-1">
+                    {versionTime(r, renders, { withDate: true })}
                   </div>
                   {r.error && (
                     <div
-                      className={`text-[10px] text-accent mt-1 ${stopped ? "line-clamp-4" : "truncate"}`}
+                      className={`text-xs text-accent mt-1 ${stopped ? "line-clamp-4" : "truncate"}`}
                       title={r.error}
                     >
                       {r.error}
@@ -138,12 +125,12 @@ export function RenderHistory({
               {canCompare && (
                 <Link
                   href={`/projects/${projectId}/render?id=${latest.id}&compare=${r.id}`}
-                  className="absolute top-2 right-2 chip text-[10px] py-0.5 bg-ink-900/80 border-ink-700 hover:border-accent hover:text-accent transition"
+                  className="absolute top-2 right-2 chip text-xs py-0.5 bg-ink-900/80 border-ink-700 hover:border-accent hover:text-accent transition"
                   title={`Compare ${label} side by side with the latest version`}
                   aria-label={`Compare ${label} with the latest version`}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  ⇄ vs latest
+                  ⇄ Compare
                 </Link>
               )}
             </div>

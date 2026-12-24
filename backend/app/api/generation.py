@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 from slugify import slugify
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -350,7 +351,7 @@ def _refuse_reroll_while_composing(db: Session, project: models.VideoProject) ->
     statuses = {st for (st,) in db.query(R.status).filter(R.project_id == project.id)}
     composing = bool(statuses & {"rendering", "composing"})
     if composing or (project.status == "generating" and "generating_shots" not in statuses):
-        raise HTTPException(409, "This video is being put together. Re-roll the shot when it's done.")
+        raise HTTPException(409, "This video is being put together. Make the new clip when it's done.")
 
 
 @router.post("/projects/{project_id}/cancel")
@@ -603,12 +604,12 @@ def _refuse_stale_voice_reroll(db: Session, project: models.VideoProject, shots:
     orders = ", ".join(str(s.shot_order) for s in sorted(blocked, key=lambda s: s.shot_order))
     one = len(blocked) == 1
     if current_voiceover_made(db, project):
-        why = ("The new voiceover is made, but re-composing now would put it under lip-synced clips "
-               "still cut from the old one, so the video would be out of step. Re-roll "
-               f"{'it' if one else 'them'} together, or use Generate video: it makes "
+        why = ("The new voiceover is made, but putting the video together now would put it under lip-synced clips "
+               "still cut from the old one, so the video would be out of step. Make "
+               f"{'it' if one else 'them'} again together, or use Generate video: it makes "
                f"{'this clip' if one else 'these clips'} with the new voiceover.")
     else:
-        why = ("A re-roll would use the old voiceover and be paid for twice. Use Generate video: it "
+        why = ("A new clip would use the old voiceover and be paid for twice. Use Generate video: it "
                f"makes the new voiceover and {'this clip' if one else 'these clips'} together.")
     raise HTTPException(
         409,
@@ -814,18 +815,24 @@ def export_renders(project_id: int, db: Session = Depends(get_db)) -> StreamingR
 
 @router.get("/renders/recent")
 def recent_renders(limit: int = 12, db: Session = Depends(get_db)) -> list[dict]:
-    """Most-recent completed renders across all projects, for the dashboard gallery."""
+    """The newest completed render of each project, newest first, for the
+    dashboard gallery (its other versions are on the project's page)."""
     limit = max(1, min(limit, 48))
-    rows = (
-        db.query(models.Render, models.VideoProject.title, models.VideoProject.mode)
-        .join(models.VideoProject, models.Render.project_id == models.VideoProject.id)
+    newest = (
+        db.query(func.max(models.Render.id))
         .filter(models.Render.status == "completed", models.Render.final_video_path != "")
+        .group_by(models.Render.project_id)
+    )
+    rows = (
+        db.query(models.Render, models.VideoProject.title, models.VideoProject.mode, models.VideoProject.aspect_ratio)
+        .join(models.VideoProject, models.Render.project_id == models.VideoProject.id)
+        .filter(models.Render.id.in_(newest))
         .order_by(models.Render.created_at.desc())
         .limit(limit)
         .all()
     )
     out: list[dict] = []
-    for r, title, mode in rows:
+    for r, title, mode, aspect in rows:
         if not (r.final_video_path and Path(r.final_video_path).exists()):
             continue
         out.append({
@@ -833,6 +840,7 @@ def recent_renders(limit: int = 12, db: Session = Depends(get_db)) -> list[dict]
             "project_id": r.project_id,
             "project_title": title or "Untitled",
             "project_mode": mode or "",
+            "aspect_ratio": aspect or "9:16",
             "share_token": r.share_token,
             "created_at": r.created_at.isoformat(),
         })

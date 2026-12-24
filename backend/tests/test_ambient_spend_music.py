@@ -239,7 +239,7 @@ def test_bed_endpoints_wait_while_generating(auth_client, billed, bed):
     sid = _scene(auth_client, sound="rain")
     _set_status(sid, "generating")
     r = auth_client.post(f"/api/ambient/{sid}/{bed}")
-    assert r.status_code == 409 and "generating" in r.json()["detail"]
+    assert r.status_code == 409 and "being made" in r.json()["detail"]
     assert _rows(bed) == [] and billed == []
     _set_status(sid, "draft")
     assert auth_client.post(f"/api/ambient/{sid}/{bed}").status_code == 200

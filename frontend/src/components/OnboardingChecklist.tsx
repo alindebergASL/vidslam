@@ -69,8 +69,8 @@ export function OnboardingChecklist() {
         },
         {
           id: "render",
-          label: "Render your first video",
-          cta: projects.length > 0 ? "Open project" : "Create a project first",
+          label: "Make your first video",
+          cta: projects.length > 0 ? "Open the project" : "Create a project first",
           href: projects.length > 0 ? projectHref(projects[0].id, projects[0].mode) : "/projects/new",
           done: completedRender,
         },
@@ -104,16 +104,15 @@ export function OnboardingChecklist() {
         <div>
           <div className="text-lg font-semibold">Getting started</div>
           <div className="text-xs text-ink-300 mt-0.5">
-            {doneCount} of {steps.length} steps done — this card hides itself
-            once you finish the last one.
+            {doneCount} of {steps.length} steps done. This card goes away after the last one.
           </div>
         </div>
         <button
           type="button"
           onClick={dismiss}
-          className="text-ink-400 hover:text-ink-100 text-xs"
-          aria-label="Dismiss the getting-started checklist"
-          title="Hide this card. You can clear localStorage to bring it back."
+          className="tap shrink-0 text-ink-300 hover:text-ink-100 text-xs"
+          aria-label="Got it, hide the getting-started checklist"
+          title="Hide this card"
         >
           Got it ✕
         </button>
@@ -135,14 +134,14 @@ export function OnboardingChecklist() {
         {steps.map((s) => (
           <li
             key={s.id}
-            className={`flex items-center justify-between rounded-md px-3 py-2 text-sm ${
+            className={`flex items-center justify-between gap-3 rounded-md px-3 py-2 text-sm ${
               s.done ? "bg-emerald-500/5 text-ink-300" : "bg-ink-800/60 text-ink-100"
             }`}
           >
             <div className="flex items-center gap-2">
               <span
                 aria-hidden
-                className={`inline-flex w-5 h-5 items-center justify-center rounded-full text-[10px] ${
+                className={`inline-flex shrink-0 w-5 h-5 items-center justify-center rounded-full text-xs ${
                   s.done ? "bg-emerald-500/30 text-emerald-300" : "bg-ink-700 text-ink-300"
                 }`}
               >
@@ -151,7 +150,7 @@ export function OnboardingChecklist() {
               <span className={s.done ? "line-through" : ""}>{s.label}</span>
             </div>
             {!s.done && (
-              <Link href={s.href} className="btn-ghost text-xs">
+              <Link href={s.href} className="btn-ghost shrink-0 text-xs">
                 {s.cta} →
               </Link>
             )}

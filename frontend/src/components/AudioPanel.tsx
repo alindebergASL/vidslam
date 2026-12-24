@@ -251,7 +251,7 @@ export function AudioPanel({
       <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 mb-3">
         <h2 className="text-lg font-medium">Audio</h2>
         <span className="text-xs text-ink-400">
-          Voiceover and an optional music bed mixed under it.
+          Voiceover and optional music under it.
         </span>
       </div>
 
@@ -263,10 +263,10 @@ export function AudioPanel({
               <button
                 key={s}
                 onClick={() => setSource(s)}
-                className={clsx("chip capitalize", project.voiceover_source === s && "chip-active")}
+                className={clsx("chip", project.voiceover_source === s && "chip-active")}
                 disabled={busy === "voice"}
               >
-                {s === "tts" ? "Generate (TTS)" : s === "upload" ? "Upload file" : "Silent"}
+                {s === "tts" ? "Read by an AI voice" : s === "upload" ? "Upload file" : "Silent"}
               </button>
             ))}
           </div>
@@ -324,7 +324,7 @@ export function AudioPanel({
           />
           {tts && (
             <div className="text-xs text-ink-400 mt-1">
-              Read aloud by the voice model chosen in Settings → Models.
+              Read by the voice model chosen in Settings → Models.
             </div>
           )}
           {tts && (
@@ -364,7 +364,7 @@ export function AudioPanel({
                           <VoiceSampleButton url={v.preview_url} name={v.name} />
                           <span className="text-sm flex-1 min-w-0 truncate">{v.name}</span>
                           {inUse ? (
-                            <span className="chip text-[10px] py-0.5 chip-active">In use</span>
+                            <span className="chip text-xs py-0.5 chip-active">In use</span>
                           ) : (
                             <button
                               type="button"
@@ -381,7 +381,7 @@ export function AudioPanel({
                   )}
                 </ul>
               )}
-              <div className="text-[11px] text-ink-400 mt-1">
+              <div className="text-xs text-ink-400 mt-1">
                 For this project only. ▶ plays the voice&apos;s free sample (nothing is paid for, nothing
                 changes); &quot;Use this voice&quot; picks it. A different voice needs a new voiceover (paid) and
                 new clips for lip-synced shots.
@@ -393,7 +393,7 @@ export function AudioPanel({
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <div className="text-sm font-medium text-ink-100">Hear the voiceover</div>
                 {voiceover && (
-                  <span className="text-[11px] text-ink-400">
+                  <span className="text-xs text-ink-400">
                     {voiceover.source === "preview" ? "Made here" : "From the last video"} ·{" "}
                     {voiceover.duration_seconds.toFixed(1)} s
                   </span>
@@ -430,7 +430,7 @@ export function AudioPanel({
                 </div>
               )}
               {voiceoverIsCurrent ? (
-                <div className="text-[11px] text-ink-400">
+                <div className="text-xs text-ink-400">
                   Generate video uses this voiceover; it is not paid for again.
                 </div>
               ) : (
@@ -439,7 +439,7 @@ export function AudioPanel({
                     className="btn-primary text-xs disabled:opacity-50"
                     onClick={makeVoiceover}
                     disabled={busy === "voiceover" || !spoken.trim() || !!voiceLocked}
-                    title="Reads the spoken script aloud with this project's voice. Paid text-to-speech, no video."
+                    title="Reads the spoken script aloud with this project's voice. This is paid; no video is made."
                   >
                     {busy === "voiceover"
                       ? "Making voiceover…"
@@ -447,7 +447,7 @@ export function AudioPanel({
                           newVoiceoverCost != null && newVoiceoverCost > 0 ? ` · about ${usd(newVoiceoverCost)}` : ""
                         }`}
                   </button>
-                  <span className="text-[11px] text-ink-400">Generate video then uses it at no extra charge.</span>
+                  <span className="text-xs text-ink-400">Generate video then uses it at no extra charge.</span>
                 </div>
               )}
             </div>
@@ -483,7 +483,7 @@ export function AudioPanel({
                   <button
                     key={p.label}
                     onClick={() => setMusicPrompt(p.prompt)}
-                    className="chip text-[11px] py-1"
+                    className="chip text-xs py-1"
                     title={p.prompt}
                   >
                     {p.label}
@@ -498,16 +498,16 @@ export function AudioPanel({
               />
               <div className="flex items-center gap-2">
                 <button
-                  className="btn-primary text-xs disabled:opacity-50"
+                  className="btn-primary text-xs shrink-0 disabled:opacity-50"
                   onClick={generateMusic}
                   disabled={busy === "music" || !musicPrompt.trim()}
                 >
                   {busy === "music" ? "Generating…" : "Generate music →"}
                 </button>
-                <span className="text-[10px] text-ink-400">
+                <span className="text-xs text-ink-400">
                   {project.target_duration_seconds > MUSIC_TRACK_MAX_SECONDS
-                    ? "10 min track; longer videos loop it"
-                    : `~${project.target_duration_seconds}s, matches video length`}
+                    ? "10 minutes of music; it repeats in longer videos"
+                    : `About ${project.target_duration_seconds} seconds, as long as the video`}
                 </span>
               </div>
             </div>
@@ -576,7 +576,7 @@ export function AudioPanel({
             </div>
           ) : (
             <div className="text-xs text-ink-400 mt-2">
-              Music auto-loops to cover the full video and ducks under the voiceover.
+              Music repeats to fill the whole video and gets quieter when someone speaks.
             </div>
           )}
         </div>

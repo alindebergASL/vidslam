@@ -8,19 +8,19 @@ const usd = (n: number) => `$${n.toFixed(2)}`;
 
 // Same choices as the New Project page.
 const MODES = [
-  { id: "reel_montage", label: "Reel Montage", desc: "2–5 short cuts (most reliable)" },
-  { id: "talking_head_beta", label: "Talking Head", desc: "Beta — lip sync may not be perfect" },
-  { id: "static_motion", label: "Static Motion", desc: "Hero image with subtle motion" },
+  { id: "reel_montage", label: "Reel montage", desc: "2 to 5 short clips cut together (most reliable)" },
+  { id: "talking_head_beta", label: "Talking head", desc: "Your character talks to the camera (still being tested: the lips may not match perfectly)" },
+  { id: "static_motion", label: "Static motion", desc: "One main picture that moves gently" },
 ];
 const CAPTION_STYLES = [
-  { id: "clean_white", label: "Clean White" },
-  { id: "influencer_bold", label: "Influencer Bold" },
-  { id: "minimal_lower_third", label: "Minimal Lower Third" },
+  { id: "clean_white", label: "Clean white" },
+  { id: "influencer_bold", label: "Influencer bold" },
+  { id: "minimal_lower_third", label: "Minimal lower third" },
 ];
 const ASPECTS = [
-  { id: "9:16", label: "9:16 Vertical" },
-  { id: "1:1", label: "1:1 Square" },
-  { id: "16:9", label: "16:9 Wide" },
+  { id: "9:16", label: "9:16 upright" },
+  { id: "1:1", label: "1:1 square" },
+  { id: "16:9", label: "16:9 wide" },
 ];
 
 type Draft = {
@@ -72,12 +72,13 @@ const RECOMPOSE_FIELDS: (keyof Draft)[] = [
 const FIELD_LABEL: Partial<Record<keyof Draft, string>> = {
   title: "title",
   caption_style: "caption style",
-  include_disclosure: "disclosure",
-  disclosure_text: "disclosure text",
-  cta_text: "end-card text",
+  include_disclosure: "AI-made note",
+  disclosure_text: "words of the note",
+  cta_text: "closing line",
   brand_kit_id: "brand kit",
-  mode: "mode",
-  target_duration_seconds: "target length",
+  mode: "kind of video",
+  aspect_ratio: "shape",
+  target_duration_seconds: "length",
   cast: "cast",
 };
 
@@ -104,7 +105,7 @@ const staleRows = (rp: RenderPlan | null) =>
 
 /**
  * "Project settings": everything chosen on the New Project page, editable
- * after creation. Saving says what the change needs (re-compose, new clips,
+ * after creation. Saving says what the change needs (put together again, new clips,
  * re-plan) and never starts a paid step by itself.
  */
 export function ProjectSettingsCard({
@@ -117,7 +118,7 @@ export function ProjectSettingsCard({
   onSaved: (p: Project) => void;
   /** Opens the re-plan question (does not re-plan). */
   onReplan: () => void;
-  /** Free re-compose; offered only when a finished video exists. */
+  /** Puts the video together again (free); offered only when a finished video exists. */
   onRecompose?: () => void;
 }) {
   const toast = useToast();
@@ -254,8 +255,8 @@ export function ProjectSettingsCard({
         onClick={toggle}
         aria-expanded={open}
       >
-        <h2 className="text-lg font-medium">Project settings</h2>
-        <span className="text-xs text-ink-400">{open ? "Hide" : "Title, cast, mode, aspect, captions, end card…"}</span>
+        <h2 className="text-lg font-medium shrink-0">Project settings</h2>
+        <span className="text-xs text-ink-400 text-right">{open ? "Hide" : "Title, cast, kind of video, shape, captions, closing line…"}</span>
       </button>
 
       {open && (
@@ -284,7 +285,7 @@ export function ProjectSettingsCard({
                     {hero ? (
                       <img src={api.publicAsset(hero.public_token)} alt="" className="w-6 h-6 rounded-full object-cover border border-ink-700" />
                     ) : (
-                      <span aria-hidden className="w-6 h-6 rounded-full bg-ink-700 text-[10px] flex items-center justify-center text-ink-300">
+                      <span aria-hidden className="w-6 h-6 rounded-full bg-ink-700 text-xs flex items-center justify-center text-ink-300">
                         {av.name.slice(0, 1).toUpperCase()}
                       </span>
                     )}
@@ -293,7 +294,7 @@ export function ProjectSettingsCard({
                 );
               })}
             </div>
-            <div className="text-xs uppercase text-ink-300 mt-3 mb-1">Scenes and ingredients</div>
+            <div className="text-xs uppercase text-ink-300 mt-3 mb-1">Scenes, styles and objects</div>
             <div className="flex flex-wrap gap-2">
               {ingredients.length === 0 && <span className="text-xs text-ink-400">None yet.</span>}
               {ingredients.map((ing) => {
@@ -310,12 +311,12 @@ export function ProjectSettingsCard({
                     {hero ? (
                       <img src={api.publicAsset(hero.public_token)} alt="" className="w-6 h-6 rounded-sm object-cover border border-ink-700" />
                     ) : (
-                      <span aria-hidden className="w-6 h-6 rounded-sm bg-ink-700 text-[10px] flex items-center justify-center text-ink-300">
+                      <span aria-hidden className="w-6 h-6 rounded-sm bg-ink-700 text-xs flex items-center justify-center text-ink-300">
                         {ing.kind.slice(0, 1).toUpperCase()}
                       </span>
                     )}
                     <span>{ing.name}</span>
-                    <span className="text-[10px] text-ink-400">{ing.kind}</span>
+                    <span className="text-xs text-ink-400">{ing.kind}</span>
                   </button>
                 );
               })}
@@ -324,7 +325,7 @@ export function ProjectSettingsCard({
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <div className="label">Mode</div>
+              <div className="label">Kind of video</div>
               <div className="flex flex-col gap-2">
                 {MODES.map((m) => (
                   <button
@@ -359,7 +360,7 @@ export function ProjectSettingsCard({
                 <div className="text-sm">{draft.target_duration_seconds}s</div>
               </div>
               <div>
-                <div className="label">Aspect ratio</div>
+                <div className="label">Shape</div>
                 <div className="flex flex-wrap gap-2">
                   {ASPECTS.map((a) => (
                     <button
@@ -374,7 +375,7 @@ export function ProjectSettingsCard({
                   ))}
                 </div>
                 {draft.aspect_ratio !== saved.aspect_ratio && clipsMade > 0 && (
-                  <div className="text-[11px] text-amber-300 mt-1">
+                  <div className="text-xs text-amber-300 mt-1">
                     Every clip already made ({clipsMade}) is for {saved.aspect_ratio}. The next Generate video makes
                     them all again (paid).
                   </div>
@@ -404,12 +405,12 @@ export function ProjectSettingsCard({
                   checked={draft.include_disclosure}
                   onChange={(e) => set("include_disclosure", e.target.checked)}
                 />
-                Show disclosure overlay
+                Show an “AI-made” note on the video
               </label>
               {draft.include_disclosure && (
                 <input
                   className="input"
-                  aria-label="Disclosure text"
+                  aria-label="Words of the note"
                   value={draft.disclosure_text}
                   onChange={(e) => set("disclosure_text", e.target.value)}
                   placeholder="AI-generated virtual creator"
@@ -417,9 +418,9 @@ export function ProjectSettingsCard({
               )}
             </div>
             <div>
-              <label className="label" htmlFor="ps-cta">End-card text</label>
+              <label className="label" htmlFor="ps-cta">Closing line (optional)</label>
               <input id="ps-cta" className="input" value={draft.cta_text} onChange={(e) => set("cta_text", e.target.value)} />
-              <div className="text-[11px] text-ink-400 mt-1">Clear it to drop the end card.</div>
+              <div className="text-xs text-ink-400 mt-1">Leave it empty for no closing screen.</div>
             </div>
           </div>
 
@@ -448,7 +449,7 @@ export function ProjectSettingsCard({
                   ))}
                 </select>
                 {saved.brand_kit_id != null && (
-                  <div className="text-[11px] text-ink-400 mt-1">You can switch to another kit; removing it is not possible here yet.</div>
+                  <div className="text-xs text-ink-400 mt-1">You can switch to another kit; removing it is not possible here yet.</div>
                 )}
               </>
             )}
@@ -465,11 +466,11 @@ export function ProjectSettingsCard({
             >
               Undo changes
             </button>
-            <span className="text-[11px] text-ink-400">Saving is free. Nothing is generated until you ask.</span>
+            <span className="text-xs text-ink-400">Saving is free. Nothing is generated until you ask.</span>
           </div>
           {blockedFields.length > 0 && (
-            <div className="text-[11px] text-amber-300">
-              The {list(blockedFields.map((k) => FIELD_LABEL[k] || (k === "aspect_ratio" ? "aspect ratio" : k)))} can&apos;t
+            <div className="text-xs text-amber-300">
+              The {list(blockedFields.map((k) => FIELD_LABEL[k] || k))} can&apos;t
               change while the video or a clip is being made: the clips on their way would be out of date and paid for
               again. Wait until it finishes, or undo that change to save the rest.
             </div>
@@ -482,19 +483,19 @@ export function ProjectSettingsCard({
                 <div className="flex flex-wrap items-center gap-2">
                   <span>
                     {cap(list(outcome.recompose))}:{" "}
-                    {hasVideo ? "Re-compose (free) puts the video together again with it." : "used the next time the video is put together. Free."}
+                    {hasVideo ? "the finished video changes when you put it together again." : "used the next time the video is put together. Free."}
                   </span>
                   {hasVideo && (
                     <button className="btn-ghost text-xs" onClick={onRecompose}>
-                      Re-compose (free)
+                      Put together again (free)
                     </button>
                   )}
                 </div>
               )}
               {outcome.aspect && (
                 <div>
-                  Aspect ratio {outcome.aspect.from} → {outcome.aspect.to}: clips are made at the new shape when you
-                  generate the video.
+                  Shape {outcome.aspect.from} → {outcome.aspect.to}: clips are made in the new shape when you generate
+                  the video.
                 </div>
               )}
               {(outcome.aspect || outcome.castChanged) && (
@@ -513,7 +514,7 @@ export function ProjectSettingsCard({
                           : ""
                       }). The next Generate video makes ${outcome.stale.count === 1 ? "it" : "them"} again: about ${usd(
                         outcome.stale.cost
-                      )}. Re-compose keeps the old ${outcome.stale.count === 1 ? "clip" : "clips"}.`}
+                      )}. “Put together again (free)” keeps the old ${outcome.stale.count === 1 ? "clip" : "clips"}.`}
                 </div>
               )}
               {outcome.replan.length > 0 && (

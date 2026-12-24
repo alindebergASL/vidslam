@@ -5,6 +5,7 @@ import { useEvents } from "@/components/NotificationsProvider";
 import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
+import { PageHeader } from "@/components/PageHeader";
 import { fmtLocal, PublishStateBadge, PublishWarning } from "@/components/PublishState";
 import { useToast } from "@/components/Toaster";
 import { errText, VideoThumb } from "@/components/VideoThumb";
@@ -47,13 +48,10 @@ function Inner() {
   }, []);
 
   return (
-    <div className="p-4 md:p-8 max-w-6xl">
-      <header className="mb-5">
-        <h1 className="text-2xl md:text-3xl font-semibold tracking-tight">Publishing</h1>
-        <p className="text-sm text-ink-300 mt-1">
-          Every upload to YouTube from your projects and ambient scenes, and what YouTube says about it now.
-        </p>
-      </header>
+    <div className="p-4 sm:p-8 max-w-6xl">
+      <PageHeader title="Publishing">
+        Every video sent to YouTube from your projects and ambient scenes, and what YouTube says about it now.
+      </PageHeader>
 
       {yt && !yt.connected && (
         <div className="card p-3 mb-4 text-sm flex flex-wrap items-center justify-between gap-2">
@@ -78,7 +76,7 @@ function Inner() {
             aria-selected={tab === id}
             onClick={() => setTab(id)}
             className={clsx(
-              "px-3 py-2 text-sm -mb-px border-b-2 transition",
+              "tap px-3 py-2 text-sm -mb-px border-b-2 transition",
               tab === id ? "border-iris text-white" : "border-transparent text-ink-300 hover:text-ink-100"
             )}
           >
@@ -247,16 +245,16 @@ function Uploads({ connected }: { connected: boolean }) {
             className={clsx("chip text-xs", filter === f.id && "chip-active")}
           >
             {f.label}
-            {counts && <span className="text-ink-400 ml-1">{counts[f.id] ?? 0}</span>}
+            {counts && <span className="opacity-75">{counts[f.id] ?? 0}</span>}
           </button>
         ))}
-        <div className="relative w-full sm:w-64 sm:ml-auto">
+        <div className="relative flex-1 basis-full sm:basis-64">
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search by title…"
             aria-label="Search uploads by title"
-            className="input text-sm py-1.5 pl-8 pr-8"
+            className="input text-sm py-1.5 pl-8 pr-10"
           />
           <span aria-hidden className="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-400 text-xs">⌕</span>
           {query && (
@@ -264,7 +262,7 @@ function Uploads({ connected }: { connected: boolean }) {
               type="button"
               aria-label="Clear search"
               onClick={() => setQuery("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-400 hover:text-ink-100 text-xs"
+              className="absolute inset-y-0 right-0 w-10 text-ink-300 hover:text-ink-100 text-xs"
             >
               ✕
             </button>
@@ -302,22 +300,22 @@ function Uploads({ connected }: { connected: boolean }) {
           </div>
           <div className="text-xs text-ink-300 mt-1">
             {filter === "all" && !q
-              ? "Finish a render, then use Publish… on its page. The “Not posted yet” tab lists what's ready."
+              ? "Finish a video, then use Publish… on its page. The “Not posted yet” tab lists what's ready."
               : "Try another filter or clear the search."}
           </div>
         </div>
       ) : (
         <div className="card overflow-hidden">
-          {/* Column headings: desktop only; phones get stacked rows. */}
+          {/* Column headings: wide screens only; phones and tablets get stacked rows. */}
           <div
-            className="hidden md:grid grid-cols-[96px_minmax(0,2fr)_minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-4 px-4 py-2 border-b border-ink-800 text-[11px] uppercase tracking-wider text-ink-400"
+            className="hidden lg:grid grid-cols-[96px_minmax(0,2fr)_minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-4 px-4 py-2 border-b border-ink-800 text-xs uppercase tracking-wider text-ink-400"
             aria-hidden
           >
             <span />
             <span>Video</span>
             <span>Status</span>
             <span>Visibility · uploaded</span>
-            <span className="w-28" />
+            <span className="w-32" />
           </div>
           <ul aria-label="Uploads" className="divide-y divide-ink-800">
             {items.map((it) => (
@@ -367,17 +365,17 @@ function UploadRow({
   const pct = it.bytes_total ? Math.round((100 * it.bytes_sent) / it.bytes_total) : 0;
   const reason = it.youtube_reason || (it.state === "failed" ? it.error : "");
   return (
-    <li className="grid grid-cols-[72px_minmax(0,1fr)] md:grid-cols-[96px_minmax(0,2fr)_minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-x-3 md:gap-x-4 gap-y-2 px-3 md:px-4 py-3 items-start">
-      <VideoThumb url={it.thumbnail_url} className="row-span-3 md:row-span-1" />
+    <li className="grid grid-cols-[72px_minmax(0,1fr)] lg:grid-cols-[96px_minmax(0,2fr)_minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-x-3 lg:gap-x-4 gap-y-2 px-3 lg:px-4 py-3 items-start">
+      <VideoThumb url={it.thumbnail_url} className="row-span-3 lg:row-span-1" />
 
       <div className="min-w-0">
         <div className="text-sm font-medium truncate" title={title}>{title}</div>
         {it.youtube_title && it.youtube_title !== it.title && (
-          <div className="text-[11px] text-ink-400 truncate">Asked for “{it.title}”</div>
+          <div className="text-xs text-ink-400 truncate">Asked for “{it.title}”</div>
         )}
         <div className="text-xs text-ink-300 mt-0.5 truncate">
-          <Link href={it.project_url} className="hover:underline text-ink-200">{it.project_title || "Untitled"}</Link>
-          <span className="text-ink-500">
+          <Link href={it.project_url} className="tap hover:underline text-ink-200">{it.project_title || "Untitled"}</Link>
+          <span className="text-ink-400">
             {" · "}
             {kindLabel(it.project_kind)}
             {it.render_version_label
@@ -390,25 +388,25 @@ function UploadRow({
       <div className="min-w-0 space-y-1">
         <PublishStateBadge state={it.state} scheduledFor={it.youtube_publish_at || it.publish_at} />
         {it.state === "uploading" && it.bytes_total > 0 && (
-          <div className="h-1.5 rounded-full bg-ink-800 overflow-hidden max-w-[12rem]" aria-label={`${pct}% sent`}>
+          <div className="h-1.5 rounded-full bg-ink-800 overflow-hidden max-w-[12rem]" role="img" aria-label={`${pct}% sent`}>
             <div className="h-full grad" style={{ width: `${pct}%` }} />
           </div>
         )}
         <PublishWarning text={it.warning} />
-        {reason && <div className="text-[11px] text-red-300 break-words">{reason}</div>}
+        {reason && <div className="text-xs text-red-300 break-words">{reason}</div>}
       </div>
 
-      <div className="min-w-0 text-xs text-ink-300 space-y-0.5 col-start-2 md:col-start-auto">
+      <div className="min-w-0 text-xs text-ink-300 space-y-0.5 col-start-2 lg:col-start-auto">
         <div className="first-letter:uppercase">{visibilityText(it)}</div>
         {it.uploaded_at ? (
           <div className="text-ink-400">Uploaded {fmtLocal(it.uploaded_at)}</div>
         ) : (
           <div className="text-ink-400">Started {fmtLocal(it.created_at)}</div>
         )}
-        {it.checked_at && <div className="text-ink-500">Checked {fmtLocal(it.checked_at)}</div>}
+        {it.checked_at && <div className="text-ink-400">Checked {fmtLocal(it.checked_at)}</div>}
       </div>
 
-      <div className="flex flex-wrap md:flex-col items-start md:items-end gap-2 col-start-2 md:col-start-auto md:w-28">
+      <div className="flex flex-wrap lg:flex-col items-start lg:items-end gap-2 col-start-2 lg:col-start-auto lg:w-32 [&>*]:whitespace-nowrap">
         {it.external_url && !it.removed && (
           <a href={it.external_url} target="_blank" rel="noreferrer" className="btn-ghost text-xs px-3 py-1">
             Open on YouTube
@@ -426,7 +424,7 @@ function UploadRow({
           </button>
         )}
         {it.state === "failed" && (
-          <Link href={it.render_url} className="btn-ghost text-xs px-3 py-1">Open render</Link>
+          <Link href={it.render_url} className="btn-ghost text-xs px-3 py-1">Open video</Link>
         )}
       </div>
     </li>
@@ -451,7 +449,7 @@ function NotPosted() {
         setItems(p.items);
         setNext(p.next_before_id);
       })
-      .catch((e) => setError(errText(e, "Couldn't load renders")))
+      .catch((e) => setError(errText(e, "Couldn't load videos")))
       .finally(() => setLoaded(true));
   }, []);
 
@@ -483,14 +481,14 @@ function NotPosted() {
     return (
       <div className="card p-8 text-center">
         <div className="text-sm font-medium">Everything finished is posted</div>
-        <div className="text-xs text-ink-300 mt-1">New renders show up here until they're uploaded.</div>
+        <div className="text-xs text-ink-300 mt-1">New videos show up here until they're uploaded.</div>
       </div>
     );
   }
 
   return (
     <div>
-      <p className="text-xs text-ink-400 mb-3">The latest finished render of each project or scene that isn&apos;t on YouTube yet.</p>
+      <p className="text-xs text-ink-400 mb-3">The newest finished video of each project or scene that isn&apos;t on YouTube yet.</p>
       <ul aria-label="Not posted yet" className="card divide-y divide-ink-800 overflow-hidden">
         {items.map((it) => (
           <li
@@ -499,7 +497,7 @@ function NotPosted() {
           >
             <VideoThumb url={it.thumbnail_url} className="row-span-2 sm:row-span-1" />
             <div className="min-w-0">
-              <Link href={it.project_url} className="text-sm font-medium hover:underline truncate block">
+              <Link href={it.project_url} className="text-sm font-medium hover:underline truncate block pointer-coarse:py-2.5">
                 {it.project_title || "Untitled"}
               </Link>
               <div className="text-xs text-ink-400 mt-0.5">
@@ -511,16 +509,16 @@ function NotPosted() {
                 {fmtLocal(it.created_at, false)}
               </div>
               {it.failed_attempts > 0 && (
-                <div className="text-[11px] text-red-300 mt-0.5">
+                <div className="text-xs text-red-300 mt-0.5">
                   {it.failed_attempts} failed upload{it.failed_attempts === 1 ? "" : "s"}
                 </div>
               )}
               {!it.file_available && (
-                <div className="text-[11px] text-amber-200 mt-0.5">The video file is gone — render it again before publishing.</div>
+                <div className="text-xs text-amber-200 mt-0.5">The video file is gone. Make the video again before publishing.</div>
               )}
             </div>
             <div className="col-start-2 sm:col-start-auto">
-              <Link href={it.publish_url} className="btn-primary text-xs px-3 py-1.5">Publish…</Link>
+              <Link href={it.publish_url} className="btn-primary text-xs px-3 py-1.5 whitespace-nowrap">Publish…</Link>
             </div>
           </li>
         ))}

@@ -139,7 +139,7 @@ export function ContinueClipDialog({
           className="h-28 w-auto max-w-[45%] rounded-md bg-black object-contain"
           aria-label={`Last frame of clip #${job.id}`}
         />
-        <figcaption className="text-[11px] text-ink-400">
+        <figcaption className="text-xs text-ink-400">
           The new clip starts from this frame, in the same shape
           {info?.aspect_ratio ? ` (${info.aspect_ratio})` : ""}.
         </figcaption>
@@ -209,7 +209,7 @@ export function ContinueClipDialog({
             ))}
           </select>
           {noModel && (
-            <p className="text-[11px] text-red-300 mt-1">No video model here can start from a picture.</p>
+            <p className="text-xs text-red-300 mt-1">No video model here can start from a picture.</p>
           )}
         </div>
       </div>
@@ -225,7 +225,7 @@ export function ContinueClipDialog({
           />
           <span>
             Sound
-            <span className="block text-[11px] text-ink-400">
+            <span className="block text-xs text-ink-400">
               {sound
                 ? "The model makes the new clip's own sound. Turn off for a silent clip."
                 : "A silent clip. Turn on to have the model make its own sound."}
@@ -245,7 +245,7 @@ export function ContinueClipDialog({
         />
         <span>
           Join with the original when done
-          <span className="block text-[11px] text-ink-400">
+          <span className="block text-xs text-ink-400">
             Plays clip #{job.id} then the new clip as one more clip (free, about {Math.round(total)} s).
           </span>
         </span>

@@ -742,10 +742,10 @@ def test_a_render_without_its_clips_must_be_recomposed_first(auth_client):
     finally:
         db.close()
     b = auth_client.get(f"/api/projects/{pid}/hook-lab").json()["bases"][0]
-    assert not b["reusable"] and "Re-compose this version first" in b["reuse_error"]
+    assert not b["reusable"] and "Put this version together again first" in b["reuse_error"]
     r = auth_client.post(f"/api/projects/{pid}/hook-lab/variants", json={
         "base_render_id": base_id, "window_seconds": 2.5, "variants": [{"hook_text": "Why stop now?"}]})
-    assert r.status_code == 409 and "Re-compose this version first" in r.json()["detail"]
+    assert r.status_code == 409 and "Put this version together again first" in r.json()["detail"]
 
 
 # ---------- Results ----------
@@ -1320,7 +1320,7 @@ def test_an_old_version_without_its_clips_recorded_is_not_rebuilt_from_newer_one
         for rid in (v1.id, v2.id):
             db.get(models.Render, rid).composition_json = None
         db.commit()
-        with pytest.raises(hook_lab.HookLabError, match="Re-compose this version first"):
+        with pytest.raises(hook_lab.HookLabError, match="Put this version together again first"):
             hook_lab.base_clips(db, db.get(models.Render, v1.id))
         assert hook_lab.base_clips(db, db.get(models.Render, v2.id))  # the newest can still be rebuilt
     finally:
@@ -1783,19 +1783,19 @@ def test_an_unrecorded_base_needs_the_script_and_voice_it_was_made_with(auth_cli
     _edit(pid, script="A whole new opening line. Here is the rest of it. And one more line.")
     db = _db()
     try:
-        with pytest.raises(hook_lab.HookLabError, match="Re-compose this version first"):
+        with pytest.raises(hook_lab.HookLabError, match="Put this version together again first"):
             hook_lab.check_base(db, db.get(models.Render, base_id), pid)
     finally:
         db.close()
     r = auth_client.post(f"/api/projects/{pid}/hook-lab/variants",
                          json={"base_render_id": base_id, "window_seconds": 2.5,
                                "variants": [{"hook_text": "Why stop now?", "style": "question"}]})
-    assert r.status_code == 409 and "Re-compose" in r.text, r.text
+    assert r.status_code == 409 and "together again" in r.text, r.text
     _edit(pid, script=script)  # back to what it said
     _edit(pid, voice_id="another-voice")
     db = _db()
     try:
-        with pytest.raises(hook_lab.HookLabError, match="Re-compose this version first"):
+        with pytest.raises(hook_lab.HookLabError, match="Put this version together again first"):
             hook_lab.check_base(db, db.get(models.Render, base_id), pid)
     finally:
         db.close()

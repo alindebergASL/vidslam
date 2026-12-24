@@ -51,7 +51,7 @@ export function SafetyMemory() {
       {n > 0 && (
         <>
           {" · "}
-          <button type="button" className="underline" onClick={clear} disabled={busy}>
+          <button type="button" className="tap underline" onClick={clear} disabled={busy}>
             {busy ? "Clearing…" : "Clear"}
           </button>
         </>

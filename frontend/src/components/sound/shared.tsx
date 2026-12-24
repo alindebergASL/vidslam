@@ -1,6 +1,7 @@
 "use client";
 import clsx from "clsx";
 import { Fragment, type ReactNode } from "react";
+import { madeLabel } from "@/lib/storySteps";
 import type { BedPreset, CallPrice, SfxDensity, StoryEnhanceAction, StoryParse } from "@/lib/api";
 
 /** Story styles (reading speed and mood). "adult" ones are hidden on a clean deployment. */
@@ -33,7 +34,7 @@ export const BED_PRESET_STYLES = ["asmr", "sleep"];
 
 /** What a cue block is: a speaker, a sound effect, a background bed or the music. */
 export function cueKindLabel(kind: string): string {
-  if (kind === "bed") return "Background bed";
+  if (kind === "bed") return "Background sound";
   if (kind === "music") return "Music";
   return "Sound effect";
 }
@@ -62,14 +63,14 @@ export function BackgroundFields({
     <div className="flex flex-col gap-2 text-sm">
       <label className="inline-flex items-center gap-2">
         <input type="checkbox" checked={beds} disabled={disabled} onChange={(e) => onChange({ beds: e.target.checked })} />
-        Background beds (the script&apos;s @bed cues, made by Generate)
+        Play the background sounds written in the script
       </label>
       {beds && BED_PRESET_STYLES.includes(style) && (
         <label className="flex flex-col gap-1">
-          <span className="text-xs text-ink-400">A bed under the whole story when the script has no @bed cue</span>
+          <span className="text-xs text-ink-400">A sound under the whole story, if the script has none</span>
           <select
             className="input text-sm"
-            aria-label="Bed preset"
+            aria-label="Background sound"
             value={preset}
             disabled={disabled}
             onChange={(e) => onChange({ bed_preset: e.target.value as BedPreset })}
@@ -94,9 +95,8 @@ export function BackgroundFields({
           onChange={(e) => onChange({ music_prompt: e.target.value })}
         />
       </label>
-      <span className="text-xs text-ink-500">
-        Beds and music sit well under the voices and duck under every line. They are made and priced with the
-        voices; rendering stays free.
+      <span className="text-xs text-ink-400">
+        Both stay quiet under the voices. They are made, and paid for, together with the voices.
       </span>
     </div>
   );
@@ -104,11 +104,11 @@ export function BackgroundFields({
 
 export const ENHANCE_ACTIONS: { id: StoryEnhanceAction; label: string; hint: string }[] = [
   { id: "tighten", label: "Tighten", hint: "Cut repetition and filler" },
-  { id: "lengthen", label: "Lengthen", hint: "Add description to reach N minutes" },
+  { id: "lengthen", label: "Lengthen", hint: "Add description to reach a length" },
   { id: "asmr", label: "Whisper / ASMR", hint: "Add whisper tags and close detail" },
-  { id: "sfx", label: "Add sound cues", hint: "Add [sfx: …] cues and ambience" },
+  { id: "sfx", label: "Add sound cues", hint: "Add sound effects and background sounds" },
   { id: "sleep", label: "Slow for sleep", hint: "Calmer wording and pauses" },
-  { id: "reduce_sfx", label: "Reduce SFX", hint: "Fewer sound cues: keep the important ones" },
+  { id: "reduce_sfx", label: "Fewer sounds", hint: "Keep only the important sound cues" },
   { id: "slower", label: "Slower pace", hint: "Shorter sentences and more pauses, nothing new" },
 ];
 
@@ -127,15 +127,15 @@ export function isBusy(status: string | null | undefined): boolean {
 }
 
 export function storyStatusLabel(status: string, task?: string | null): string {
-  if (status === "scripting") return task === "enhance" ? "Enhancing" : "Writing";
+  if (status === "scripting") return task === "enhance" ? "Rewriting" : "Writing";
   if (status === "generating")
-    return task === "preview" ? "Making a preview" : task === "regenerate" ? "Making a take" : "Generating voices";
+    return task === "preview" ? "Making a preview" : task === "regenerate" ? "Making a take" : "Making the voices";
   return (
     {
       draft: "Draft",
       ready: "Script ready",
-      generating: "Generating",
-      rendering: "Rendering",
+      generating: "Making the voices",
+      rendering: "Making the audio",
       completed: "Finished",
       failed: "Stopped",
       cancelled: "Cancelled",
@@ -150,11 +150,20 @@ export function storyStatusTone(status: string): string {
   return "bg-amber-500/15 text-amber-300 border-amber-500/40";
 }
 
-export function StoryStatus({ status, task }: { status: string; task?: string | null }) {
+export function StoryStatus({
+  status,
+  task,
+  made = "",
+}: {
+  status: string;
+  task?: string | null;
+  /** The furthest finished thing, for a story past its script. */
+  made?: "" | "audio" | "video";
+}) {
   return (
     <span className={clsx("inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs", storyStatusTone(status))}>
       <span className="w-1.5 h-1.5 rounded-full bg-current" />
-      {storyStatusLabel(status, task)}
+      {madeLabel(status, made) ?? storyStatusLabel(status, task)}
     </span>
   );
 }
@@ -198,7 +207,7 @@ export function ScriptLine({ line, n, warn }: { line: string; n: number; warn?: 
   const t = line.trim();
   let body: ReactNode;
   if (t.startsWith("#")) body = <span className="font-semibold text-ink-50">{line}</span>;
-  else if (t.startsWith("//")) body = <span className="text-ink-500 italic">{line}</span>;
+  else if (t.startsWith("//")) body = <span className="text-ink-400 italic">{line}</span>;
   else if (/^@cast\b/i.test(t)) body = <span className="text-emerald-300">{line}</span>;
   else if (/^@bed\b/i.test(t)) body = <span className="text-teal-300">{line}</span>;
   else if (/^\(\s*pause\b/i.test(t)) body = <span className="text-ink-400">{line}</span>;
@@ -214,8 +223,8 @@ export function ScriptLine({ line, n, warn }: { line: string; n: number; warn?: 
     } else body = inline(line, `l${n}`);
   }
   return (
-    <div className={clsx("flex gap-3", warn && "bg-amber-500/10")} title={warn}>
-      <span className="w-10 shrink-0 select-none text-right text-ink-600">{n}</span>
+    <div className={clsx("flex gap-3 scroll-mt-32 md:scroll-mt-20", warn && "bg-amber-500/10")} title={warn}>
+      <span className="w-10 shrink-0 select-none text-right text-ink-400">{n}</span>
       <span className="whitespace-pre-wrap break-words min-w-0">{body || " "}</span>
     </div>
   );
@@ -277,7 +286,7 @@ export function DiffView({ before, after }: { before: string; after: string }) {
             r.op === "del" && "bg-red-500/10 text-red-300 line-through decoration-red-400/50"
           )}
         >
-          <span className="select-none text-ink-500 mr-2">{r.op === "add" ? "+" : r.op === "del" ? "−" : " "}</span>
+          <span className="select-none text-ink-400 mr-2">{r.op === "add" ? "+" : r.op === "del" ? "−" : " "}</span>
           {r.text || " "}
         </div>
       ))}

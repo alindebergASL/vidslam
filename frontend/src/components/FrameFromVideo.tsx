@@ -126,11 +126,11 @@ export function FrameFromVideoDialog({
             onSeeked={(e) => setTime(e.currentTarget.currentTime)}
           />
           {playable === false ? (
-            <p className="text-[11px] text-ink-400">
+            <p className="text-xs text-ink-400">
               This browser can&apos;t preview that video. You can still save its first or last frame.
             </p>
           ) : (
-            <p className="text-[11px] text-ink-400">Pause where you want, then save this frame.</p>
+            <p className="text-xs text-ink-400">Pause where you want, then save this frame.</p>
           )}
         </div>
       )}
@@ -275,7 +275,7 @@ export function UploadVideoDialog({
         />
       </div>
       {busy && (
-        <p className="text-[11px] text-ink-400" role="status">
+        <p className="text-xs text-ink-400" role="status">
           Uploading and checking… a long video can take a minute.
         </p>
       )}

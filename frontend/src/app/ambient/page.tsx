@@ -6,10 +6,14 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
+import { PageHeader } from "@/components/PageHeader";
+import { PictureInFrame } from "@/components/PictureInFrame";
 import { useToast } from "@/components/Toaster";
 import {
   SceneArt,
+  durationText,
   fmtDuration,
+  loopSentence,
   ChipRow,
   presetFor,
   previewSrc,
@@ -86,7 +90,7 @@ function Inner() {
   };
 
   const remove = async (s: AmbientScene) => {
-    if (!window.confirm(`Delete “${s.title}”? Renders are removed too.`)) return;
+    if (!window.confirm(`Delete “${s.title}”? Its finished videos are removed too.`)) return;
     try {
       await api.deleteProject(s.id);
       toast.success(`Deleted “${s.title}”`);
@@ -97,33 +101,30 @@ function Inner() {
   };
 
   return (
-    <div className="p-8 max-w-6xl">
-      <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-semibold tracking-tight">
-            Ambient <span className="text-grad">scenes</span>
-          </h1>
-          <p className="text-sm text-ink-300 mt-1 max-w-xl">
-            Hour-long calm, landscape and spa videos. One short scene that barely moves,
-            looped seamlessly under soft music — you pay for the loop, not the hour.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button type="button" className="btn-ghost" aria-expanded={showBatch} onClick={() => setShowBatch((v) => !v)}>
-            Batch create
-          </button>
-          <Link href="/ambient/new" className="btn-primary">
-            + New scene
-          </Link>
-        </div>
-      </header>
+    <div className="p-4 sm:p-8 max-w-6xl">
+      <PageHeader
+        title="Ambient scenes"
+        actions={
+          <>
+            <button type="button" className="btn-ghost" aria-expanded={showBatch} onClick={() => setShowBatch((v) => !v)}>
+              Make several
+            </button>
+            <Link href="/ambient/new" className="btn-primary">
+              + New scene
+            </Link>
+          </>
+        }
+      >
+        Hour-long calm, landscape and spa videos. One short scene that barely moves, repeated smoothly under soft
+        music. You pay for the short scene and its sound, not for the hour.
+      </PageHeader>
 
       {showBatch && presets && (
         <BatchPanel
           presets={presets}
           onDone={(n) => {
             setShowBatch(false);
-            toast.success(`Created ${n} scenes — generating and rendering one after another`);
+            toast.success(`Created ${n} scene${n === 1 ? "" : "s"}. They are made one after another.`);
             reload();
           }}
         />
@@ -157,16 +158,11 @@ function Inner() {
                 <Link href={`/ambient/${s.id}`} className="block">
                   <div className="relative">
                     {rendered && s.latest_render ? (
-                      <img
-                        src={api.renderThumb(s.latest_render.id)}
-                        alt=""
-                        className="block w-full aspect-video object-cover bg-black"
-                      />
+                      <PictureInFrame url={api.renderThumb(s.latest_render.id)} className="aspect-video bg-black" />
                     ) : s.picture_ready ? (
-                      <img
-                        src={api.ambientPictureUrl(s.id, s.picture_version || s.updated_at)}
-                        alt=""
-                        className="block w-full aspect-video object-cover bg-black"
+                      <PictureInFrame
+                        url={api.ambientPictureUrl(s.id, s.picture_version || s.updated_at)}
+                        className="aspect-video bg-black"
                       />
                     ) : (
                       <SceneArt
@@ -179,7 +175,7 @@ function Inner() {
                     )}
                     <span
                       className={clsx(
-                        "absolute top-2 left-2 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] backdrop-blur-sm",
+                        "absolute top-2 left-2 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs backdrop-blur-sm",
                         statusTone(s)
                       )}
                     >
@@ -193,15 +189,20 @@ function Inner() {
                     </span>
                   </div>
                   <div className="p-4">
-                    <div className="text-sm font-medium pr-6 truncate">{s.title || "Untitled"}</div>
+                    <div className="text-sm font-medium truncate">{s.title || "Untitled"}</div>
                     <div className="text-xs text-ink-300 mt-1">
-                      {s.config.loop_seconds}s loop × {s.repeats} · {s.aspect_ratio} ·{" "}
-                      {s.config.music_mood === "none" ? "silent" : s.config.music_mood.replace("_", " ")}
+                      {loopSentence(s.plan, s.total_seconds)} ·{" "}
+                      {s.config.music_mood !== "none"
+                        ? presets?.music_moods.find((m) => m.id === s.config.music_mood)?.label ??
+                          s.config.music_mood.replace("_", " ")
+                        : s.config.sound === "none"
+                          ? "No sound"
+                          : "Nature sound"}
                     </div>
                   </div>
                 </Link>
                 <button
-                  className="absolute top-2 right-2 text-ink-100/80 hover:text-accent text-xs bg-ink-950/60 backdrop-blur-sm rounded-full w-6 h-6 flex items-center justify-center opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 transition"
+                  className="absolute top-2 right-2 text-ink-100/80 hover:text-accent text-xs bg-ink-950/60 backdrop-blur-sm rounded-full w-7 h-7 pointer-coarse:w-11 pointer-coarse:h-11 flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 pointer-coarse:opacity-100 transition"
                   title="Delete scene"
                   aria-label={`Delete scene "${s.title || "Untitled"}"`}
                   onClick={() => remove(s)}
@@ -234,10 +235,9 @@ function EmptyState({
       <div className="max-w-xl">
         <div className="text-lg font-medium">Start with a one-hour classic</div>
         <p className="text-sm text-ink-300 mt-1">
-          {cost !== null ? `About $${cost.toFixed(2)} each. ` : ""}Each of these creates a scene and starts
-          generating its 30-second loop and a matching music bed as soon as you click. You
-          don&apos;t see the picture first; to check it before paying for the video, use the scene
-          builder. Rendering the full hour is free.
+          {cost !== null ? `About $${cost.toFixed(2)} each. ` : ""}Tap one and its 30-second loop and matching
+          music are made and paid for straight away. You don&apos;t see the picture first; to check it before
+          paying for the video, set up your own scene below. Making the full hour is free.
         </p>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-6">
@@ -253,11 +253,11 @@ function EmptyState({
             <div className="p-4">
               {cost !== null && (
                 <div className="text-xs text-ink-100 font-medium mb-1">
-                  About ${cost.toFixed(2)} · generates right away
+                  About ${cost.toFixed(2)} · starts right away
                 </div>
               )}
               <div className="text-sm font-medium">
-                {busy === p.id ? "Creating…" : `${p.label} — 1h`}
+                {busy === p.id ? "Creating…" : `${p.label}, 1 hour`}
               </div>
               <div className="text-xs text-ink-300 mt-0.5">{p.tagline}</div>
             </div>
@@ -267,7 +267,7 @@ function EmptyState({
       <div className="mt-6 text-sm text-ink-300">
         Want a different place, length or music?{" "}
         <Link href="/ambient/new" className="text-iris-soft hover:text-white underline-offset-2 hover:underline">
-          Open the scene builder →
+          Set up your own scene →
         </Link>
       </div>
     </div>
@@ -305,7 +305,7 @@ function BatchPanel({ presets, onDone }: { presets: AmbientPresets; onDone: (n: 
       });
       onDone(r.scene_ids.length);
     } catch (e: any) {
-      toast.error(errorText(e, "Batch failed"));
+      toast.error(errorText(e, "Could not create the scenes"));
     } finally {
       setBusy(false);
     }
@@ -313,12 +313,12 @@ function BatchPanel({ presets, onDone }: { presets: AmbientPresets; onDone: (n: 
 
   return (
     <section className="card p-5 mb-6" aria-labelledby="batch-h">
-      <h2 id="batch-h" className="text-base font-medium">Batch create</h2>
+      <h2 id="batch-h" className="text-base font-medium">Make several scenes</h2>
       <p className="text-xs text-ink-400 mt-0.5">
-        One scene per preset with the same length and settings. Each one generates its loop and
-        music straight away, without a picture check, one at a time.
+        Pick places below. Each becomes a scene with the same length and settings, and its loop and music are
+        made straight away, one scene at a time, without showing you the picture first.
       </p>
-      <div role="group" aria-label="Presets to create" className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 mt-4">
+      <div role="group" aria-label="Scenes to create" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 mt-4">
         {choices.map((p) => (
           <button key={p.id} type="button" aria-pressed={picked.includes(p.id)} onClick={() => toggle(p.id)}
                   className={clsx("rounded-xl overflow-hidden border text-left transition",
@@ -334,17 +334,17 @@ function BatchPanel({ presets, onDone }: { presets: AmbientPresets; onDone: (n: 
       <div className="flex flex-wrap items-end gap-6 mt-4">
         <div>
           <div className="label">Length</div>
-          <ChipRow label="Batch length" options={presets.total_options} value={total} onChange={setTotal}
-                   render={(v) => fmtDuration(v)} className="text-xs" />
+          <ChipRow label="Length" options={presets.total_options} value={total} onChange={setTotal}
+                   render={(v) => durationText(v)} className="text-xs" />
         </div>
         <div>
-          <div className="label">Output</div>
-          <ChipRow label="Batch output" options={["1080p", "4k"] as const} value={res} onChange={setRes}
+          <div className="label">Quality</div>
+          <ChipRow label="Quality" options={["1080p", "4k"] as const} value={res} onChange={setRes}
                    render={(v) => (v === "4k" ? "4K" : "1080p")} className="text-xs" />
         </div>
         <label className="flex items-center gap-2 text-sm text-ink-200">
           <input type="checkbox" className="accent-iris" checked={render} onChange={(e) => setRender(e.target.checked)} />
-          Render each when its loop is ready
+          Make each full video when its loop is ready (free)
         </label>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3 mt-4">
@@ -352,12 +352,12 @@ function BatchPanel({ presets, onDone }: { presets: AmbientPresets; onDone: (n: 
           {estimate !== null && picked.length ? (
             <>
               About <span className="text-ink-100 font-medium">${estimate.toFixed(2)}</span> in total for{" "}
-              {picked.length} scene{picked.length === 1 ? "" : "s"}, charged as each scene generates
+              {picked.length} scene{picked.length === 1 ? "" : "s"}, charged as each one is made
             </>
           ) : picked.length ? (
             `${picked.length} scene${picked.length === 1 ? "" : "s"}`
           ) : (
-            "Pick presets"
+            "Pick at least one scene"
           )}
         </div>
         <button type="button" className="btn-primary disabled:opacity-50" disabled={!picked.length || busy} onClick={submit}>

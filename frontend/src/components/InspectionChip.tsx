@@ -65,7 +65,7 @@ export function InspectionChip({
       : inspectionLabel(inspection);
   return (
     <span
-      className={`chip text-[10px] py-0.5 max-w-[16rem] truncate ${l.tone} ${className}`}
+      className={`chip text-xs py-0.5 max-w-[16rem] truncate ${l.tone} ${className}`}
       title={l.title}
     >
       {l.text}

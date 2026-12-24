@@ -542,23 +542,23 @@ def preview_is_current(preset_id: str) -> bool:
 # (blind realism tests, Nov 2026). Every other catalog model stays selectable.
 STILL_MODEL_CHOICES: list[ModelChoiceOut] = [
     ModelChoiceOut(id="openai/gpt-image-2.6-sunburst", label="GPT Image 2.6 Sunburst",
-                   note="Most realistic in a blind test. About $0.13 and 2 minutes per still.",
+                   note="Most realistic in a blind test. About $0.13 and 2 minutes per picture.",
                    est_cost=0.13, recommended=True),
     ModelChoiceOut(id="google/gemini-nano-banana-2.1", label="Nano Banana 2.1",
-                   note="A close second, faster and cheaper: about $0.05 per still at 2K.", est_cost=0.055),
+                   note="A close second, faster and cheaper: about $0.05 per picture.", est_cost=0.055),
     ModelChoiceOut(id="black-forest-labs/flux-3-image", label="FLUX.3",
-                   note="A different look, about $0.10 per still. Less realistic in the test.", est_cost=0.10),
+                   note="A different look, about $0.10 per picture. Less realistic in the test.", est_cost=0.10),
 ]
 VIDEO_MODEL_CHOICES: list[ModelChoiceOut] = [
     ModelChoiceOut(id="alibaba/wan-3.0", label="Wan 3.0",
-                   note="The most lifelike motion, and keeps the still's look; its exposure and colour can drift "
-                        "and show at the loop point. About $0.17 per second.",
+                   note="The most lifelike motion, and keeps the look of the picture; its brightness and colour can "
+                        "slowly change, which can show where the loop starts again. About $0.17 per second.",
                    recommended=True),
     ModelChoiceOut(id="google/gemini-omni-1.2-flash", label="Gemini Omni 1.2 Flash",
-                   note="New and untested here: it was failing on OpenRouter in Nov 2026. Clips up to 15 s.",
+                   note="New and untested here: it was failing in November 2026. Clips up to 15 seconds.",
                    experimental=True),
     ModelChoiceOut(id="google/gemini-omni-1.1-flash", label="Gemini Omni 1.1 Flash",
-                   note="Livelier water, but it redrew rock with an embossed texture in a test.",
+                   note="Livelier water, but in a test it changed how rock looked.",
                    experimental=True),
 ]
 # Offered as well when a Sogni key is set. Blind loop test, Nov 2026 (4
@@ -568,13 +568,13 @@ VIDEO_MODEL_CHOICES: list[ModelChoiceOut] = [
 # sharper, but takes about 8 minutes a clip. LTX-2.5 (4.5) isn't offered.
 SOGNI_VIDEO_CHOICES: list[ModelChoiceOut] = [
     ModelChoiceOut(id="sogni/minimax-h3-fasth3-flf2v-turbo-2stage", label="MiniMax H3 sharp (Sogni)",
-                   note="The same seamless loops as MiniMax H3 fast (the most seamless in a blind test), rendered "
-                        "at 2K so it's about as sharp as the picture. Free on Sogni's Free Spark. Slow: about 8 "
-                        "minutes per 10 s clip, longer for 15 s, one clip at a time. 6–15 s.",
+                   note="Repeats as smoothly as MiniMax H3 fast (the smoothest in a blind test), and about as sharp "
+                        "as the picture. Free on Sogni's Free Spark. Slow: about 8 minutes for a 10-second clip, "
+                        "longer for 15 seconds, one clip at a time. Clips of 6 to 15 seconds.",
                    est_cost=0.0),
     ModelChoiceOut(id="sogni/minimax-h3-fasth3-flf2v-turbo", label="MiniMax H3 fast (Sogni)",
-                   note="Same seamless loops in under a minute or two, but softer than the picture. Free on "
-                        "Sogni's Free Spark. 6–15 s.", est_cost=0.0),
+                   note="Repeats just as smoothly and is ready in a minute or two, but softer than the picture. "
+                        "Free on Sogni's Free Spark. Clips of 6 to 15 seconds.", est_cost=0.0),
 ]
 _STILL_COST = {c.id: c.est_cost for c in STILL_MODEL_CHOICES if c.est_cost is not None}
 
@@ -912,18 +912,18 @@ def _crop_to_aspect(raw: bytes, aspect: str) -> bytes:
     except storage.UploadTooLarge as e:
         raise PictureTooLarge(str(e)) from e
     except storage.UploadError as e:
-        raise PictureError("not a readable image") from e
+        raise PictureError("This file can't be read as a picture. Try another one.") from e
     try:
         if img.format in ("JPEG", "MPO"):
             img.draft("RGB", (storage.MAX_IMAGE_SIDE, storage.MAX_IMAGE_SIDE))
         img = ImageOps.exif_transpose(img).convert("RGB")
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as e:
-        raise PictureError("not a readable image") from e
+        raise PictureError("This file can't be read as a picture. Try another one.") from e
     # Crop first, then cap the size (below): a panorama's centered crop keeps
     # its full height instead of being shrunk with the whole frame.
     if min(img.size) < PICTURE_MIN_SIDE:
-        raise PictureError(f"picture is too small ({img.size[0]}×{img.size[1]}); "
-                           f"use at least {PICTURE_MIN_SIDE}px on the short side")
+        raise PictureError(f"This picture is too small ({img.size[0]}×{img.size[1]}). "
+                           f"Use one that is at least {PICTURE_MIN_SIDE} pixels on its shorter side.")
     tw, th = _dims_for_aspect(aspect)
     target = tw / th
     w, h = img.size
@@ -1291,8 +1291,8 @@ def overlay_summary(cfg: AmbientConfig) -> str:
 def overlay_note(cfg: AmbientConfig) -> Optional[str]:
     if cfg.timer == "none":
         return None
-    return ("Timer: the finished video is re-encoded once to draw the clock, so rendering takes "
-            "several minutes longer per hour of video. No provider cost.")
+    return ("The timer is drawn on the whole video, so making the full video takes several minutes "
+            "longer for each hour. Still free.")
 
 
 def transition_seconds(cfg: AmbientConfig) -> float:
@@ -1420,6 +1420,12 @@ def caps_first_frame(cfg: AmbientConfig) -> bool:
     return video_capabilities(_video_model_for(cfg)).first_frame
 
 
+# A plan note that starts with this says how the loop is put together: the
+# pages keep it in a closed "Technical details" (components/ambient/shared.tsx,
+# HOW_NOTE). Every other note is a warning or a limit and stays in view.
+HOW_NOTE = "How it's made: "
+
+
 def plan_loop(cfg: AmbientConfig, caps: Optional[VideoCapabilities] = None) -> LoopPlanOut:
     """Decide how this scene's loop gets made on the configured model."""
     notes: list[str] = []
@@ -1427,14 +1433,14 @@ def plan_loop(cfg: AmbientConfig, caps: Optional[VideoCapabilities] = None) -> L
     labels = variant_labels(cfg)
     timer_note = overlay_note(cfg)
     if cfg.variety == "takes" and cfg.source == "image_drift":
-        notes.append("Mix of takes needs a video scene; Still + drift uses one still. "
+        notes.append("Mix of takes needs a video scene; a slow-moving picture has only the one picture. "
                      "Try Day to night instead.")
     if cfg.source == "image_drift":
         loop = float(cfg.loop_seconds)
         repeats = max(1, math.ceil(cfg.total_seconds / loop))
-        notes.insert(0, "One still + periodic drift: seamless by construction, no video model needed."
-                     if k == 1 else f"{k} stills ({', '.join(labels)}) + periodic drift, "
-                     "each dissolving into the next.")
+        notes.insert(0, HOW_NOTE + ("One picture that slowly zooms in and back out. No video model is needed."
+                                    if k == 1 else f"{k} pictures ({', '.join(labels)}) that slowly zoom in and "
+                                    "back out, each fading into the next."))
         return LoopPlanOut(
             model=(still_model_chain(cfg) or [""])[0],
             max_clip_seconds=cfg.loop_seconds, caps_known=True, supports_last_frame=False,
@@ -1448,26 +1454,26 @@ def plan_loop(cfg: AmbientConfig, caps: Optional[VideoCapabilities] = None) -> L
     caps = caps or video_capabilities(model)
     if not caps.known:
         notes.append(
-            f"Couldn't read this model's limits; assuming {caps.max_seconds}s per clip "
-            "(AMBIENT_DEFAULT_MAX_CLIP_SECONDS)."
+            "Couldn't check how long this video model's clips can be, so this assumes up to "
+            f"{caps.max_seconds} seconds."
         )
     if cfg.picture_origin and cfg.source == "video" and not caps.first_frame and not caps.needs_reference:
-        notes.append("This model can't start a clip from an image, so your picture isn't used "
-                     "for the video. Pick a model that takes a first frame, or use Still + drift.")
+        notes.append("This video model can't start from a picture, so your picture isn't used "
+                     "for the video. Choose another video model, or use a slow-moving picture.")
     # First + last frame only models can't make the open middle clips of a chain.
     chain_ok = cfg.chain_segments and caps.first_frame and not caps.both_frames_only
     if cfg.loop_seconds > caps.max_seconds and cfg.chain_segments and not caps.first_frame:
-        notes.append("This model can't start from a given frame, so clips can't be chained; "
-                     f"using one {caps.max_seconds}s clip.")
+        notes.append("This video model can't carry on from another clip, so the loop is one clip of "
+                     f"up to {caps.max_seconds} seconds.")
     elif cfg.loop_seconds > caps.max_seconds and cfg.chain_segments and caps.both_frames_only:
-        notes.append("This model needs a first and a last frame for every clip, so clips can't be "
-                     f"chained; using one {caps.max_seconds}s clip.")
+        notes.append("This video model can't carry on from another clip, so the loop is one clip of "
+                     f"up to {caps.max_seconds} seconds.")
     if chain_ok:
         segments = _segments_for(cfg.loop_seconds, caps)
     else:
         segments = [caps.snap(min(cfg.loop_seconds, caps.max_seconds))]
         if cfg.loop_seconds > caps.max_seconds and cfg.chain_segments is False:
-            notes.append(f"Single clip: the scene repeats every ~{segments[0]}s.")
+            notes.append(f"One clip only: the picture repeats about every {segments[0]} seconds.")
 
     anchored = caps.first_frame and caps.last_frame
     closed = anchored
@@ -1479,12 +1485,12 @@ def plan_loop(cfg: AmbientConfig, caps: Optional[VideoCapabilities] = None) -> L
     loop = raw * cfg.slow_factor
     unit = max(1.0, loop - seam_cf)
     if n > 1:
-        notes.append(f"{n} chained clips × up to {caps.max_seconds}s — each starts on the previous clip's last frame.")
+        notes.append(f"{HOW_NOTE}{n} clips of up to {caps.max_seconds} seconds; each starts where the one before ends.")
     if closed:
-        notes.append("Closed loop: an anchor still is both the first and the last frame. The join "
-                     "is measured once the clip is made, and the blend is sized to it.")
+        notes.append(f"{HOW_NOTE}The loop starts and ends on the same picture. How well it repeats is measured once "
+                     "it is made, and the smoothing is set to match.")
     elif n >= 1:
-        notes.append(f"Open loop: hidden with a {seam_cf:g}s tail→head crossfade.")
+        notes.append(f"{HOW_NOTE}The end is blended into the start over {seam_cf:g} seconds, to hide where it repeats.")
     # With variations, a first-frame-only model still gets a shared start
     # still, so the takes / times of day show the same view. A model that
     # can't work from text alone always gets one: as its first frame, or
@@ -1493,19 +1499,19 @@ def plan_loop(cfg: AmbientConfig, caps: Optional[VideoCapabilities] = None) -> L
                    or caps.needs_reference)
     anchor_calls = 1 if (anchored or (first_still and (k > 1 or not cfg.picture_origin))) else 0
     if caps.needs_reference:
-        notes.append(("Your picture" if cfg.picture_origin else "A still of the scene") + " is this model's "
-                     "reference picture: a loose guide, not an exact first frame.")
+        notes.append(("Your picture" if cfg.picture_origin else "A picture of the scene") + " only guides this video "
+                     "model: the video will be like it, but won't start exactly on it.")
     elif caps.needs_first_frame and not anchored and not cfg.picture_origin:
-        notes.append("This model needs a starting picture, so a still of the scene is made first.")
+        notes.append("This video model needs a starting picture, so one is made first.")
     repeat_every = unit
     if k > 1 and cfg.variety == "takes":
         repeat_every = unit * k
-        notes.append(f"{k} takes of the scene, played in turn: the picture repeats every "
-                     f"~{_fmt_duration(int(repeat_every))} instead of every {unit:.0f}s.")
+        notes.append(f"{HOW_NOTE}{k} takes of the scene, played in turn: the picture repeats about every "
+                     f"{_fmt_duration(int(repeat_every))} instead of every {unit:.0f}s.")
     elif k > 1:
         anchor_calls = k if first_still else 0
-        notes.append(f"Day to night: {' → '.join(labels)}, ~{_fmt_duration(int(cfg.total_seconds / k))} "
-                     "each, with a slow dissolve between them.")
+        notes.append(f"{HOW_NOTE}Day to night: {' → '.join(labels)}, about "
+                     f"{_fmt_duration(int(cfg.total_seconds / k))} each, slowly fading from one to the next.")
     return LoopPlanOut(
         model=model,
         max_clip_seconds=caps.max_seconds,
@@ -1543,42 +1549,42 @@ def estimate_ambient_cost(cfg: AmbientConfig, plan: Optional[LoopPlanOut] = None
     more_stills = k - 1 if cfg.variety == "day_night" else 0
     if plan.strategy == "drift":
         lines.append({
-            "item": "Your picture (no image call)" if own else "Scene still (image)",
+            "item": "Your picture" if own else "Scene picture",
             "qty": 1, "unit": "image",
             "unit_cost": 0.0 if own else still_cost(cfg),
             "cost": 0.0 if own else round(still_cost(cfg), 4),
         })
         if more_stills:
             lines.append({
-                "item": f"Stills for {', '.join(plan.variant_labels[1:])}",
+                "item": f"Pictures for {', '.join(plan.variant_labels[1:])}",
                 "qty": more_stills, "unit": "image", "unit_cost": reference_still_cost(cfg),
                 "cost": round(reference_still_cost(cfg) * more_stills, 4),
             })
     else:
         if own:
             lines.append({
-                "item": "Your picture as the first frame" + (" = last frame" if plan.anchored else ""),
+                "item": "Your picture" + (" (the loop starts and ends on it)" if plan.anchored else ""),
                 "qty": 1, "unit": "image", "unit_cost": 0.0, "cost": 0.0,
             })
         elif plan.anchored or plan.first_frame_still:
             lines.append({
-                "item": "Anchor still (first = last frame)" if plan.anchored
-                        else "Shared first frame (image)" if k > 1 else "Starting still (image)",
+                "item": "Scene picture (the loop starts and ends on it)" if plan.anchored
+                        else "Scene picture (shared by every clip)" if cfg.variety == "takes" and k > 1 else "Scene picture (to start from)",
                 "qty": 1, "unit": "image",
                 "unit_cost": still_cost(cfg),
                 "cost": round(still_cost(cfg), 4),
             })
         if more_stills and plan.first_frame_still:
             lines.append({
-                "item": f"Anchor stills for {', '.join(plan.variant_labels[1:])}",
+                "item": f"Pictures for {', '.join(plan.variant_labels[1:])}",
                 "qty": more_stills, "unit": "image", "unit_cost": reference_still_cost(cfg),
                 "cost": round(reference_still_cost(cfg) * more_stills, 4),
             })
         secs = float(sum(plan.segments))
         n = len(plan.segments)
         label = (
-            f"Loop clip ({plan.segments[0]}s video)" if n == 1
-            else f"Loop clips ({n} × {'/'.join(str(x) for x in sorted(set(plan.segments), reverse=True))}s = {secs:.0f}s video)"
+            f"Loop ({plan.segments[0]} seconds of video)" if n == 1
+            else f"Loop ({n} clips, {secs:.0f} seconds of video)"
         )
         if k > 1:
             label += f" × {k} variations"
@@ -1592,21 +1598,21 @@ def estimate_ambient_cost(cfg: AmbientConfig, plan: Optional[LoopPlanOut] = None
     if cfg.music_mood != "none":
         parts = music_parts(cfg)
         lines.append({
-            "item": f"Music bed ({_fmt_duration(int(music_bed_seconds(cfg)))}"
-                    + (f", {len(parts)} tracks crossfaded)" if len(parts) > 1 else ")"),
+            "item": f"Music ({_fmt_duration(int(music_bed_seconds(cfg)))}"
+                    + (f", made in {len(parts)} parts)" if len(parts) > 1 else ")"),
             "qty": len(parts), "unit": "track",
             "unit_cost": s.cost_music_per_generation,
             "cost": round(s.cost_music_per_generation * len(parts), 4),
         })
     if resolve_sound_prompt(cfg):
         lines.append({
-            "item": "Nature sound (30 s seamless loop)",
+            "item": "Nature sound (30 seconds, repeated)",
             "qty": 1, "unit": "sound",
             "unit_cost": s.cost_sound_per_generation,
             "cost": round(s.cost_sound_per_generation, 4),
         })
     lines.append({
-        "item": f"Loop × {plan.repeats} → {_fmt_duration(cfg.total_seconds)} (FFmpeg stream copy)",
+        "item": f"Making the full {_fmt_duration(cfg.total_seconds)} video",
         "qty": plan.repeats, "unit": "repeat",
         "unit_cost": 0.0,
         "cost": 0.0,
@@ -1623,8 +1629,8 @@ def estimate_ambient_cost(cfg: AmbientConfig, plan: Optional[LoopPlanOut] = None
         "after_picture_total": after_picture,
         "lines": lines,
         "is_estimate": True,
-        "note": "Only the loop clip(s), anchor still and music bed hit a provider; the full-length "
-                "output is assembled locally at no cost, regardless of total duration.",
+        "note": "Only the picture, the loop, the music and the nature sound cost money. Making the "
+                "full-length video is free, however long it is.",
         "plan": plan.model_dump(),
     }
 
@@ -1793,7 +1799,8 @@ def to_out(db: Session, project: models.VideoProject) -> AmbientOut:
     plan = _plan_with_seam(plan_loop(cfg), cfg, treatment)
     if cfg.source == "video" and not loop_point_applies(project):
         plan = plan.model_copy(update={"notes": [
-            *plan.notes, "Loop points apply to single-clip scenes for now: variations loop their whole clips."]})
+            *plan.notes, HOW_NOTE + "Finding a smoother repeat works for single-clip scenes for now: variations play "
+            "their whole clips."]})
     return AmbientOut(
         id=project.id,
         title=project.title,
@@ -1976,7 +1983,7 @@ def update_scene(db: Session, project: models.VideoProject, body: AmbientUpdate,
     # A generation that started meanwhile (the API checked before the call)
     # owns the scene's state now.
     if project.status == "generating":
-        raise SceneBusy("scene is generating; wait or cancel first")
+        raise SceneBusy("This scene is being made right now. Wait until it's done, or cancel it first.")
 
     if body.title is not None:
         project.title = body.title.strip()
@@ -2076,7 +2083,7 @@ def fail_unmade_clips(db: Session, project: models.VideoProject) -> None:
         return
     (db.query(models.VideoShot)
      .filter(models.VideoShot.project_id == project.id, models.VideoShot.status.in_(("submitted", "polling")))
-     .update({"status": "failed", "error": "Stopped before the clip was made; generate again"},
+     .update({"status": "failed", "error": "Stopped before the clip was made. Make the loop again."},
              synchronize_session=False))
 
 
@@ -2278,7 +2285,7 @@ def on_segment_failed(db: Session, job: models.VideoJob) -> None:
         seg.error = job.error[:500]
         db.commit()
     if job.project_id:
-        _fail_generation(db, job.project_id, RuntimeError(f"segment failed: {job.error[:300]}"))
+        _fail_generation(db, job.project_id, RuntimeError(f"A clip failed: {job.error[:300]}"))
 
 
 def _finish_chain(db: Session, project: models.VideoProject) -> None:
@@ -2583,7 +2590,7 @@ def resume_loop(db: Session, project_id: int) -> None:
         raise ValueError(f"ambient scene {project_id} not found")
     chain = dict((project.ambient_config_json or {}).get(_CHAIN_KEY) or {})
     if not chain.get("failed"):
-        raise ValueError("this scene has no failed loop to resume")
+        raise ValueError("This scene has no failed loop to carry on with.")
     chain.pop("failed", None)
     chain.pop("error", None)
     _set_state(project, _CHAIN_KEY, chain)
@@ -2779,7 +2786,7 @@ def loop_point_state(project: models.VideoProject) -> Optional[dict]:
         return None
     st = dict(st)
     if st.get("status") == "running" and not _running(st):
-        st.update(status="failed", message="The search didn't finish; try again.")
+        st.update(status="failed", message="The search didn't finish. Try again.")
     return st
 
 
@@ -2853,7 +2860,7 @@ def find_better_loop_point(db: Session, project_id: int) -> None:
     try:
         shot = _loop_shot(project)
         if shot is None or not shot.clip_path or not Path(shot.clip_path).is_file():
-            _finish_loop_point_search(db, project, "failed", message="There's no loop clip to look at.")
+            _finish_loop_point_search(db, project, "failed", message="There's no loop to look at yet.")
             return
         if loop_health.current_entry(project, shot) is None:
             # No current reading (a new take, an old one): measure first, as
@@ -2862,13 +2869,13 @@ def find_better_loop_point(db: Session, project_id: int) -> None:
             db.refresh(project)
             shot = _loop_shot(project)
             if shot is None or not shot.clip_path or not Path(shot.clip_path).is_file():
-                _finish_loop_point_search(db, project, "failed", message="There's no loop clip to look at.")
+                _finish_loop_point_search(db, project, "failed", message="There's no loop to look at yet.")
                 return
             if loop_health.current_entry(project, shot) is None:
                 # The measurement failed again (a read timeout, say): without
                 # a reading there is no snap guard, so don't search blind.
                 _finish_loop_point_search(db, project, "failed",
-                                          message="Couldn't measure the loop clip's join; try again.")
+                                          message="Couldn't check how the loop repeats. Try again.")
                 return
         entry = loop_health.current_entry(project, shot)
         seam = (entry or {}).get("seam") or {}
@@ -2883,14 +2890,14 @@ def find_better_loop_point(db: Session, project_id: int) -> None:
             db.refresh(project)
             shot = _loop_shot(project)
             if shot is None or not shot.clip_path or not Path(shot.clip_path).is_file():
-                _finish_loop_point_search(db, project, "failed", message="There's no loop clip to look at.")
+                _finish_loop_point_search(db, project, "failed", message="There's no loop to look at yet.")
                 return
             entry = loop_health.current_entry(project, shot)
         if ((entry or {}).get("seam") or {}).get("verdict") == "seamless" and not _hidden_jump(entry):
             # As after generation: a clip whose own join is seamless loops
             # whole (a trim made such a join worse).
             _finish_loop_point_search(db, project, "done", found=False,
-                                      message="No better loop point: the whole clip already joins seamlessly.")
+                                      message="Nothing smoother found: the whole clip already repeats smoothly.")
             return
         clip, stamp = shot.clip_path, loop_health._clip_stamp(shot.clip_path)
         found = loop_point.find_loop_point(Path(clip), snap=_snaps(project, shot))
@@ -2898,7 +2905,7 @@ def find_better_loop_point(db: Session, project_id: int) -> None:
         shot = _loop_shot(project)
         if shot is None or shot.clip_path != clip or loop_health._clip_stamp(clip) != stamp:
             _finish_loop_point_search(db, project, "failed",
-                                      message="The loop clip changed while looking; try again.")
+                                      message="The loop changed while looking. Try again.")
             return
         if _improves(found):
             gen = _generated_of(project)
@@ -2909,19 +2916,19 @@ def find_better_loop_point(db: Session, project_id: int) -> None:
             _set_state(project, _GENERATED_KEY, gen)
             _finish_loop_point_search(
                 db, project, "done", found=True,
-                message=f"Loops {found['in']:.1f}–{found['out']:.1f} s ({found['out'] - found['in']:.1f} s).")
+                message=f"Repeats {found['in']:.1f}–{found['out']:.1f} s of the clip ({found['out'] - found['in']:.1f} s).")
         else:
-            why = (f"the best join found still jumps ({found['ratio']:g}× a normal frame step)"
+            why = ("the best part found still jumps where it starts again"
                    if found["ratio"] > loop_health.SEAM_SLIGHT_RATIO
-                   else "its dissolve would mix two different pictures" if not found.get("mismatch_ok", True)
-                   else "the whole clip already joins as well")
-            _finish_loop_point_search(db, project, "done", found=False, message=f"No better loop point: {why}.")
+                   else "smoothing it would mix two different pictures" if not found.get("mismatch_ok", True)
+                   else "the whole clip repeats just as well")
+            _finish_loop_point_search(db, project, "done", found=False, message=f"Nothing smoother found: {why}.")
     except Exception as e:  # noqa: BLE001
         db.rollback()
         log.warning("loop point search for scene %s failed: %s", project_id, e)
         project = db.get(models.VideoProject, project_id)
         if project is not None:
-            _finish_loop_point_search(db, project, "failed", message=f"Couldn't look for a loop point: {e}")
+            _finish_loop_point_search(db, project, "failed", message=f"Couldn't look for a smoother repeat: {e}")
 
 
 def use_whole_clip(db: Session, project: models.VideoProject, whole: bool = True) -> None:
@@ -3045,12 +3052,11 @@ def seam_clip_name(treatment: dict) -> str:
 def seam_jump_words(treatment: dict) -> str:
     """'<clip> jumps ...': a snap (the take jumps to its last frame at the
     very end; its join step ratio is under 1, so the ratio would read as no
-    jump) or a visible jump at the join."""
+    jump) or a visible jump where the loop starts again."""
     who = seam_clip_name(treatment)
     if treatment.get("verdict") == "snap":
         return f"{who} jumps to its last frame at the very end"
-    ratio = treatment.get("ratio")
-    return f"{who} jumps at the join" + (f" ({ratio:g}× a normal frame step)" if ratio else "")
+    return f"{who} jumps where it starts again"
 
 
 def seam_stop_message(treatment: dict) -> str:
@@ -3058,8 +3064,8 @@ def seam_stop_message(treatment: dict) -> str:
     can stop a scene whose loop clip measured seamless)."""
     if int(treatment.get("clip") or 0) == 0 and treatment.get("verdict") != "snap":
         return SEAM_STOP_MESSAGE
-    return (f"Not rendered: {seam_jump_words(treatment)}, and the blend won't hide it. "
-            "Open the scene to choose a longer blend or render anyway.")
+    return (f"The full video wasn't made: {seam_jump_words(treatment)}, and smoothing won't hide it. "
+            "Open the scene to choose longer smoothing, or make the video anyway.")
 
 
 def _plan_with_seam(plan: LoopPlanOut, cfg: AmbientConfig, treatment: dict) -> LoopPlanOut:
@@ -3076,8 +3082,8 @@ def _plan_with_seam(plan: LoopPlanOut, cfg: AmbientConfig, treatment: dict) -> L
             "seam_crossfade": blend, "unit_seconds": round(unit, 2),
             "repeats": max(1, math.ceil(cfg.total_seconds / unit)),
             "repeat_every_seconds": round(unit, 2),
-            "notes": [*plan.notes, f"Loops a {unit:g}s stretch of the clip that joins best, "
-                                   "after opening on the clip's own first frames."],
+            "notes": [*plan.notes, f"{HOW_NOTE}Repeats the {unit:g} seconds of the clip that fit "
+                                   "together best, after opening on the clip's own start."],
         })
     unit = max(1.0, plan.loop_seconds - blend)
     per_unit = plan.repeat_every_seconds / plan.unit_seconds if plan.unit_seconds else 1.0
@@ -3109,10 +3115,10 @@ class SeamJumpStop(RuntimeError):
         self.treatment = treatment
 
 
-SEAM_STOP_MESSAGE = ("Not rendered: the loop clip jumps visibly at the join and the blend won't hide it. "
-                     "Open the scene to choose a longer blend or render anyway.")
-SEAM_UNMEASURED_MESSAGE = ("Not rendered: the loop clip's join couldn't be measured, so it may jump. "
-                           "Open the scene to measure it again, choose a blend or render anyway.")
+SEAM_STOP_MESSAGE = ("The full video wasn't made: the loop clip jumps visibly where it starts again, and smoothing "
+                     "won't hide it. Open the scene to choose longer smoothing, or make the video anyway.")
+SEAM_UNMEASURED_MESSAGE = ("The full video wasn't made: how the loop repeats couldn't be measured, so it may jump. "
+                           "Open the scene to check it again, choose the smoothing, or make the video anyway.")
 
 # POST /render's claim token says whether the person accepted a jumping
 # join, so the job needs no new argument (a worker deployed before this
@@ -3296,11 +3302,11 @@ def render_scene(db: Session, project_id: int, *, accept_seam: bool = False,
     extra: list[Path] = []
     problem = None
     if shot is None or not shot.clip_path or not Path(shot.clip_path).exists():
-        problem = "generate the loop clip before rendering"
+        problem = "Make the loop first, then the full video."
     elif k > 1:
         variants = _variant_shots(project)[:k - 1]
         if len(variants) < k - 1 or any(not v.clip_path or not Path(v.clip_path).exists() for v in variants):
-            problem = "generate the loop clips before rendering"
+            problem = "Make the loop first, then the full video: some of its clips are missing."
         else:
             extra = [Path(v.clip_path) for v in variants]
     if problem:

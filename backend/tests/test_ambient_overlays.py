@@ -92,7 +92,7 @@ def test_overlays_render_end_to_end_and_keep_the_loop(auth_client):
     cfg = {**SHORT, "overlay_title": "Forest rain", "watermark": "@calmchannel", "timer": "countdown"}
     r = auth_client.patch(f"/api/ambient/{sid}", json={"config": cfg})
     assert r.status_code == 200 and r.json()["loop_status"] == "completed"  # render-time only
-    assert any("re-encoded once" in n for n in r.json()["plan"]["notes"])
+    assert any("timer is drawn on the whole video" in n for n in r.json()["plan"]["notes"])
     auth_client.post(f"/api/ambient/{sid}/render")
     rend = auth_client.get(f"/api/ambient/{sid}").json()["latest_render"]
     assert rend["status"] == "completed", rend

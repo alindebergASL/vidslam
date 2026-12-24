@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
@@ -8,6 +8,7 @@ import { Dialog } from "@/components/Dialog";
 import { useEvents } from "@/components/NotificationsProvider";
 import { useToast } from "@/components/Toaster";
 import { BackgroundPanel } from "@/components/sound/BackgroundPanel";
+import { Fold, NextStep, StepBar } from "@/components/sound/Steps";
 import { ClipsPanel } from "@/components/sound/ClipsPanel";
 import { RenderPanel } from "@/components/sound/RenderPanel";
 import { VideoPanel } from "@/components/sound/VideoPanel";
@@ -24,6 +25,7 @@ import {
 } from "@/components/sound/shared";
 import { spliceCodePoints, toCodePoints } from "@/lib/textOffsets";
 import { lengthenDefault } from "@/lib/lengthenDefault";
+import { madeLabel, startStep, stepDone, stepOf, type Made, type StepsMade, type StoryStep } from "@/lib/storySteps";
 import { usePoll } from "@/lib/usePoll";
 import {
   api,
@@ -65,6 +67,14 @@ function Inner() {
   const [est, setEst] = useState<StoryEstimate | null>(null);
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [undo, setUndo] = useState<{ text: string; after: string } | null>(null);
+  // What each step's panel found, and the step on screen: the one the address
+  // asks for (?step=), else where the work was when the page opened.
+  const [clips, setClips] = useState<StepsMade["clips"]>();
+  const [audio, setAudio] = useState<Made>();
+  const [video, setVideo] = useState<{ made: Made; href: string | null }>();
+  const asked = stepOf(useSearchParams()?.get("step"));
+  const [opened, setOpened] = useState<StoryStep | null>(null);
+  const top = useRef<HTMLDivElement | null>(null);
   const [confirm, setConfirm] = useState<null | { title: string; body: string; price?: CallPrice; go: () => void }>(
     null
   );
@@ -114,6 +124,46 @@ function Inner() {
   const locked = isBusy(story?.status);
   const poke = usePoll(reload, { enabled: locked, interval: 2500 });
   useEvents({ kind: "sound_story", entity_id: id }, () => poke());
+
+  const made: StepsMade = { script: (story?.parsed.voiced_chars ?? 0) > 0, clips, audio, video: video?.made };
+  const start = story ? startStep(story.status, made) : null;
+  const loaded = !!story;
+  useEffect(() => {
+    if (start) setOpened((now) => now ?? start);
+  }, [start]);
+  useEffect(() => {
+    // A panel that can't load never holds the page back.
+    if (!loaded) return;
+    const t = window.setTimeout(() => setOpened((now) => now ?? "write"), 4000);
+    return () => window.clearTimeout(t);
+  }, [loaded]);
+  const step = asked ?? opened;
+  const go = (s: StoryStep) => {
+    // Each step is its own stop for the back button; nothing on it is lost.
+    if (s !== step) window.history.pushState(null, "", `?step=${s}`);
+    const el = top.current;
+    if (el && el.getBoundingClientRect().top < parseFloat(getComputedStyle(el).scrollMarginTop)) el.scrollIntoView({ block: "start" });
+  };
+
+  // Leaving the page with unsaved text asks first: closing or reloading it,
+  // and links to other pages (the browser's own back button can't be held).
+  useEffect(() => {
+    if (!dirty) return;
+    const unload = (e: BeforeUnloadEvent) => e.preventDefault();
+    const click = (e: MouseEvent) => {
+      const a = e.target instanceof Element ? e.target.closest<HTMLAnchorElement>("a[href]") : null;
+      if (!a || a.target || a.hasAttribute("download") || a.pathname === window.location.pathname) return;
+      if (window.confirm("Your changes to the script aren't saved. Leave without saving them?")) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("beforeunload", unload);
+    document.addEventListener("click", click, true);
+    return () => {
+      window.removeEventListener("beforeunload", unload);
+      document.removeEventListener("click", click, true);
+    };
+  }, [dirty]);
 
   // The price bar: what writing (or resuming) and generating would cost.
   const version = story?.script_version;
@@ -181,6 +231,15 @@ function Inner() {
   const w = story.writer;
   const writing = scripting && story.task === "writer";
   const enhancing = scripting && story.task === "enhance";
+  // Work, or its Resume button, that sits on another step.
+  const elsewhere: { step: StoryStep; text: string } | null =
+    story.status === "rendering"
+      ? { step: "audio", text: "The audio is being made." }
+      : story.status === "generating"
+        ? { step: "voices", text: "The voices are being made." }
+        : story.clips.can_resume
+          ? { step: "voices", text: "The voices aren't all made yet. You can carry on where they stopped." }
+          : null;
 
   const save = (next = text, msg = "Saved") =>
     run(
@@ -245,7 +304,7 @@ function Inner() {
 
   const enhance = async (action: StoryEnhanceAction, scope: StoryEnhanceScope, opts: { chapterLine?: number; minutes?: number }) => {
     if (dirty) {
-      toast.error("Save your changes first, then enhance.");
+      toast.error("Save your changes first, then rewrite.");
       return;
     }
     const body: Parameters<typeof api.enhanceStory>[1] = {
@@ -272,14 +331,14 @@ function Inner() {
         const r = await api.enhanceStory(story.id, body);
         if (r.mode === "sync")
           setProposal({ start: r.start, end: r.end, before: r.before, after: r.after, version: r.script_version, fromJob: false });
-        else toast.info("Enhancing in the background; the before/after shows here when it's ready.");
+        else toast.info("Rewriting in the background; the before and after show here when it's ready.");
       });
     if (scope === "story") {
       // The price before Enhance-all.
       try {
         const e = await api.storyEstimate({ story_id: story.id, enhance_scope: "story" });
         setConfirm({
-          title: "Enhance the whole story?",
+          title: "Rewrite the whole story?",
           body: "Each chapter is rewritten in turn and checked. You see the before/after and choose whether to use it.",
           price: e.enhance,
           go,
@@ -299,7 +358,7 @@ function Inner() {
       return;
     }
     if (proposal.version !== story.script_version) {
-      toast.error("The script changed since this rewrite was made; enhance it again.");
+      toast.error("The script changed since this rewrite was made; ask for it again.");
       return;
     }
     const before = story.script_text;
@@ -337,6 +396,21 @@ function Inner() {
     setUndo(null);
   };
 
+  /** From what blocks the audio to its clip, on the Voices step. */
+  const showClip = (key: string) => {
+    go("voices");
+    window.setTimeout(() => {
+      const el = document.getElementById(`clip-${key}`);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+      else toast.info("Choose “Every chapter” in the clip list to see this clip.");
+    }, 100);
+  };
+
+  const discard = () => {
+    setText(story.script_text);
+    baseVersion.current = story.script_version;
+  };
+
   const jumpTo = (line: number) => {
     const el = document.getElementById(`story-line-${line}`);
     if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -351,28 +425,123 @@ function Inner() {
   return (
     <div className="p-4 sm:p-8 max-w-7xl">
       <nav className="text-sm text-ink-400 mb-3">
-        <Link href="/sound" className="hover:underline">
+        <Link href="/sound" className="tap hover:underline">
           Sound Studio
         </Link>{" "}
         / Story
       </nav>
       <header className="flex flex-wrap items-start justify-between gap-3 mb-4">
         <div className="min-w-0">
+          <h1 className="sr-only">{story.title || "Untitled story"}</h1>
           <TitleEdit story={story} onSaved={setStory} busy={locked} />
           <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ink-400">
-            <StoryStatus status={story.status} task={story.task} />
+            <StoryStatus status={story.status} task={story.task} made={video?.href ? "video" : audio ? "audio" : ""} />
             <span>
-              About {fmtMinutes(parsed.est_seconds)} of {story.target_minutes} min · {parsed.words.toLocaleString()} words ·{" "}
+              About {fmtMinutes(parsed.est_seconds)} (goal: {story.target_minutes} min) · {parsed.words.toLocaleString()} words ·{" "}
               {parsed.sfx} sound cue{parsed.sfx === 1 ? "" : "s"}
             </span>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {scripting && (
+      </header>
+
+      {story.error && !scripting && (
+        <p role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+          {story.error}
+        </p>
+      )}
+
+      {writing && (
+        <div className="mb-4 card p-3" aria-live="polite">
+          <div className="flex items-center justify-between gap-3 text-sm">
+            <span>{w.chapters ? `Writing chapter ${Math.min(w.chapters_done + 1, w.chapters)} of ${w.chapters}` : "Planning the story…"}</span>
             <button type="button" className="btn-ghost" disabled={busy === "cancel"} onClick={cancel}>
               Cancel
             </button>
-          )}
+          </div>
+          <p className="text-xs text-ink-300">Finished chapters are kept if you cancel.</p>
+          <div className="mt-2 h-2 rounded bg-ink-800 overflow-hidden">
+            <div
+              className="h-full bg-violet-500 transition-all"
+              style={{ width: `${w.chapters ? Math.round((w.chapters_done / w.chapters) * 100) : 4}%` }}
+            />
+          </div>
+        </div>
+      )}
+      {enhancing && (
+        <div className="mb-4 card p-3 text-sm flex items-center justify-between gap-3" aria-live="polite">
+          <span>
+            Rewriting{story.enhance?.total ? ` (part ${Math.min((story.enhance.done ?? 0) + 1, story.enhance.total)} of ${story.enhance.total})` : ""}…
+          </span>
+          <button type="button" className="btn-ghost" disabled={busy === "cancel"} onClick={cancel}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {story.enhance && story.enhance.status === "failed" && !proposal && (
+        <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200 flex justify-between gap-3">
+          <span>
+            {story.enhance.error || "The rewrite stopped."}
+            {dismissError && <span className="block text-xs mt-1">{dismissError}</span>}
+          </span>
+          <button type="button" className="tap underline" onClick={dismissFailed}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      <CostBar est={est} story={story} />
+
+      <div ref={top} className="scroll-mt-12 md:scroll-mt-0" />
+      <StepBar
+        step={step}
+        made={made}
+        publishHref={video?.href ?? null}
+        onStep={go}
+        onNoVideo={() => toast.info("Make the video first, then you can publish it.")}
+      />
+
+      {step !== null && step !== "write" && (dirty || proposal) && (
+        <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-100 flex flex-wrap items-center justify-between gap-2">
+          <span>{dirty ? "The script has unsaved changes." : "A suggested rewrite is ready to look at."}</span>
+          <button type="button" className="btn-ghost" onClick={() => go("write")}>
+            Open the script
+          </button>
+        </div>
+      )}
+      {step !== null && elsewhere && step !== elsewhere.step && (
+        <div className="mb-4 rounded-lg border border-ink-700 bg-ink-900/70 px-3 py-2 text-sm text-ink-200 flex flex-wrap items-center justify-between gap-2">
+          <span>{elsewhere.text}</span>
+          <button type="button" className="btn-ghost" onClick={() => go(elsewhere.step)}>
+            {elsewhere.step === "voices" ? "Go to Voices" : "Go to Audio"}
+          </button>
+        </div>
+      )}
+      {step === null && <p className="text-sm text-ink-300">Loading…</p>}
+
+      {/* Every step stays on the page, so what is typed or chosen in one is
+          still there after looking at another. */}
+      <div hidden={step !== "voices"}>
+        <div className="grid gap-4 lg:grid-cols-[18rem_1fr] items-start">
+          <aside className="flex flex-col gap-3">
+            <VoicesPanel story={story} config={cfg} disabled={locked} onSaved={setStory} />
+            <BackgroundPanel story={story} disabled={locked} onSaved={setStory} />
+          </aside>
+          <ClipsPanel story={story} dirty={dirty} onChanged={reload} onMade={setClips} />
+        </div>
+        <NextStep to="audio" label="Next: the finished audio" ready={stepDone("voices", made)} onStep={go} />
+      </div>
+
+      <div hidden={step !== "audio"}>
+        <RenderPanel story={story} dirty={dirty} onChanged={reload} onMade={setAudio} onShowClip={showClip} />
+        <NextStep to="video" label="Next: the video" ready={audio === "ready"} onStep={go} />
+      </div>
+
+      <div hidden={step !== "video"}>
+        <VideoPanel story={story} dirty={dirty} onMade={setVideo} />
+      </div>
+
+      <div hidden={step !== "write"}>
+        <div className="mb-3 flex flex-wrap items-center gap-2 empty:hidden">
           {!scripting && story.can_resume && (
             <button type="button" className="btn-primary" disabled={!!busy || locked} onClick={askResume}>
               Resume writing
@@ -385,74 +554,29 @@ function Inner() {
             </button>
           )}
         </div>
-      </header>
-
-      {story.error && !scripting && (
-        <p role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
-          {story.error}
-        </p>
-      )}
-
-      {writing && (
-        <div className="mb-4 card p-3" aria-live="polite">
-          <div className="flex justify-between text-sm">
-            <span>{w.chapters ? `Writing chapter ${Math.min(w.chapters_done + 1, w.chapters)} of ${w.chapters}` : "Planning the story…"}</span>
-            <span className="text-ink-400">Finished chapters are kept if you cancel.</span>
-          </div>
-          <div className="mt-2 h-2 rounded bg-ink-800 overflow-hidden">
-            <div
-              className="h-full bg-violet-500 transition-all"
-              style={{ width: `${w.chapters ? Math.round((w.chapters_done / w.chapters) * 100) : 4}%` }}
-            />
-          </div>
-        </div>
-      )}
-      {enhancing && (
-        <div className="mb-4 card p-3 text-sm" aria-live="polite">
-          Enhancing{story.enhance?.total ? ` (part ${Math.min((story.enhance.done ?? 0) + 1, story.enhance.total)} of ${story.enhance.total})` : ""}…
-        </div>
-      )}
-      {story.enhance && story.enhance.status === "failed" && !proposal && (
-        <div className="mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200 flex justify-between gap-3">
-          <span>
-            {story.enhance.error || "Enhance stopped."}
-            {dismissError && <span className="block text-xs mt-1">{dismissError}</span>}
-          </span>
-          <button type="button" className="underline" onClick={dismissFailed}>
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      <CostBar est={est} story={story} />
-
-      <ClipsPanel story={story} dirty={dirty} onChanged={reload} />
-
-      <RenderPanel story={story} dirty={dirty} onChanged={reload} />
-
-      <VideoPanel story={story} dirty={dirty} />
-
       <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
-        <aside className="flex flex-col gap-4">
-          <section className="card p-3">
-            <h2 className="text-sm font-semibold mb-2">Chapters</h2>
+        <aside className="flex flex-col gap-3">
+          <Fold title="Chapters" note={parsed.chapters.length ? String(parsed.chapters.length) : "none yet"}>
             {parsed.chapters.length === 0 ? (
               <p className="text-xs text-ink-400">No chapters yet.</p>
             ) : (
               <ol className="flex flex-col gap-1 text-sm">
                 {parsed.chapters.map((c) => (
                   <li key={c.index}>
-                    <button type="button" className="text-left hover:text-violet-300 w-full" onClick={() => jumpTo(c.line)}>
-                      <span className="block truncate">{c.title || "Opening"}</span>
-                      <span className="text-xs text-ink-500">{fmtMinutes(c.est_seconds)}</span>
+                    <button
+                      type="button"
+                      className="flex min-h-11 w-full items-center justify-between gap-2 text-left hover:text-violet-300"
+                      onClick={() => jumpTo(c.line)}
+                    >
+                      <span className="min-w-0">{c.title || "Opening"}</span>
+                      <span className="shrink-0 text-xs text-ink-400">about {fmtMinutes(c.est_seconds)}</span>
                     </button>
                   </li>
                 ))}
               </ol>
             )}
-          </section>
-          <section className="card p-3">
-            <h2 className="text-sm font-semibold mb-2">Cast</h2>
+          </Fold>
+          <Fold title="Characters" note={parsed.cast.map((c) => c.name).join(", ") || "only the narrator"}>
             {parsed.cast.length === 0 ? (
               <p className="text-xs text-ink-400">Only the narrator.</p>
             ) : (
@@ -460,38 +584,36 @@ function Inner() {
                 {parsed.cast.map((c) => (
                   <li key={c.name}>
                     <span className="font-semibold text-amber-200">{c.name}</span>
-                    {c.pan ? <span className="text-ink-500"> [{c.pan}]</span> : null}
+                    {c.pan ? <span className="text-ink-400"> [{c.pan}]</span> : null}
                     {c.description ? <span className="block text-ink-400">{c.description}</span> : null}
                   </li>
                 ))}
               </ul>
             )}
-          </section>
+          </Fold>
           {parsed.warnings.length > 0 && (
-            <section className="card p-3">
-              <h2 className="text-sm font-semibold mb-2 text-amber-300">
-                {parsed.warnings.length} warning{parsed.warnings.length === 1 ? "" : "s"}
-              </h2>
+            <Fold
+              title={`${parsed.warnings.length} thing${parsed.warnings.length === 1 ? "" : "s"} to check in the script`}
+              tone="text-amber-300"
+              startOpen
+            >
               <ul className="flex flex-col gap-1 text-xs text-amber-200">
                 {parsed.warnings.slice(0, 30).map((wn, i) => (
                   <li key={i}>
-                    <button type="button" className="text-left hover:underline" onClick={() => jumpTo(wn.line)}>
+                    <button type="button" className="tap text-left hover:underline" onClick={() => jumpTo(wn.line)}>
                       Line {wn.line}: {wn.message}
                     </button>
                   </li>
                 ))}
               </ul>
-            </section>
+            </Fold>
           )}
-          <VoicesPanel story={story} config={cfg} disabled={locked} onSaved={setStory} />
-          <BackgroundPanel story={story} disabled={locked} onSaved={setStory} />
           <EnhanceMenu
             disabled={locked || !!busy || !hasLines}
             chapters={parsed.chapters}
             storySeconds={parsed.est_seconds}
             maxMinutes={cfg?.max_minutes ?? 90}
-            syncMax={cfg?.enhance_sync_max ?? 6000}
-            onRun={enhance}
+                        onRun={enhance}
           />
           {undo && text === undo.after && (
             <button type="button" className="btn-ghost" onClick={doUndo}>
@@ -500,9 +622,9 @@ function Inner() {
           )}
         </aside>
 
-        <main className="card p-3 min-w-0">
+        <section className="card p-3 min-w-0" aria-label="Script">
           {proposal && (
-            <section className="mb-4 rounded-lg border border-violet-500/40 p-3" aria-label="Enhance suggestion">
+            <section className="mb-4 rounded-lg border border-violet-500/40 p-3" aria-label="Suggested rewrite">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <h2 className="text-sm font-semibold">Suggested rewrite</h2>
                 <div className="flex gap-2">
@@ -542,10 +664,7 @@ function Inner() {
             {dirty && (
               <div className="flex items-center gap-2">
                 <span className="text-xs text-amber-300">Unsaved changes</span>
-                <button type="button" className="btn-ghost" onClick={() => {
-                    setText(story.script_text);
-                    baseVersion.current = story.script_version;
-                  }}>
+                <button type="button" className="btn-ghost" onClick={discard}>
                   Discard
                 </button>
                 <button type="button" className="btn-primary" disabled={busy === "save"} onClick={() => save()}>
@@ -574,7 +693,9 @@ function Inner() {
               {writing ? "The first chapter appears here as soon as it's written." : "No script yet. Write it for me, or switch to Edit and paste one."}
             </p>
           )}
-        </main>
+        </section>
+      </div>
+      <NextStep to="voices" label="Next: the voices" ready={hasLines && !dirty} onStep={go} />
       </div>
 
       {confirm && (
@@ -634,7 +755,7 @@ function TitleEdit({ story, onSaved, busy }: { story: SoundStory; onSaved: (s: S
   };
   return (
     <input
-      className="bg-transparent text-2xl font-semibold tracking-tight w-full focus:outline-none focus:ring-1 focus:ring-violet-500 rounded"
+      className="min-h-10 bg-transparent max-sm:text-2xl! sm:text-3xl font-semibold tracking-tight w-full focus:outline-none focus:ring-1 focus:ring-violet-500 rounded"
       value={title}
       placeholder="Untitled story"
       aria-label="Story title"
@@ -654,13 +775,15 @@ function CostBar({ est, story }: { est: StoryEstimate | null; story: SoundStory 
   const voices = est.generate.total;
   return (
     <div className="mb-4 flex flex-wrap gap-x-6 gap-y-1 rounded-lg border border-ink-700 bg-ink-900/60 px-3 py-2 text-xs text-ink-300">
+      {(story.can_resume || !story.parsed.voiced_chars) && (
+        <span>
+          {story.can_resume ? "Rest of the writing" : "Writing"}: <strong className="text-ink-100">{usd(est.write.cost)}</strong>
+        </span>
+      )}
       <span>
-        {story.can_resume ? "Rest of the writing" : "Writing"}: <strong className="text-ink-100">{usd(est.write.cost)}</strong>
+        Voices and sounds still to make: <strong className="text-ink-100">{usd(voices)}</strong>
       </span>
-      <span>
-        Voices and sounds (next step): <strong className="text-ink-100">{usd(voices)}</strong>
-      </span>
-      <span>Mixing and export: free</span>
+      <span>Audio and video: free</span>
       {story.actual_cost > 0 && <span>Spent so far: {usd(story.actual_cost)}</span>}
     </div>
   );
@@ -671,14 +794,12 @@ function EnhanceMenu({
   chapters,
   storySeconds,
   maxMinutes,
-  syncMax,
   onRun,
 }: {
   disabled: boolean;
   chapters: SoundStory["parsed"]["chapters"];
   storySeconds: number;
   maxMinutes: number;
-  syncMax: number;
   onRun: (action: StoryEnhanceAction, scope: StoryEnhanceScope, opts: { chapterLine?: number; minutes?: number }) => void;
 }) {
   const [action, setAction] = useState<StoryEnhanceAction>("tighten");
@@ -695,10 +816,7 @@ function EnhanceMenu({
     if (!chapters.some((c) => c.line === chapterLine)) setChapterLine(chapters[0]?.line);
   }, [chapters, chapterLine]);
   return (
-    <section className="card p-3 flex flex-col gap-2" aria-labelledby="enhance-h">
-      <h2 id="enhance-h" className="text-sm font-semibold">
-        Enhance
-      </h2>
+    <Fold title="Rewrite with AI" note="shorten, lengthen, soften…">
       <label className="text-xs flex flex-col gap-1">
         <span className="text-ink-400">What</span>
         <select className="input" value={action} onChange={(e) => setAction(e.target.value as StoryEnhanceAction)}>
@@ -742,10 +860,10 @@ function EnhanceMenu({
           ))}
         </select>
       )}
-      <p className="text-xs text-ink-500">
+      <p className="text-xs text-ink-400">
         {scope === "selection"
-          ? `Up to ${syncMax.toLocaleString()} characters are rewritten at once; more runs in the background.`
-          : "Runs in the background; you see the before/after when it's ready."}
+          ? "Select the words in Edit first. Usually costs a cent or less. You see the before and after, and choose."
+          : `Runs in the background. ${scope === "story" ? "You see the price first" : "Usually costs a cent or less"}. You see the before and after, and choose.`}
       </p>
       <button
         type="button"
@@ -753,8 +871,8 @@ function EnhanceMenu({
         disabled={disabled || (scope === "chapter" && !chapterLine)}
         onClick={() => onRun(action, scope, { chapterLine, minutes: action === "lengthen" ? (minutes ?? undefined) : undefined })}
       >
-        Enhance
+        Rewrite
       </button>
-    </section>
+    </Fold>
   );
 }

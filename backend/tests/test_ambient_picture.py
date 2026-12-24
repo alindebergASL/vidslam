@@ -133,7 +133,7 @@ def test_estimate_and_plan_with_a_picture(auth_client, monkeypatch):
     assert mine and mine[0]["cost"] == 0.0
     drift = auth_client.post("/api/ambient/estimate", json={
         "config": {**SHORT, "source": "image_drift", "picture_origin": "upload"}}).json()
-    assert drift["lines"][0]["item"] == "Your picture (no image call)" and drift["lines"][0]["cost"] == 0.0
+    assert drift["lines"][0]["item"] == "Your picture" and drift["lines"][0]["cost"] == 0.0
 
     from app.providers.base import VideoCapabilities
     from app.schemas.ambient import AmbientConfig
@@ -141,7 +141,7 @@ def test_estimate_and_plan_with_a_picture(auth_client, monkeypatch):
 
     caps = VideoCapabilities(durations=[5, 10], first_frame=False, last_frame=False)
     plan = ambient.plan_loop(AmbientConfig(**SHORT, picture_origin="upload"), caps)
-    assert any("can't start a clip from an image" in n for n in plan.notes)
+    assert any("can't start from a picture" in n for n in plan.notes)
 
 
 def test_picture_endpoints_wait_while_generating(auth_client):

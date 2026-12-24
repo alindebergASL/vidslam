@@ -242,7 +242,7 @@ export function UpscaleDialog({
             ))}
           </select>
         )}
-        {picked?.description && <p className="text-[11px] text-ink-400 mt-1">{picked.description}</p>}
+        {picked?.description && <p className="text-xs text-ink-400 mt-1">{picked.description}</p>}
       </div>
       <div
         className={clsx(

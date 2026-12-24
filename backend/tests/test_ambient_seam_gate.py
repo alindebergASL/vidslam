@@ -232,13 +232,13 @@ def test_a_variation_with_no_reading_is_left_to_the_worker_which_stops_on_a_jump
     assert out["latest_render"]["status"] == "failed"
     # Names the clip that jumped: the loop clip measured seamless.
     err = out["latest_render"]["error"]
-    assert err != ambient.SEAM_STOP_MESSAGE and "clip 2 (a variation) jumps at the join" in err
+    assert err != ambient.SEAM_STOP_MESSAGE and "clip 2 (a variation) jumps where it starts again" in err
     assert "the loop clip" not in err
     r = auth_client.post(f"/api/ambient/{sid}/render")
     assert r.status_code == 409, r.text
     detail = r.json()["detail"]
     assert detail["code"] == "seam_jump"
-    assert detail["clip"] == 1 and detail["message"].startswith("Clip 2 (a variation) jumps at the join")
+    assert detail["clip"] == 1 and detail["message"].startswith("Clip 2 (a variation) jumps where it starts again")
     out = auth_client.get(f"/api/ambient/{sid}").json()
     # The jump comes round once per seamless unit of the blend in use.
     assert detail["repeat_every_seconds"] == out["plan"]["unit_seconds"]

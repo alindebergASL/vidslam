@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { useToast } from "@/components/Toaster";
+import { secondsText } from "@/components/ambient/shared";
 import { api, AmbientScene, LoopHealth, LoopHealthResult, LoopLevel, errorText } from "@/lib/api";
 
 const DOT: Record<LoopLevel, string> = {
@@ -14,6 +15,32 @@ const DOT: Record<LoopLevel, string> = {
 function clock(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** How the loop repeats in the full video, in plain words (services.loop_health.out says the same). */
+function seamText(seam: LoopHealth["seam"]): string {
+  const blend = seam.blend_seconds ?? 0;
+  const over = `smoothed over ${secondsText(blend)}`;
+  if (seam.treatment?.loop_point) {
+    const v = seam.treatment.verdict;
+    if (v === "seamless") return "Repeats smoothly, using the part of the clip that fits best";
+    if (v === "slight_jump") return `A slight jump where it starts again${blend > 0 ? `, ${over}` : ""}`;
+    return "Still jumps where it starts again, even with the part of the clip that fits best";
+  }
+  switch (seam.verdict) {
+    case "seamless":
+      return "Repeats smoothly";
+    case "slight_jump":
+      return `A slight jump where the clip starts again${blend > 0 ? `; the full video has it ${over}` : ""}`;
+    case "visible_jump":
+      return `A visible jump where the clip starts again${
+        blend > 0 ? `. Smoothing it over ${secondsText(blend)} won't hide it, so the loop will jump` : ""
+      }`;
+    case "snap":
+      return "The clip jumps to its last frame at the very end. Smoothing can't hide that, so the loop will jump";
+    default:
+      return seam.text;
+  }
 }
 
 function Reading({ level, text }: { level: LoopLevel; text: string }) {
@@ -38,7 +65,7 @@ function SeamPlayer({ health, aspect }: { health: LoopHealth; aspect: string }) 
   // The URL already carries ?shot_id=…; measured_at changes when the clip does.
   const src = `${api.mediaUrl(health.seam_preview_url)}&v=${encodeURIComponent(health.measured_at)}`;
   if (failed)
-    return <div className="text-xs text-red-300">Couldn&apos;t make the seam preview. Try Measure again.</div>;
+    return <div className="text-xs text-red-300">Couldn&apos;t show the join. Tap Check again.</div>;
   return (
     <div className="space-y-1.5">
       <div className="bg-black rounded-md overflow-hidden">
@@ -57,30 +84,30 @@ function SeamPlayer({ health, aspect }: { health: LoopHealth; aspect: string }) 
           }}
           onTimeUpdate={(e) => setT(e.currentTarget.currentTime)}
           onError={() => setFailed(true)}
-          aria-label={`Seam preview: the end of the loop, then its start. The join is at ${clock(join)}.`}
+          aria-label={`The end of the loop, then its start. They meet at ${clock(join)}.`}
         />
       </div>
       <div className="relative h-1.5 rounded-full bg-ink-800" aria-hidden="true">
         <div className="absolute inset-y-0 left-0 rounded-full bg-ink-500" style={{ width: pct(t) }} />
         <div className="absolute -top-1 -bottom-1 w-0.5 bg-amber-300" style={{ left: pct(join) }} />
       </div>
-      <div className="flex justify-between text-[11px] text-ink-400">
+      <div className="flex justify-between text-xs text-ink-400">
         <span>End of the loop</span>
-        <span className="text-amber-300">Join at {clock(join)}</span>
+        <span className="text-amber-300">Starts again at {clock(join)}</span>
         <span>Start of the loop</span>
       </div>
     </div>
   );
 }
 
-/** "Loop health": how the loop joins, flickers, freezes and drifts. Measured locally, free. */
+/** "Loop check": how the loop joins, flickers, freezes and drifts. Measured locally, free. */
 export function LoopHealthCard({
   scene,
   disabled,
   onMeasured,
 }: {
   scene: AmbientScene;
-  /** The scene is being generated: measuring waits until it's done. */
+  /** The scene is being made: checking waits until it's done. */
   disabled: boolean;
   onMeasured: (r: LoopHealthResult) => void;
 }) {
@@ -108,9 +135,9 @@ export function LoopHealthCard({
     try {
       const r = await api.measureLoopHealth(scene.id);
       onMeasured(r);
-      toast.success("Loop measured again");
+      toast.success("Loop checked again");
     } catch (e: any) {
-      toast.error(errorText(e, "Couldn't measure the loop"));
+      toast.error(errorText(e, "Couldn't check the loop"));
     } finally {
       setBusy(false);
     }
@@ -122,9 +149,9 @@ export function LoopHealthCard({
     <div className="px-4 py-3 border-t border-ink-800 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-sm font-medium">Loop health</h3>
-          <div className="text-[11px] text-ink-400">
-            How the loop joins, flickers, freezes and drifts. Measured on this server, free.
+          <h3 className="text-sm font-medium">Loop check</h3>
+          <div className="text-xs text-ink-400">
+            Does it repeat smoothly, without flicker, freezing or colour changes? Free.
           </div>
         </div>
         <button
@@ -132,10 +159,12 @@ export function LoopHealthCard({
           className="btn-ghost text-xs disabled:opacity-50"
           onClick={measure}
           disabled={busy || disabled}
-          title={disabled ? "Measure once the loop is ready." : "Measures every variation's clip again. Free."}
+          title={disabled ? "Check once the loop is ready." : "Checks every variation again. Free."}
         >
-          {busy ? "Measuring…" : health || scene.loop_health_outdated?.[idx] ? "Measure again" : "Measure now"}
-          <span className="text-ink-400"> · free</span>
+          <span>
+            {busy ? "Checking…" : health || scene.loop_health_outdated?.[idx] ? "Check again" : "Check now"}
+            <span className="text-ink-300"> · free</span>
+          </span>
         </button>
       </div>
 
@@ -147,7 +176,7 @@ export function LoopHealthCard({
               type="button"
               role="tab"
               aria-selected={i === idx}
-              className={clsx("chip text-[11px] py-0.5 inline-flex items-center gap-1.5", i === idx && "chip-active")}
+              className={clsx("chip text-xs py-0.5 inline-flex items-center gap-1.5", i === idx && "chip-active")}
               onClick={() => setPick(i)}
             >
               {healths[i] && (
@@ -174,24 +203,24 @@ export function LoopHealthCard({
       {health ? (
         <>
           <ul className="space-y-1">
-            <Reading level={health.seam.level} text={health.seam.text} />
+            <Reading level={health.seam.level} text={seamText(health.seam)} />
             <Reading level={health.flicker.level} text={health.flicker.text} />
             <Reading level={health.frozen.level} text={health.frozen.text} />
             <Reading level={health.drift.level} text={health.drift.text} />
           </ul>
-          <div className="text-[11px] text-ink-500">
-            Measured {new Date(health.measured_at).toLocaleString()} over {clock(health.clip_seconds)} of clip.
+          <div className="text-xs text-ink-400">
+            Checked {new Date(health.measured_at).toLocaleString()}.
           </div>
           {showSeam ? (
             <div className="space-y-1.5">
               <SeamPlayer health={health} aspect={scene.aspect_ratio} />
               <button type="button" className="btn-ghost text-xs" onClick={() => setShowSeam(false)}>
-                Hide the seam
+                Hide the join
               </button>
             </div>
           ) : (
             <button type="button" className="btn-ghost text-xs" onClick={() => setShowSeam(true)}>
-              Watch the seam
+              Watch the join
             </button>
           )}
         </>
@@ -200,8 +229,8 @@ export function LoopHealthCard({
           {!clipReady(idx)
             ? "This variation has no clip yet."
             : scene.loop_health_outdated?.[idx]
-              ? "This clip's reading is from an older version of the checks. Measure again to see how it joins."
-              : "Not measured yet, or the clip changed since. Measure now to see how it joins."}
+              ? "This loop was checked with an older version of the check. Check it again to see how it repeats."
+              : "Not checked yet, or the loop has changed since. Check it now to see how it repeats."}
         </div>
       )}
     </div>

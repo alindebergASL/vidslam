@@ -318,7 +318,7 @@ def test_no_loop_point_in_a_clip_that_never_repeats(auth_client):
     out = auth_client.get(f"/api/ambient/{sid}").json()
     assert out["status"] == status
     assert out["loop_point"] is None
-    assert out["loop_point_state"]["found"] is False and "No better loop point" in out["loop_point_state"]["message"]
+    assert out["loop_point_state"]["found"] is False and "Nothing smoother found" in out["loop_point_state"]["message"]
     assert auth_client.post(f"/api/ambient/{sid}/loop-health").status_code == 200
     assert auth_client.get(f"/api/ambient/{sid}").json()["seam_treatment"]["verdict"] == "visible_jump"
 
@@ -636,7 +636,7 @@ def test_find_leaves_a_seamless_clip_whole(auth_client, monkeypatch):
     out = auth_client.get(f"/api/ambient/{sid}").json()
     assert calls == [] and out["loop_point"] is None
     st = out["loop_point_state"]
-    assert st["status"] == "done" and st["found"] is False and "joins seamlessly" in st["message"]
+    assert st["status"] == "done" and st["found"] is False and "already repeats smoothly" in st["message"]
 
 
 def _running_state(sid: int, **extra) -> None:
@@ -727,7 +727,7 @@ def test_find_whose_measurement_fails_again_does_not_search_blind(auth_client, m
     out = auth_client.get(f"/api/ambient/{sid}").json()
     st = out["loop_point_state"]
     assert calls == [] and out["loop_point"] is None
-    assert st["status"] == "failed" and "Couldn't measure the loop clip's join" in st["message"]
+    assert st["status"] == "failed" and "Couldn't check how the loop repeats" in st["message"]
 
 
 def test_the_seam_preview_route_passes_the_stretchs_usable_end(auth_client, monkeypatch, tmp_path):
@@ -887,7 +887,7 @@ def test_find_searches_a_hidden_jump(auth_client, monkeypatch):
     assert auth_client.post(f"/api/ambient/{sid}/find-loop-point").status_code == 202
     st = auth_client.get(f"/api/ambient/{sid}").json()["loop_point_state"]
     assert calls == [1], st
-    assert "joins seamlessly" not in st["message"], st
+    assert "already repeats smoothly" not in st["message"], st
 
 
 def test_find_reads_again_a_seamless_reading_stored_without_raw_ratio(auth_client, monkeypatch):
@@ -916,4 +916,4 @@ def test_find_reads_again_a_seamless_reading_stored_without_raw_ratio(auth_clien
     assert auth_client.post(f"/api/ambient/{sid}/find-loop-point").status_code == 202
     st = auth_client.get(f"/api/ambient/{sid}").json()["loop_point_state"]
     assert calls == [1], st
-    assert "joins seamlessly" not in st["message"], st
+    assert "already repeats smoothly" not in st["message"], st

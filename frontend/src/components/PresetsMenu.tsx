@@ -85,7 +85,6 @@ export function PresetsMenu({
   return (
     <div
       ref={wrapRef}
-      className="relative"
       onKeyDown={(e) => {
         if (e.key === "Escape" && open) {
           e.stopPropagation();
@@ -107,13 +106,13 @@ export function PresetsMenu({
       {open && (
         <div
           id={panelId}
-          className="absolute bottom-full mb-2 left-0 z-20 w-72 max-w-[85vw] card p-2 shadow-xl text-xs"
+          className="absolute bottom-full mb-2 right-0 z-20 w-72 max-w-[85vw] card p-2 shadow-xl text-xs"
         >
           <button
             type="button"
             onClick={saveCurrent}
             disabled={busy}
-            className="w-full text-left px-2 py-1.5 rounded-sm hover:bg-ink-800 focus:bg-ink-800 disabled:opacity-50"
+            className="w-full text-left px-2 py-1.5 pointer-coarse:min-h-11 rounded-sm hover:bg-ink-800 focus:bg-ink-800 disabled:opacity-50"
           >
             {busy ? "Saving…" : "Save current as preset…"}
           </button>
@@ -136,7 +135,7 @@ export function PresetsMenu({
                     title={p.prompt}
                   >
                     <span className="block truncate text-ink-100">{p.name}</span>
-                    <span className="block truncate text-[10px] text-ink-400">
+                    <span className="block truncate text-xs text-ink-400">
                       {p.kind === "image" ? "Image" : "Video"}
                       {p.aspect_ratio ? ` · ${p.aspect_ratio}` : ""}
                       {p.model ? ` · ${p.model}` : ""}
@@ -145,7 +144,7 @@ export function PresetsMenu({
                   <button
                     type="button"
                     onClick={() => remove(p)}
-                    className="px-2 py-1 text-ink-400 hover:text-accent"
+                    className="tap px-2 py-1 pointer-coarse:px-4 text-ink-400 hover:text-accent"
                     aria-label={`Delete preset ${p.name}`}
                     title="Delete preset"
                   >

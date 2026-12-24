@@ -216,13 +216,17 @@ def test_a_finished_story_becomes_a_video(auth_client, calls):  # noqa: F811
     assert _state(auth_client, sid)["blocked"] == sv.RENDER_FIRST
     red, blue = _pictures(auth_client)
     _make(auth_client, sid, [(0, red)], 409)
+    far = lambda: [s["made"] for s in auth_client.get("/api/sound/stories").json()]  # noqa: E731
+    assert far() == [""]
     _render(auth_client, sid)
+    assert far() == ["audio"]
     before = len(_spend_rows())
     st = _state(auth_client, sid)
     assert (st["blocked"], st["video"], st["dark_after_minutes"]) == ("", None, None)
     first, second = [c["index"] for c in st["chapters"]]
     pid = _make(auth_client, sid, [(first, red), (second, blue)])["project_id"]
     assert len(_spend_rows()) == before, "nothing is paid for"
+    assert far() == ["video"]
 
     st = _state(auth_client, sid)
     assert (st["project_id"], st["busy"], st["error"], st["video"]["outdated"]) == (pid, False, "", False)
@@ -431,7 +435,7 @@ def test_a_story_rendered_again_while_it_waits(auth_client, calls, held, monkeyp
         db.close()
     _run(held[0])
     st = _state(auth_client, sid)
-    assert "rendered again while this waited" in st["error"] and not st["busy"]
+    assert "made again while this waited" in st["error"] and not st["busy"]
     assert auth_client.get(f"/api/projects/{pid}").json()["status"] == "failed"
     # A second try that is cancelled doesn't bring the first one's reason back.
     _make(auth_client, sid, [(ch, red)])

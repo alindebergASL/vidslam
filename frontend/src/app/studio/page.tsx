@@ -1159,16 +1159,16 @@ function Studio() {
 
   return (
     <div className="flex flex-col h-screen">
-      {/* On a phone the subtitle wraps to its own line under the title and the button. */}
-      <header className="border-b border-ink-800 px-6 py-4 flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h1 className="text-lg font-semibold shrink-0">Studio</h1>
-        <span className="text-xs text-ink-400 min-w-0 order-last basis-full sm:order-none sm:basis-auto sm:flex-1 sm:ml-2">
-          Browse your cast, generate new images and clips, save them back.
+      {/* On a phone the title, the subtitle and the buttons each take their own line. */}
+      <header className="border-b border-ink-800 px-3 sm:px-6 py-4 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h1 className="text-xl sm:text-2xl leading-7 sm:leading-7 font-semibold tracking-tight shrink-0">Studio</h1>
+        <span className="text-xs text-ink-400 min-w-0 basis-full sm:basis-auto sm:flex-1 sm:ml-2">
+          Make pictures and clips, and save the good ones to your cast.
         </span>
-        <div className="ml-auto flex shrink-0 flex-wrap gap-1">
+        <div className="flex basis-full flex-wrap gap-2 sm:ml-auto sm:basis-auto sm:shrink-0">
           <button
             type="button"
-            className="btn-ghost text-xs"
+            className="btn-ghost text-xs whitespace-nowrap px-3 sm:px-4"
             onClick={() => setUploadingVideo(true)}
             title="Add a video from this device as a clip you can continue or join (its safety check costs a fraction of a cent)"
           >
@@ -1176,7 +1176,7 @@ function Studio() {
           </button>
           <button
             type="button"
-            className="btn-ghost text-xs"
+            className="btn-ghost text-xs whitespace-nowrap px-3 sm:px-4"
             onClick={() => setFraming(true)}
             title="Save a frame of a video from this device as a picture (its safety check costs a fraction of a cent)"
           >
@@ -1185,7 +1185,7 @@ function Studio() {
         </div>
       </header>
 
-      <div className="px-6 pt-4 flex flex-wrap gap-2">
+      <div className="px-3 sm:px-6 pt-4 flex flex-wrap gap-2">
         {VIEWS.map((v) => (
           <button
             key={v.id}
@@ -1406,7 +1406,7 @@ function Studio() {
                     <h2 className="text-sm font-medium text-ink-200">{day}</h2>
                     {selectMode && (
                       <button
-                        className="text-xs text-ink-300 underline"
+                        className="tap text-xs text-ink-300 underline"
                         aria-label={`${all ? "Unselect" : "Select"} everything under ${day}`}
                         onClick={() =>
                           setChecked((cur) => (all ? cur.filter((id) => !ids.includes(id)) : Array.from(new Set([...cur, ...ids]))))
@@ -1905,14 +1905,14 @@ function TileCard({
       {!tile.imageUrl && !tile.videoUrl && (
         <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-ink-400 text-xs p-3 text-center">
           <span title={tile.status}>{statusText || "Preview unavailable"}</span>
-          {failed && job?.error && <span className="text-[10px] line-clamp-4">{job.error}</span>}
+          {failed && job?.error && <span className="text-xs line-clamp-4">{job.error}</span>}
         </div>
       )}
 
       <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2 bg-linear-to-t from-black/85 to-transparent flex items-end gap-1">
         <div className="min-w-0 flex-1">
           <div className="text-xs text-white font-medium truncate">{tile.label}</div>
-          <div className="text-[10px] text-ink-300 truncate">
+          <div className="text-xs text-ink-300 truncate">
             {tile.sub}
             {cost && (
               <span
@@ -1931,7 +1931,7 @@ function TileCard({
             aria-label={job.favorite ? "Unfavorite" : "Favorite"}
             title={job.favorite ? "Unfavorite" : "Favorite"}
             className={clsx(
-              "pointer-events-auto shrink-0 w-6 h-6 rounded-full text-sm leading-none flex items-center justify-center",
+              "pointer-events-auto shrink-0 w-6 h-6 pointer-coarse:size-11 pointer-coarse:-m-2 rounded-full text-sm leading-none flex items-center justify-center",
               job.favorite ? "text-yellow-300" : "text-ink-200 hover:text-white"
             )}
           >
@@ -1992,7 +1992,7 @@ function TileCard({
           {tile.status && tile.status !== "completed" && (
             <div
               className={clsx(
-                "chip text-[10px] py-0.5 bg-ink-900/85",
+                "chip text-xs py-0.5 bg-ink-900/85",
                 failed && "text-red-200 border-red-500/40"
               )}
               title={`Status: ${tile.status}`}
@@ -2001,13 +2001,13 @@ function TileCard({
             </div>
           )}
           {job?.label && (
-            <div className="chip text-[10px] py-0.5 bg-ink-900/85 truncate max-w-full" title={job.label}>
+            <div className="chip text-xs py-0.5 bg-ink-900/85 truncate max-w-full" title={job.label}>
               {job.label}
             </div>
           )}
           {job?.options?.join_note && !selectMode && (
             <div
-              className="chip text-[10px] py-0.5 bg-ink-900/85 text-amber-200 truncate max-w-full"
+              className="chip text-xs py-0.5 bg-ink-900/85 text-amber-200 truncate max-w-full"
               title={job.options.join_note}
             >
               {job.options.join_note}
@@ -2015,7 +2015,7 @@ function TileCard({
           )}
           {ranOn && !selectMode && (
             <div
-              className="chip text-[10px] py-0.5 bg-ink-900/85 truncate max-w-full"
+              className="chip text-xs py-0.5 bg-ink-900/85 truncate max-w-full"
               title={`Picked ${job?.provider_model}. With the reference pictures, Sogni ${
                 job?.status === "failed" ? "tried it" : "made it"
               } with ${job?.ran_on_name}.`}
@@ -2027,7 +2027,7 @@ function TileCard({
             <button
               type="button"
               onClick={onOpenSource}
-              className="pointer-events-auto chip text-[10px] py-0.5 bg-ink-900/85 hover:text-white truncate max-w-full"
+              className="pointer-events-auto chip text-xs py-0.5 bg-ink-900/85 hover:text-white truncate max-w-full"
               title={job?.options?.continues_job_id ? "Show the clip this one continues" : "Show the picture this was made from"}
               aria-label={
                 job?.options?.continues_job_id
@@ -2092,6 +2092,8 @@ function PromptBar({
   // Clips: ask the model for its own sound (shown for models that make sound).
   const [sound, setSound] = useState(true);
   const [sheetOpen, setSheetOpen] = useState(false);
+  // On a phone the bar stays small until there is a prompt or it is opened.
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
   // A model to select once the list for the (possibly new) output kind is
@@ -2283,6 +2285,9 @@ function PromptBar({
     return asset;
   };
 
+  const inUse = Boolean(prompt.trim() || avoid.trim()) || startsFromPicture || uploadOpen || moreOpen;
+  const small = !inUse && !optionsOpen;
+
   return (
     <div
       ref={barRef}
@@ -2293,7 +2298,7 @@ function PromptBar({
           <div className="mb-2 flex flex-wrap gap-1.5 text-xs text-ink-300">
             <span>References:</span>
             {selectedAssets.map((a) => (
-              <span key={a.id} className="chip py-0.5 text-[11px]">
+              <span key={a.id} className="chip py-0.5 text-xs">
                 {a.owner_kind === "avatar" ? "Char" : "Scene"} #{a.id} · {a.asset_type}
               </span>
             ))}
@@ -2305,7 +2310,7 @@ function PromptBar({
 
         {startsFromPicture && firstFrame && (
           <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-ink-300">
-            <span className="chip py-0.5 pl-0.5 pr-1 text-[11px] flex items-center gap-1.5">
+            <span className="chip py-0.5 pl-0.5 pr-1 text-xs flex items-center gap-1.5">
               <img
                 src={firstFrame.thumbUrl}
                 alt=""
@@ -2398,6 +2403,18 @@ function PromptBar({
           >
             {outputKind === "image" ? "Image" : "Video"}
           </button>
+          {!inUse && (
+            <button
+              type="button"
+              onClick={() => setOptionsOpen((v) => !v)}
+              className="chip text-xs sm:hidden"
+              aria-expanded={optionsOpen}
+              aria-controls="studio-options"
+            >
+              Options
+            </button>
+          )}
+          <div id="studio-options" className={clsx("contents", small && "max-sm:hidden")}>
           {outputKind === "video_clip" && (
             <select
               value={clipSeconds}
@@ -2526,6 +2543,7 @@ function PromptBar({
           >
             📎
           </button>
+          </div>
           <AutoTextarea
             ref={promptRef}
             aria-label="Prompt"
@@ -2543,7 +2561,7 @@ function PromptBar({
             }}
           />
           <EnhanceButton
-            className="contents"
+            className={clsx("contents", small && "max-sm:hidden")}
             text={prompt}
             kind={isImage ? "image" : "video"}
             model={model || null}
@@ -2587,7 +2605,7 @@ function PromptBar({
                 placeholder="e.g. text overlays, crowds, cartoon look"
                 className="input text-xs py-1 flex-1 min-w-[12rem]"
               />
-              <span className="text-[11px] text-ink-400 basis-full">
+              <span className="text-xs text-ink-400 basis-full">
                 Your defaults from{" "}
                 <a href="/settings#prompting" className="underline">
                   Settings → Prompting

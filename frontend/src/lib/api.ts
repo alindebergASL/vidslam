@@ -365,6 +365,8 @@ export type RenderPlanShot = {
   reason: string;
   lipsync: boolean;
   cost: number;
+  /** What a new clip of this shot costs, also when the current one is reused. */
+  new_clip_cost: number;
   /** Lip-synced and the voiceover is out of date: only Generate video fixes it, a re-roll would not. */
   needs_new_voiceover?: boolean;
 };
@@ -1906,6 +1908,8 @@ export type SoundStorySummary = {
   actual_cost: number;
   /** What a job is doing while the story is busy: "writer" | "enhance". */
   task: string | null;
+  /** In the list of stories: the furthest finished thing past the script. */
+  made?: "" | "audio" | "video";
   writer: { chapters_done: number; chapters: number; has_outline: boolean; finished: boolean };
   /** Whether the writer's Resume applies (a part-written story). */
   can_resume: boolean;
@@ -2812,6 +2816,7 @@ export const api = {
         project_id: number;
         project_title: string;
         project_mode?: string;
+        aspect_ratio?: string;
         share_token: string;
         created_at: string;
       }[]

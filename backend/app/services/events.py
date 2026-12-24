@@ -157,7 +157,7 @@ def ambient_seam_event(db: Session, project: models.VideoProject, treatment: dic
 
         what = seam_jump_words(treatment)
     emit(db, "ambient_loop", "project", project.id, "needs_look", f"Loop needs a look: {name}",
-         detail=f"{name}: {what}, so it wasn't rendered. Open the scene to blend it or render anyway.",
+         detail=f"{name}: {what}, so the full video wasn't made. Open the scene to smooth it or make it anyway.",
          url=project_url(project), project_id=project.id, severity="warning")
 
 
@@ -206,10 +206,17 @@ def sound_story_url(story: Optional[models.SoundStory]) -> str:
     return f"/sound/stories/{story.id}" if story is not None else ""
 
 
+# The audio's last steps, as the story page says them.
+_STORY_STEPS = {"mastering": "evening out the volume", "encoding MP3": "saving the MP3",
+                "encoding M4A": "saving the M4A", "encoding WAV": "saving the WAV"}
+
+
 def sound_story_event(db: Session, story: models.SoundStory, status: str, *, detail: str = "",
                       error: str = "") -> None:
     """A Sound Studio story being written or enhanced: started | progress |
-    completed | failed | cancelled. No project (spend ref sound_story:<id>)."""
+    completed | failed | cancelled. No project (spend ref sound_story:<id>).
+    `detail` starts with the kind of work (Enhance, Voices, Render); what is
+    shown uses the words of the story page."""
     name = _clip(story.title or f"Story {story.id}", 80)
     what = "Enhance" if (detail or "").startswith("Enhance") else "Story"
     if (detail or "").startswith("Voices"):
@@ -218,17 +225,21 @@ def sound_story_event(db: Session, story: models.SoundStory, status: str, *, det
     if (detail or "").startswith("Render"):
         # The render (services/audio_mix.py): mix, master and export.
         what = "Render"
+    shown = {"Enhance": "The rewrite", "Voices": "Voices", "Render": "The audio"}.get(what, "The writing")
+    if what != "Story":
+        step = (detail or "")[len(what):].lstrip(": ")
+        detail = f"{shown}: {_STORY_STEPS.get(step, step)}" if step else shown
     if status == "completed":
-        done_word = {"Enhance": "Enhance ready", "Voices": "Voices ready",
-                     "Render": "Render ready"}.get(what, "Script ready")
+        done_word = {"Enhance": "Rewrite ready", "Voices": "Voices ready",
+                     "Render": "Audio ready"}.get(what, "Script ready")
         title = f"{done_word}: {name}"
     elif status == "failed":
-        title = f"{what} stopped: {plain_error(error)}"
+        title = f"{shown} stopped: {plain_error(error)}"
         detail = f"{name}: {str(error or '')[:600]}"
     elif status == "cancelled":
         title = f"Cancelled: {name}"
     elif status == "started":
-        doing = {"Enhance": "Enhancing", "Voices": "Generating voices", "Render": "Rendering"}.get(what, "Writing")
+        doing = {"Enhance": "Rewriting", "Voices": "Making the voices", "Render": "Making the audio"}.get(what, "Writing")
         title = f"{doing}: {name}"
     else:
         title = f"{name}: {detail}" if detail else name

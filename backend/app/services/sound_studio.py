@@ -1390,7 +1390,7 @@ def enhance_range(db: Session, story_id: int, gen: str = "") -> None:
     except Exception as e:  # noqa: BLE001
         db.rollback()
         log.exception("sound story %s: enhance failed", story_id)
-        finish("failed", f"Enhance stopped: {str(e)[:300]}. Your text is unchanged.")
+        finish("failed", f"The rewrite stopped: {str(e)[:300]}. Your text is unchanged.")
 
 
 def refused_message(e) -> str:  # noqa: ANN001 — prompting.EnhanceRefused

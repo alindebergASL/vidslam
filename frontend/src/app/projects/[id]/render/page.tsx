@@ -6,8 +6,10 @@ import { AuthGate } from "@/components/AuthGate";
 import { useToast } from "@/components/Toaster";
 import { PublishPanel } from "@/components/PublishPanel";
 import { GenerationProgress } from "@/components/GenerationProgress";
+import { PageHeader } from "@/components/PageHeader";
 import { useEvents } from "@/components/NotificationsProvider";
-import { api, errorText, Project, Render, renderLabel } from "@/lib/api";
+import { api, ApiError, errorText, Project, Render, renderLabel } from "@/lib/api";
+import { versionTime } from "@/lib/labels";
 import { usePoll } from "@/lib/usePoll";
 
 const RENDER_DONE = ["completed", "failed", "cancelled", "expired"];
@@ -32,6 +34,7 @@ function Inner() {
   const [allRenders, setAllRenders] = useState<Render[]>([]);
   const toast = useToast();
 
+  const [missing, setMissing] = useState(false);
   const load = async () => {
     try {
       const [p, rs] = await Promise.all([api.getProject(projectId), api.listRenders(projectId)]);
@@ -49,8 +52,9 @@ function Inner() {
         : null;
       setCompareRender(secondary);
     } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return setMissing(true);
       // One toast for a run of failed ticks (a restart or a blip), not one per tick.
-      toast.error(errorText(e, "Couldn't load the render"), { key: "render-load-error" });
+      toast.error(errorText(e, "Couldn't load the video"), { key: "render-load-error" });
     }
   };
   useEffect(() => {
@@ -75,9 +79,18 @@ function Inner() {
   const poke = usePoll(load, { enabled: running || waiting || kicked, interval: 3000 });
   useEvents({ project_id: projectId }, () => poke());
 
-  if (!project) return <div className="p-8 text-ink-300">Loading…</div>;
+  if (missing) {
+    return (
+      <div className="p-4 sm:p-8 text-ink-300">
+        <p>This project isn&apos;t here any more.</p>
+        <Link href="/projects" className="tap mt-2 underline hover:text-ink-100">Back to projects</Link>
+      </div>
+    );
+  }
+  if (!project) return <div className="p-4 sm:p-8 text-ink-300">Loading…</div>;
 
   const versionOf = (r: Render) => renderLabel(r);
+  const madeAt = (r: Render) => `${versionOf(r)} · ${versionTime(r, allRenders, { withDate: true })}`;
   const canTryOpenings =
     !!render && render.status === "completed" && !render.hook_variant_id && !["ambient_loop", "story_video"].includes(project.mode);
   const otherCompleted = allRenders.filter(
@@ -96,68 +109,72 @@ function Inner() {
       ? `/sound/stories/${project.story_id}`
       : "/projects"
     : `/projects/${projectId}`;
+  const backTo = ambient
+    ? "Back to the scene"
+    : !story
+    ? "Back to the project"
+    : project.story_id
+    ? "Back to the story"
+    : "Back to projects";
 
   return (
     <div className={`p-4 sm:p-8 ${comparing ? "max-w-6xl" : "max-w-3xl"}`}>
-      <Link
-        href={editHref}
-        className="text-xs text-ink-300 hover:text-ink-100"
-      >
-        ← {project.title || "Project"}
-      </Link>
-      <h1 className="text-3xl font-semibold tracking-tight mt-1 mb-2">
-        {render ? versionOf(render) : "Render"}
-        {comparing ? ` vs ${versionOf(compareRender!)}` : ""}
-      </h1>
+      <div className="mb-1">
+        <Link href={editHref} className="tap text-sm text-ink-300 hover:text-ink-100">
+          ← {backTo}
+        </Link>
+      </div>
+      <PageHeader title={project.title || "Untitled"}>
+        {render && (comparing ? `${versionOf(render)} next to ${versionOf(compareRender!)}` : madeAt(render))}
+      </PageHeader>
 
       {allRenders.length > 1 && (
-        <div className="flex flex-wrap items-center gap-2 mb-6">
-          {allRenders.map((r) => {
-            const isCurrent = render?.id === r.id;
-            const isCompare = compareRender?.id === r.id;
-            return (
-              <Link
-                key={r.id}
-                href={`/projects/${projectId}/render?id=${r.id}`}
-                className={`chip ${
-                  isCurrent ? "chip-active" : isCompare ? "border-accent" : ""
-                }`}
-                aria-current={isCurrent ? "page" : undefined}
-              >
-                {versionOf(r)}
-                {/* On the light active chip, ink-400 grey fails contrast;
-                    use the chip's dark ink there. */}
-                <span className={`text-[10px] ${isCurrent ? "text-ink-700" : "text-ink-400"}`}>
-                  {new Date(r.created_at).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                </span>
-                {isCompare && (
-                  <span className="text-[10px] text-accent ml-1">compare</span>
-                )}
-              </Link>
-            );
-          })}
+        <div className="mb-6 space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {allRenders.map((r) => {
+              const isCurrent = render?.id === r.id;
+              const isCompare = compareRender?.id === r.id;
+              return (
+                <Link
+                  key={r.id}
+                  href={`/projects/${projectId}/render?id=${r.id}`}
+                  className={`chip whitespace-nowrap ${
+                    isCurrent ? "chip-active" : isCompare ? "border-accent" : ""
+                  }`}
+                  aria-current={isCurrent ? "page" : undefined}
+                >
+                  {versionOf(r)}
+                  {/* On the light active chip, ink-400 grey fails contrast;
+                      use the chip's dark ink there. */}
+                  <span className={`text-xs ${isCurrent ? "text-ink-700" : "text-ink-400"}`}>
+                    {versionTime(r, allRenders)}
+                  </span>
+                  {isCompare && (
+                    <span className="text-xs text-accent ml-1">compare</span>
+                  )}
+                </Link>
+              );
+            })}
+          </div>
 
           {/* Compare picker — only shows when there's >=1 other completed
               render that isn't already on screen. */}
           {render?.status === "completed" && otherCompleted.length > 0 && (
-            <div className="ml-2 flex items-center gap-2 text-xs">
+            <div className="flex items-center gap-2 text-sm">
               {comparing ? (
                 <Link
                   href={`/projects/${projectId}/render?id=${render!.id}`}
                   className="btn-ghost text-xs"
-                  title="Hide the comparison render"
+                  title="Show only this version"
                 >
                   Stop comparing
                 </Link>
               ) : (
                 <>
-                  <span className="text-ink-400">Compare with</span>
+                  <span className="shrink-0 text-ink-300">Compare with</span>
                   <select
-                    className="input text-xs py-1"
-                    aria-label="Compare with another render"
+                    className="input min-w-0 max-w-72 py-1"
+                    aria-label="Compare with another version"
                     defaultValue=""
                     onChange={(e) => {
                       const id = e.target.value;
@@ -171,10 +188,7 @@ function Inner() {
                     </option>
                     {otherCompleted.map((r) => (
                       <option key={r.id} value={r.id}>
-                        {versionOf(r)} · {new Date(r.created_at).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
+                        {versionOf(r)} · {versionTime(r, allRenders)}
                       </option>
                     ))}
                   </select>
@@ -197,10 +211,10 @@ function Inner() {
       )}
 
       {!render ? (
-        waiting ? null : <div className="card p-6 text-ink-300">No render yet.</div>
+        waiting ? null : <div className="card p-6 text-ink-300">No video yet.</div>
       ) : render.status === "expired" ? (
         <div className="card p-6 text-ink-300">
-          This render expired (its files were removed by the retention policy).
+          This version expired: its files were deleted to save space.
         </div>
       ) : render.status !== "completed" && render.hook_variant_id ? (
         // Another opening (hook lab) has its own progress there.
@@ -216,7 +230,7 @@ function Inner() {
             href={`/projects/${projectId}/hooks?base=${render.hook_base_render_id ?? render.composition_json?.base_render_id ?? ""}`}
             className="btn-ghost text-sm"
           >
-            Open the hook lab
+            See all openings
           </Link>
         </div>
       ) : render.status !== "completed" && story ? (
@@ -284,9 +298,8 @@ function Inner() {
           )}
           {(render.estimated_cost > 0 || render.actual_cost > 0) && (
             <div className="text-xs text-ink-400 mb-3">
-              Cost: actual ${render.actual_cost.toFixed(2)} · estimated $
-              {render.estimated_cost.toFixed(2)}
-              {render.actual_cost === 0 && " (mock mode — nothing billed)"}
+              Cost: ${render.actual_cost.toFixed(2)} (estimated ${render.estimated_cost.toFixed(2)})
+              {render.actual_cost === 0 && ". Nothing was billed."}
             </div>
           )}
           <div className="flex flex-wrap gap-3 items-center">
@@ -295,7 +308,7 @@ function Inner() {
               className="btn-primary"
               download={`avatar-video-${render.id}.mp4`}
             >
-              Download MP4
+              Download video
             </a>
             <button
               className="btn-ghost"
@@ -327,7 +340,7 @@ function Inner() {
               </Link>
             )}
             {story && project.story_id && (
-              <Link href={editHref} className="btn-ghost">
+              <Link href={`/sound/stories/${project.story_id}?step=video`} className="btn-ghost">
                 Change its pictures
               </Link>
             )}
@@ -435,10 +448,10 @@ function ComparePane({
           { r: right, ref: rightRef, label: rightLabel },
         ].map(({ r, ref, label }) => (
           <div key={r.id} className="card overflow-hidden bg-black">
-            <div className="px-3 py-1.5 text-xs text-ink-200 bg-ink-900/80 flex items-center justify-between">
+            <div className="px-3 py-1.5 text-xs text-ink-200 bg-ink-900/80 flex flex-wrap items-center justify-between gap-x-3">
               <span className="font-medium">{label}</span>
               <span className="text-ink-400">
-                {new Date(r.created_at).toLocaleString()}
+                {versionTime(r, [left, right], { withDate: true })}
               </span>
             </div>
             <video
@@ -452,14 +465,14 @@ function ComparePane({
           </div>
         ))}
       </div>
-      <label className="flex items-center gap-2 text-xs text-ink-300 mb-3">
+      <label className="flex items-center gap-2 text-xs text-ink-300 mb-3 pointer-coarse:min-h-11">
         <input
           type="checkbox"
           checked={linked}
           onChange={(e) => setLinked(e.target.checked)}
           className="accent-accent"
         />
-        Linked playback — play / pause / seek on either video mirrors to the other.
+        Linked playback: play, pause or skip in one video and the other follows.
       </label>
     </div>
   );

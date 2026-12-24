@@ -2,6 +2,8 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AuthGate } from "@/components/AuthGate";
+import { PageHeader } from "@/components/PageHeader";
+import { PictureInFrame } from "@/components/PictureInFrame";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/Toaster";
 import { useEvents } from "@/components/NotificationsProvider";
@@ -17,6 +19,14 @@ export default function ProjectsPage() {
 }
 
 type StatusFilter = "all" | "draft" | "in_progress" | "completed" | "failed";
+
+const FILTERS: { id: StatusFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "draft", label: "Draft" },
+  { id: "in_progress", label: "In progress" },
+  { id: "completed", label: "Finished" },
+  { id: "failed", label: "Failed" },
+];
 
 // Project.status spans several lifecycle values; collapse them into the chips
 // the user actually cares about: still being edited, currently rendering,
@@ -70,33 +80,37 @@ function Inner() {
   };
 
   return (
-    <div className="p-8 max-w-6xl">
-      <header className="mb-6 flex items-end justify-between">
-        <h1 className="text-3xl font-semibold tracking-tight">Projects</h1>
-        <Link href="/projects/new" className="btn-primary">
-          + New Project
-        </Link>
-      </header>
+    <div className="p-4 sm:p-8 max-w-6xl">
+      <PageHeader
+        title="Projects"
+        actions={
+          <Link href="/projects/new" className="btn-primary">
+            + New project
+          </Link>
+        }
+      >
+        Every video you are making or have made. Open one to edit it or watch it.
+      </PageHeader>
 
       {loaded && projects.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 mb-5">
-          {(["all", "draft", "in_progress", "completed", "failed"] as StatusFilter[]).map((s) => (
+          {FILTERS.map((f) => (
             <button
-              key={s}
-              onClick={() => setStatusFilter(s)}
-              className={`chip text-xs ${statusFilter === s ? "chip-active" : ""}`}
-              aria-pressed={statusFilter === s}
+              key={f.id}
+              onClick={() => setStatusFilter(f.id)}
+              className={`chip text-xs ${statusFilter === f.id ? "chip-active" : ""}`}
+              aria-pressed={statusFilter === f.id}
             >
-              {s.replace("_", " ")} <span className="text-ink-400 ml-1">{counts[s]}</span>
+              {f.label} <span className="opacity-75">{counts[f.id]}</span>
             </button>
           ))}
-          <div className="ml-auto relative">
+          <div className="relative w-full xl:ml-auto xl:w-72">
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search title, script, CTA…"
+              placeholder="Search titles and scripts"
               aria-label="Search projects"
-              className="input text-sm py-1.5 pl-8 pr-8 w-72"
+              className="input text-sm py-1.5 pl-8 pr-10"
             />
             <span aria-hidden className="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-400 text-xs">
               ⌕
@@ -106,7 +120,7 @@ function Inner() {
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setQuery("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-400 hover:text-ink-100 text-xs"
+                className="absolute inset-y-0 right-0 w-10 text-ink-300 hover:text-ink-100 text-xs"
               >
                 ✕
               </button>
@@ -130,36 +144,30 @@ function Inner() {
       ) : filtered.length === 0 ? (
         <div className="card p-8 text-center">
           <div className="text-sm font-medium">
-            {q ? `No matches for “${query}”` : "Nothing in this bucket"}
+            {q ? `No matches for “${query}”` : "Nothing here"}
           </div>
           <div className="text-xs text-ink-300 mt-1">
             {statusFilter !== "all"
-              ? `Try another status, or clear the “${statusFilter.replace("_", " ")}” filter.`
+              ? `Try another status, or tap “All”.`
               : "Adjust the search to find what you’re looking for."}
           </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filtered.map((p) => (
-            <div key={p.id} className="card overflow-hidden card-hover group relative">
+            <div key={p.id} className="card overflow-hidden card-hover flex flex-col">
               {/* Ambient scenes live in their own section; the storyboard
                   editor would make no sense for them. */}
               <Link href={projectHref(p.id, p.mode)} className="block">
                 <div className="h-36 bg-ink-800 overflow-hidden flex items-center justify-center">
                   {p.latest_render_id ? (
-                    <img
-                      src={api.renderThumb(p.latest_render_id)}
-                      alt=""
-                      aria-hidden
-                      loading="lazy"
-                      className="h-full w-full object-cover"
-                    />
+                    <PictureInFrame url={api.renderThumb(p.latest_render_id)} />
                   ) : (
                     <span className="text-xs text-ink-400">No video yet</span>
                   )}
                 </div>
-                <div className="p-4">
-                <div className="text-sm font-medium pr-6">{p.title || "Untitled"}</div>
+                <div className="p-4 pb-2">
+                <div className="text-sm font-medium">{p.title || "Untitled"}</div>
                 <div className="text-xs text-ink-300 mt-1">
                   {p.mode === "ambient_loop" ? (
                     <span className="text-iris-soft">∿ Ambient scene</span>
@@ -171,13 +179,10 @@ function Inner() {
                 <StatusBadge status={p.status} className="mt-3" />
                 </div>
               </Link>
-              {/* Always-visible icon buttons (touch-friendly); aria-labels
-                  give screen readers something to announce beyond the glyph. */}
-              <div className="absolute top-2 right-2 flex items-center gap-2 rounded-md bg-black/60 px-2 py-1 opacity-80 md:opacity-0 md:group-hover:opacity-100 focus-within:opacity-100 transition">
+              <div className="mt-auto flex justify-end px-2 pb-2">
                 {p.mode !== "ambient_loop" && p.mode !== "story_video" && (
                 <button
-                  className="text-ink-400 hover:text-ink-100 text-xs"
-                  title="Duplicate project"
+                  className="tap px-2 py-1 text-xs text-ink-300 hover:text-ink-100"
                   aria-label={`Duplicate project "${p.title || "Untitled"}"`}
                   onClick={async () => {
                     try {
@@ -188,12 +193,11 @@ function Inner() {
                     }
                   }}
                 >
-                  ⧉
+                  Duplicate
                 </button>
                 )}
                 <button
-                  className="text-ink-400 hover:text-accent text-xs"
-                  title="Delete project"
+                  className="tap px-2 py-1 text-xs text-ink-300 hover:text-red-300"
                   aria-label={`Delete project "${p.title || "Untitled"}"`}
                   onClick={async () => {
                     if (
@@ -211,7 +215,7 @@ function Inner() {
                     }
                   }}
                 >
-                  ✕
+                  Delete
                 </button>
               </div>
             </div>

@@ -1,6 +1,7 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { AuthGate } from "@/components/AuthGate";
+import { PageHeader } from "@/components/PageHeader";
 import { IMAGE_ACCEPT } from "@/components/Dropzone";
 import { api, BrandKit } from "@/lib/api";
 
@@ -28,21 +29,20 @@ function Inner() {
   }, []);
 
   return (
-    <div className="p-8 max-w-5xl">
-      <header className="mb-6 flex items-end justify-between">
-        <div>
-          <h1 className="text-3xl font-semibold tracking-tight">Brand Kits</h1>
-          <p className="text-ink-300 mt-1">
-            Reusable logo, colors, and defaults applied to a project&apos;s end card.
-          </p>
-        </div>
-        <button className="btn-primary" onClick={() => setCreating(true)}>
-          + New Brand Kit
-        </button>
-      </header>
+    <div className="p-4 sm:p-8 max-w-5xl">
+      <PageHeader
+        title="Brand kits"
+        actions={
+          <button className="btn-primary" onClick={() => setCreating(true)}>
+            + New brand kit
+          </button>
+        }
+      >
+        Your logo and colors, saved once and used on the closing screen of your videos.
+      </PageHeader>
 
       {!loaded ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-hidden>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4" aria-hidden>
           {Array.from({ length: 2 }).map((_, i) => (
             <div key={i} className="card p-4 space-y-3">
               <div className="h-4 skeleton w-1/3" />
@@ -56,16 +56,15 @@ function Inner() {
           <div className="text-3xl mb-2">◆</div>
           <div className="text-base font-medium mb-1">No brand kits yet</div>
           <div className="text-xs text-ink-300 max-w-md mx-auto">
-            A brand kit saves a logo + colors + default CTA/disclosure once and
-            applies them to a project&apos;s end card and caption color, so every
-            video on the same brand looks consistent.
+            Save a logo, colors and an “AI-made” note once, and every video that uses the
+            kit looks the same.
           </div>
-          <div className="text-[11px] text-ink-400 mt-3">
-            Click <em>+ New Brand Kit</em> at the top to build one.
+          <div className="text-xs text-ink-400 mt-3">
+            Tap <em>+ New brand kit</em> at the top to make one.
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {kits.map((k) => (
             <BrandCard key={k.id} kit={k} onChange={reload} />
           ))}
@@ -75,10 +74,10 @@ function Inner() {
       {creating && (
         <div className="fixed inset-0 z-30 bg-black/60 flex items-center justify-center p-4">
           <div className="card w-full max-w-sm p-6 space-y-4">
-            <div className="text-lg font-semibold">New Brand Kit</div>
+            <div className="text-lg font-semibold">New brand kit</div>
             <div>
-              <label className="label">Name</label>
-              <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
+              <label className="label" htmlFor="new-brand-name">Name</label>
+              <input id="new-brand-name" className="input" value={name} onChange={(e) => setName(e.target.value)} />
             </div>
             <div className="flex justify-end gap-2">
               <button className="btn-ghost" onClick={() => setCreating(false)}>
@@ -125,7 +124,8 @@ function BrandCard({ kit, onChange }: { kit: BrandKit; onChange: () => void }) {
           onBlur={() => save({ name: k.name })}
         />
         <button
-          className="text-ink-400 hover:text-accent text-xs"
+          className="tap px-2 -mr-2 text-ink-300 hover:text-red-300 text-xs"
+          aria-label={`Delete brand kit "${k.name}"`}
           onClick={async () => {
             if (!window.confirm(`Delete brand kit "${k.name}"?`)) return;
             await api.deleteBrandKit(k.id);
@@ -149,33 +149,35 @@ function BrandCard({ kit, onChange }: { kit: BrandKit; onChange: () => void }) {
           />
         )}
         <div className="text-sm font-semibold" style={{ color: k.end_card_text_color }}>
-          {k.default_cta_text || "Your CTA here"}
+          {k.default_cta_text || "Your closing line here"}
         </div>
       </div>
 
       <div className="grid grid-cols-3 gap-2 mb-3">
         <ColorField label="Primary" value={k.primary_color} onChange={(v) => save({ primary_color: v })} />
-        <ColorField label="Card bg" value={k.end_card_bg_color} onChange={(v) => save({ end_card_bg_color: v })} />
-        <ColorField label="Card text" value={k.end_card_text_color} onChange={(v) => save({ end_card_text_color: v })} />
+        <ColorField label="Background" value={k.end_card_bg_color} onChange={(v) => save({ end_card_bg_color: v })} />
+        <ColorField label="Text" value={k.end_card_text_color} onChange={(v) => save({ end_card_text_color: v })} />
       </div>
 
       <div className="space-y-2">
         <div>
-          <label className="label" htmlFor={`bk-${k.id}-cta`}>Default CTA</label>
+          <label className="label" htmlFor={`bk-${k.id}-cta`}>Closing line</label>
           <input
             id={`bk-${k.id}-cta`}
-            aria-label="Default CTA"
             className="input"
             value={k.default_cta_text}
             onChange={(e) => setK({ ...k, default_cta_text: e.target.value })}
             onBlur={() => save({ default_cta_text: k.default_cta_text })}
           />
+          <p className="mt-1 text-xs text-ink-400">
+            Filled in for you when you pick this kit on New project, where you can change or clear it. Videos you
+            already have stay as they are.
+          </p>
         </div>
         <div>
-          <label className="label" htmlFor={`bk-${k.id}-disclosure`}>Default disclosure</label>
+          <label className="label" htmlFor={`bk-${k.id}-disclosure`}>“AI-made” note</label>
           <input
             id={`bk-${k.id}-disclosure`}
-            aria-label="Default disclosure"
             className="input"
             value={k.default_disclosure_text}
             onChange={(e) => setK({ ...k, default_disclosure_text: e.target.value })}
@@ -212,19 +214,20 @@ function ColorField({
   value: string;
   onChange: (v: string) => void;
 }) {
+  const id = useId();
   return (
     <div>
-      <label className="label" htmlFor={`color-${label.replace(/\s+/g, "-").toLowerCase()}`}>{label}</label>
+      <label className="label" htmlFor={id}>{label}</label>
       <div className="flex items-center gap-1">
         <input
-          id={`color-${label.replace(/\s+/g, "-").toLowerCase()}`}
+          id={id}
           aria-label={`${label} color`}
           type="color"
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          className="w-8 h-8 rounded-sm bg-transparent border border-ink-700 cursor-pointer"
+          className="w-8 h-8 pointer-coarse:w-11 pointer-coarse:h-11 rounded-sm bg-transparent border border-ink-700 cursor-pointer"
         />
-        <span className="text-[10px] text-ink-400">{value}</span>
+        <span className="text-xs text-ink-400">{value}</span>
       </div>
     </div>
   );

@@ -45,15 +45,15 @@ _DONE = ("completed", "failed", "cancelled", "expired")
 DARK_STYLES = ("sleep", "whisper", "meditation", "asmr")
 DARK_AFTER_MINUTES = 10
 
-RENDER_FIRST = "Render the story first, then make its video."
-OUT_OF_DATE = "The story changed since it was rendered. Render it again, then make its video."
+RENDER_FIRST = "Make the story's audio first, then its video."
+OUT_OF_DATE = "The story changed since its audio was made. Make the audio again, then the video."
 BUSY = "This story is busy; wait or cancel first."
-FILE_GONE = "The story's rendered file is gone. Render it again, then make its video."
+FILE_GONE = "The story's audio file is gone. Make the audio again, then the video."
 ALREADY = "This video is already being made."
 NO_PICTURE = "Choose at least one picture."
 PICTURE_GONE = "A picture you chose isn't there any more. Choose another one."
 STORY_GONE = "The story was deleted before its video was made."
-RENDERED_AGAIN = "The story was rendered again since this page was opened. Check the pictures, then make the video."
+RENDERED_AGAIN = "The story's audio was made again since this page was opened. Check the pictures, then make the video."
 STOPPED = "It stopped unexpectedly; make it again."
 
 # What a cancelled or killed job left in the project's folder is deleted
@@ -224,6 +224,17 @@ def _newest(db: Session, project_id: int, *status: str) -> Optional[models.Rende
     R = models.Render
     q = db.query(R).filter(R.project_id == project_id)
     return (q.filter(R.status.in_(status)) if status else q).order_by(R.id.desc()).first()
+
+
+def made(db: Session, story_ids: list[int]) -> dict[int, str]:
+    """How far each story got, for the list of stories: "video", "audio" or
+    absent. Finished files, whether or not the story changed since."""
+    S, P, R = models.SoundRender, models.VideoProject, models.Render
+    out = {i: "audio" for (i,) in db.query(S.story_id).filter(
+        S.story_id.in_(story_ids), S.status == "completed").distinct()}
+    out.update({i: "video" for (i,) in db.query(P.story_id).join(R, R.project_id == P.id).filter(
+        P.story_id.in_(story_ids), R.status == "completed").distinct()})
+    return out
 
 
 def state(db: Session, story: models.SoundStory) -> dict:
@@ -454,7 +465,7 @@ def render(db: Session, project_id: int) -> Optional[models.Render]:
             raise Refused(STORY_GONE)
         source, audio, facts = _source(db, story)
         if source.id != cfg.get("sound_render_id"):
-            raise Refused("The story was rendered again while this waited. Make its video again.")
+            raise Refused("The story's audio was made again while this waited. Make its video again.")
         pictures = {p["file"]: given / p["file"] for p in cfg.get("pictures") or []}
         if not pictures or not all(p.is_file() for p in pictures.values()):
             raise Refused(PICTURE_GONE)

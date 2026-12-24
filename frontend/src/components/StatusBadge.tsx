@@ -17,9 +17,9 @@ export function StatusBadge({
       : "bg-amber-500/20 text-amber-300 border-amber-500/40";
   return (
     <span
-      className={`inline-flex items-center gap-2 rounded-full border px-2.5 py-0.5 text-xs ${tone} ${className}`}
+      className={`inline-flex items-center gap-2 rounded-full border px-2.5 py-0.5 text-xs whitespace-nowrap ${tone} ${className}`}
     >
-      <span className="w-1.5 h-1.5 rounded-full bg-current" />
+      <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-current" aria-hidden />
       {statusLabel(status)}
     </span>
   );

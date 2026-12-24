@@ -115,7 +115,7 @@ def _enqueue_generation(db: Session, project: models.VideoProject, *args,
     )
     db.commit()
     if not claimed:
-        raise HTTPException(409, "scene is already generating")
+        raise HTTPException(409, "This scene is already being made")
     try:
         # The job consumes the token before it starts: a cancel while it is
         # queued (or a newer claim) makes it a no-op.
@@ -197,7 +197,7 @@ def batch_create(body: AmbientBatchRequest, db: Session = Depends(get_db)) -> di
     optionally render) them one after another in a single background job."""
     unknown = [p for p in body.presets if p not in svc._PRESET_BY_ID or p == "custom"]
     if unknown:
-        raise HTTPException(422, f"unknown or custom presets: {', '.join(unknown)}")
+        raise HTTPException(422, f"These scenes can't be made this way: {', '.join(unknown)}")
     created = []
     total = 0.0
 
@@ -326,7 +326,7 @@ def update_scene(scene_id: int, body: AmbientUpdate, request: Request, discard_l
     when clips are already made, unless discard_loop=true."""
     project = _get_scene(db, scene_id)
     if project.status == "generating":
-        raise HTTPException(409, "scene is generating; wait or cancel first")
+        raise HTTPException(409, "This scene is being made right now. Wait until it's done, or cancel it first.")
     _check_scene(body.config)
     try:
         project = svc.update_scene(db, project, body, allow_rewrite=_generation_token(request),
@@ -347,7 +347,7 @@ def generate_loop(
 ) -> dict:
     project = _get_scene(db, scene_id)
     if project.status == "generating":
-        raise HTTPException(409, "scene is already generating")
+        raise HTTPException(409, "This scene is already being made")
     _require_a_description(project, picture=False)
     _check_scene_prompts(project, loop=True)
     _require_openrouter_headroom(project)
@@ -362,11 +362,11 @@ def resume_loop(scene_id: int, db: Session = Depends(get_db)) -> dict:
     finished clips and takes are kept. (generate-loop starts over.)"""
     project = _get_scene(db, scene_id)
     if project.status == "generating":
-        raise HTTPException(409, "scene is already generating")
+        raise HTTPException(409, "This scene is already being made")
     cfg = svc._config_of(project)
     info = svc.resume_info(project, cfg)
     if info is None:
-        raise HTTPException(409, "this scene has no failed loop to resume; generate the loop instead")
+        raise HTTPException(409, "This scene has no failed loop to carry on with. Make the loop instead.")
     chain = (project.ambient_config_json or {}).get(svc._CHAIN_KEY) or {}
     _check_scene_prompts(project, loop=True,
                          clip_prompts=[s.prompt or "" for s in svc.clip_shots(project)])
@@ -384,7 +384,7 @@ def _bed_busy(project: models.VideoProject, what: str) -> None:
     """A generation makes (and overwrites) the beds itself: a second paid
     call now would race it for the same file."""
     if project.status == "generating":
-        raise HTTPException(409, f"the scene is generating; make the {what} again when it's done")
+        raise HTTPException(409, f"This scene is being made right now. Make the {what} again when it's done.")
 
 
 @router.post("/{scene_id}/music", dependencies=[Depends(rate_limit("generation")), Depends(budget_guard)])
@@ -396,7 +396,7 @@ def regenerate_music(scene_id: int, db: Session = Depends(get_db)) -> AmbientOut
     cfg = svc._config_of(project)
     prompt = svc.resolve_music_prompt(cfg)
     if not prompt:
-        raise HTTPException(409, "music mood is 'none'")
+        raise HTTPException(409, "This scene has no music. Pick a mood in Settings first.")
     try:
         svc.generate_music_bed(db, project, cfg, prompt)
     except UnsafeScriptError as e:  # refused by the checks (minors, word filter, clean mode) or the check
@@ -412,7 +412,7 @@ def regenerate_sound(scene_id: int, db: Session = Depends(get_db)) -> AmbientOut
     _bed_busy(project, "nature sound")
     cfg = svc._config_of(project)
     if not svc.resolve_sound_prompt(cfg):
-        raise HTTPException(409, "nature sound is off for this scene")
+        raise HTTPException(409, "Nature sound is off for this scene. Pick a sound in Settings first.")
     try:
         svc.generate_sound_bed(db, project, cfg)
     except UnsafeScriptError as e:  # refused by the checks (minors, word filter, clean mode) or the check
@@ -427,7 +427,7 @@ def sound_file(scene_id: int, db: Session = Depends(get_db)) -> FileResponse:
     project = _get_scene(db, scene_id)
     path = svc.sound_path(project)
     if not path.exists():
-        raise HTTPException(404, "no nature sound yet")
+        raise HTTPException(404, "There is no nature sound yet")
     return FileResponse(path, media_type="audio/mpeg")
 
 
@@ -436,7 +436,7 @@ def sound_file(scene_id: int, db: Session = Depends(get_db)) -> FileResponse:
 
 def _picture_busy(project: models.VideoProject) -> None:
     if project.status == "generating":
-        raise HTTPException(409, "the loop is generating; change the picture when it's done")
+        raise HTTPException(409, "The loop is being made right now. Change the picture when it's done.")
 
 
 # Every picture change needs a new loop: when clips are already made it is
@@ -521,7 +521,7 @@ def clear_picture(scene_id: int, discard_loop: bool = False, db: Session = Depen
 def picture_file(scene_id: int, db: Session = Depends(get_db)) -> FileResponse:
     project = _get_scene(db, scene_id)
     if not svc.has_picture(project):
-        raise HTTPException(404, "this scene has no picture")
+        raise HTTPException(404, "This scene has no picture")
     return FileResponse(svc.picture_path(project), media_type="image/png")
 
 
@@ -543,10 +543,10 @@ def render_scene(scene_id: int, accept_seam: bool = False, db: Session = Depends
     too: a visible jump it finds that nobody accepted stops the render."""
     project = _get_scene(db, scene_id)
     if project.status == "generating":
-        raise HTTPException(409, "scene is already generating")
+        raise HTTPException(409, "This scene is already being made")
     shot = svc._loop_shot(project)
     if shot is None or not shot.clip_path or not Path(shot.clip_path).exists():
-        raise HTTPException(409, "generate the loop clip first")
+        raise HTTPException(409, "Make the loop first")
     from ..services import loop_health
 
     cfg = svc._config_of(project)
@@ -567,7 +567,7 @@ def render_scene(scene_id: int, accept_seam: bool = False, db: Session = Depends
         # long): the render can't know whether the loop jumps. Ask.
         raise HTTPException(409, {
             "code": "seam_unmeasured",
-            "message": "The loop's join couldn't be measured, so it may jump.",
+            "message": "How the loop repeats couldn't be measured, so it may jump.",
             "blend_seconds": treatment["blend_seconds"],
         })
     if not accept_seam and svc.seam_needs_a_look(project, treatment):
@@ -577,7 +577,7 @@ def render_scene(scene_id: int, accept_seam: bool = False, db: Session = Depends
             "code": "seam_jump",
             # Names the clip (a variation can jump while the loop clip is clean).
             "message": (lambda w: w[:1].upper() + w[1:])(svc.seam_jump_words(treatment))
-            + ", and the blend won't hide it.",
+            + ", and smoothing won't hide it.",
             "clip": treatment.get("clip") or 0,
             "ratio": treatment["ratio"],
             "blend_seconds": treatment["blend_seconds"],
@@ -602,7 +602,7 @@ def render_scene(scene_id: int, accept_seam: bool = False, db: Session = Depends
     )
     db.commit()
     if not claimed:
-        raise HTTPException(409, "scene is already generating")
+        raise HTTPException(409, "This scene is already being made")
     try:
         # The job consumes the token before rendering: cancelled while
         # queued (or replaced by a newer claim) → it does nothing.
@@ -640,15 +640,15 @@ def measure_loop_health(scene_id: int, db: Session = Depends(get_db)) -> LoopHea
 
     project = _get_scene(db, scene_id)
     if project.status == "generating":
-        raise HTTPException(409, "The loop is still being made. Measure it once it's ready.")
+        raise HTTPException(409, "The loop is still being made. Check it once it's ready.")
     shots = [s for s in loop_health.clip_shots(project)
              if s.clip_path and s.status == "completed" and Path(s.clip_path).is_file()]
     if not shots:
-        raise HTTPException(409, "There's no loop clip to measure yet. Generate the loop first.")
+        raise HTTPException(409, "There's no loop to check yet. Make the loop first.")
     got = loop_health.measure_scene(db, project, force=True)
     if not got:
-        raise HTTPException(502, "Couldn't measure the loop clip (the file may be damaged). Try again, "
-                                 "or regenerate the loop.")
+        raise HTTPException(502, "Couldn't check the loop (the file may be damaged). Try again, "
+                                 "or make the loop again.")
     db.refresh(project)
     return _health_result(project)
 
@@ -665,21 +665,21 @@ def find_loop_point(scene_id: int, db: Session = Depends(get_db)) -> dict:
     loop_point_state)."""
     project = _get_scene(db, scene_id)
     if project.status == "generating":
-        raise HTTPException(409, "The scene is busy (making the loop or rendering). Look for a loop point once it's done.")
+        raise HTTPException(409, "This scene is being made right now. Look for a smoother repeat once it's done.")
     cfg = svc._config_of(project)
     if cfg.source != "video":
-        raise HTTPException(409, "A Still + drift loop is seamless by construction: there's no loop point to find.")
+        raise HTTPException(409, "A slow-moving picture already repeats smoothly: there's nothing to look for.")
     if not svc.loop_point_applies(project):
-        raise HTTPException(409, "Loop points apply to single-clip scenes for now; variations loop whole clips.")
+        raise HTTPException(409, "This works for single-clip scenes for now; variations play their whole clips.")
     shot = svc._loop_shot(project)
     if shot is None or not shot.clip_path or shot.status != "completed" or not Path(shot.clip_path).is_file():
-        raise HTTPException(409, "There's no loop clip yet. Generate the loop first.")
+        raise HTTPException(409, "There's no loop yet. Make the loop first.")
     if not svc.claim_loop_point_search(db, project):
-        raise HTTPException(409, "Already looking for a loop point.")
+        raise HTTPException(409, "Already looking for a smoother repeat.")
     try:
         job_id = enqueue(find_loop_point_job, scene_id)
     except Exception:
-        svc.release_loop_point_search(db, project, "Couldn't start the search; try again.")
+        svc.release_loop_point_search(db, project, "Couldn't start the search. Try again.")
         raise
     # While it waits behind other work its queue entry says it's alive (a
     # second click is turned away, not queued again).
@@ -693,7 +693,7 @@ def use_whole_clip(scene_id: int, db: Session = Depends(get_db)) -> AmbientOut:
     switches it back on)."""
     project = _get_scene(db, scene_id)
     if project.status == "generating":
-        raise HTTPException(409, "The scene is busy. Try again once it's done.")
+        raise HTTPException(409, "This scene is being made right now. Try again once it's done.")
     svc.use_whole_clip(db, project, True)
     db.refresh(project)
     return svc.to_out(db, project)
@@ -709,9 +709,9 @@ def seam_preview(scene_id: int, shot_id: Optional[int] = None, db: Session = Dep
     shots = loop_health.clip_shots(project)
     shot = next((s for s in shots if s.id == shot_id), None) if shot_id is not None else (shots[0] if shots else None)
     if shot is None:
-        raise HTTPException(404, "no such loop clip in this scene")
+        raise HTTPException(404, "This scene has no such clip")
     if not shot.clip_path or shot.status != "completed" or not Path(shot.clip_path).is_file():
-        raise HTTPException(404, "this loop has no clip yet")
+        raise HTTPException(404, "This loop has no clip yet")
     # The found loop stretch plays as the render makes it (its join,
     # dissolved); otherwise the raw clip's own join.
     loop_shot = svc._loop_shot(project)

@@ -168,7 +168,7 @@ export function GenerationProgress({
                 >
                   {stage.label}
                 </div>
-                {isCurrent && <div className="text-[10px] text-ink-400 mt-0.5">{stage.hint}</div>}
+                {isCurrent && <div className="text-xs text-ink-400 mt-0.5">{stage.hint}</div>}
               </div>
             </div>
           );
@@ -213,7 +213,7 @@ export function GenerationProgress({
             <button className="btn-primary text-xs disabled:opacity-50" onClick={retry} disabled={retrying}>
               {retrying ? "Retrying…" : cancelled ? "Resume" : "Retry"}
             </button>
-            <span className="text-[11px] text-ink-400">
+            <span className="text-xs text-ink-400">
               {cancelled
                 ? "Carries on from here: finished clips and the voiceover are reused, clips still being made are waited for (not paid for twice), and only missing or edited shots are generated."
                 : "Finished clips and an unchanged voiceover are reused. Only failed, missing or edited shots are generated."}

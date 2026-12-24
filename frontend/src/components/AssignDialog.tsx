@@ -182,7 +182,7 @@ export function AssignDialog({
           </select>
         </div>
         {slot === "hero" && (
-          <p className="text-[11px] text-ink-400">
+          <p className="text-xs text-ink-400">
             The main picture is the face/look used for generation. Any current main picture moves to the reference slot.
           </p>
         )}

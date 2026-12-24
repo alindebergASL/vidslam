@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog } from "@/components/Dialog";
+import type { Made } from "@/lib/storySteps";
 import { useToast } from "@/components/Toaster";
 import { cueKindLabel, fmtMinutes, isBusy } from "@/components/sound/shared";
 import {
@@ -31,17 +32,17 @@ const STEP_LABEL: Record<string, string> = {
   queued: "Waiting to start…",
   planning: "Getting ready…",
   measuring: "Measuring the loudness…",
-  mastering: "Mastering…",
-  checking: "Checking the master…",
+  mastering: "Evening out the volume…",
+  checking: "Checking the result…",
   "encoding M4A": "Making the M4A…",
   "encoding MP3": "Making the MP3…",
   "encoding WAV": "Making the WAV…",
 };
 
 function stepLabel(step: string, chapter: number): string {
-  if (step === "mixing") return chapter ? `Mixing chapter ${chapter}…` : "Mixing…";
+  if (step === "mixing") return chapter ? `Putting chapter ${chapter} together…` : "Putting it together…";
   if (step.startsWith("encoding chapter")) return "Making the chapter files…";
-  return STEP_LABEL[step] ?? "Rendering…";
+  return STEP_LABEL[step] ?? "Making the audio…";
 }
 
 /** The file's name when saved, with its extension: "<story>.<ext>" or
@@ -59,7 +60,7 @@ function downloadHref(f: StoryRenderFile): string {
 }
 
 /**
- * The finished story: Render mixes the clips already made, evens the volume
+ * The finished story: it mixes the clips already made, evens the volume
  * out for the style and exports M4A and MP3 with chapter markers (WAV and a
  * file per chapter on request). Free: no voice or sound is made again. Shows
  * what blocks a render (each linked to its clip), warnings and the disk it
@@ -71,11 +72,17 @@ export function RenderPanel({
   story,
   dirty,
   onChanged,
+  onMade,
+  onShowClip,
 }: {
   story: SoundStory;
   /** Unsaved edits in the editor: nothing is rendered from them. */
   dirty: boolean;
   onChanged: () => void;
+  /** Whether the audio is finished, for the steps. */
+  onMade: (m: Made) => void;
+  /** Go to a clip that isn't ready (it is on another step). */
+  onShowClip: (key: string) => void;
 }) {
   const toast = useToast();
   const [wav, setWav] = useState(false);
@@ -157,13 +164,11 @@ export function RenderPanel({
     void el.play().catch(() => {});
   };
 
-  const goToClip = (key: string) => {
-    const el = document.getElementById(`clip-${key}`);
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
-    else toast.info("Show every chapter in the clip list to see this clip.");
-  };
-
   const done = data?.render ?? null;
+  const made: Made | undefined = !data ? undefined : rendering ? "busy" : !done ? "" : done.outdated ? "old" : "ready";
+  useEffect(() => {
+    if (made !== undefined) onMade(made);
+  }, [made, onMade]);
   const last = data?.last ?? null;
   const stopped = last && last.id !== done?.id && (last.status === "failed" || last.status === "cancelled") ? last : null;
   const m4a = done?.files.find((f) => f.format === "m4a") ?? null;
@@ -171,30 +176,30 @@ export function RenderPanel({
   const pctShown = live?.step === "mixing" ? Math.max(pct, 3) : live?.step && live.step !== "planning" ? 100 : 3;
 
   return (
-    <section className="card p-3 mb-4" aria-labelledby="render-h">
+    <section className="card p-3" aria-labelledby="render-h">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 id="render-h" className="text-sm font-semibold">
-            Render
+            Finished audio
           </h2>
           <p className="text-xs text-ink-400">
-            Mixes the clips already made, evens the volume out for the style and makes M4A and MP3 files with chapters.
+            Puts the voices, sounds and music together, with an even volume, into files you can listen to and download.
             Free.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <label className="text-xs inline-flex items-center gap-1">
+          <label className="tap text-xs inline-flex items-center gap-2">
             <input type="checkbox" checked={wav} disabled={locked} onChange={(e) => setWav(e.target.checked)} />
-            WAV too
+            Also a WAV (very large)
           </label>
-          <label className="text-xs inline-flex items-center gap-1">
+          <label className="tap text-xs inline-flex items-center gap-2">
             <input
               type="checkbox"
               checked={perChapter}
               disabled={locked}
               onChange={(e) => setPerChapter(e.target.checked)}
             />
-            A file per chapter
+            Also a file per chapter
           </label>
           {rendering ? (
             <button type="button" className="btn-ghost" disabled={busy === "cancel"} onClick={cancel}>
@@ -208,7 +213,7 @@ export function RenderPanel({
               onClick={askRender}
               title={est?.blocked || undefined}
             >
-              {busy === "render" ? "Starting…" : done ? "Render again ($0)" : "Render ($0)"}
+              {busy === "render" ? "Starting…" : done ? "Make it again ($0)" : "Make the audio ($0)"}
             </button>
           )}
         </div>
@@ -219,12 +224,12 @@ export function RenderPanel({
           {est.blockers.length > 0 && (
             <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-200">
               <p>
-                {est.blockers.length} clip{est.blockers.length === 1 ? " isn't" : "s aren't"} ready to render:
+                {est.blockers.length} clip{est.blockers.length === 1 ? " isn't" : "s aren't"} ready yet:
               </p>
               <ul className="mt-1 flex flex-col gap-0.5">
                 {est.blockers.slice(0, 8).map((b) => (
                   <li key={b.key}>
-                    <button type="button" className="underline text-left" onClick={() => goToClip(b.key)}>
+                    <button type="button" className="tap underline text-left" onClick={() => onShowClip(b.key)}>
                       {b.lines.length ? `line ${b.lines[0]}` : `the story's ${cueKindLabel(b.kind).toLowerCase()}`}
                       {b.speaker ? ` (${b.speaker})` : b.lines.length ? ` (${cueKindLabel(b.kind).toLowerCase()})` : ""}
                     </button>
@@ -233,6 +238,7 @@ export function RenderPanel({
                 ))}
                 {est.blockers.length > 8 && <li>…and {est.blockers.length - 8} more</li>}
               </ul>
+              <p className="mt-1">Make them on the Voices step.</p>
             </div>
           )}
           {est.blockers.length === 0 && est.blocked && (
@@ -251,7 +257,7 @@ export function RenderPanel({
               {est.flagged_used === 1 ? "it is" : "they are"}.
             </p>
           )}
-          {est.duration > 0 && (
+          {est.duration > 0 && (!done || done.outdated || !est.disk.ok || wav || perChapter) && (
             <p className="text-ink-400">
               About {fmtMinutes(est.duration)}, {est.chapters} chapter{est.chapters === 1 ? "" : "s"} · M4A about{" "}
               {fmtBytes(est.sizes.m4a)}, MP3 about {fmtBytes(est.sizes.mp3)}
@@ -269,7 +275,7 @@ export function RenderPanel({
         <div className="mt-3" aria-live="polite">
           <div className="flex justify-between text-xs text-ink-300">
             <span>{stepLabel(live?.step ?? "", live?.chapter ?? 0)}</span>
-            <span className="text-ink-400">Cancel stops it at once; rendering again is free.</span>
+            <span className="text-ink-400">You can leave this page. Making it again is free.</span>
           </div>
           <div className="mt-1 h-2 rounded bg-ink-800 overflow-hidden">
             <div className="h-full bg-violet-500 transition-all" style={{ width: `${pctShown}%` }} />
@@ -279,7 +285,7 @@ export function RenderPanel({
 
       {stopped && !rendering && (
         <p className="mt-2 text-xs text-ink-300">
-          The last render {stopped.status === "cancelled" ? "was cancelled" : "stopped"}
+          The last try {stopped.status === "cancelled" ? "was cancelled" : "stopped"}
           {stopped.error ? `: ${stopped.error}` : "."}
         </p>
       )}
@@ -288,28 +294,32 @@ export function RenderPanel({
         <div className="mt-3 border-t border-ink-800 pt-3">
           {done.outdated && (
             <p className="mb-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
-              Out of date: the clips or settings changed since this render. Render again to hear them.
+              The story changed since this audio was made. Make it again to hear the changes.
             </p>
           )}
           <div className="flex flex-wrap items-center gap-3 text-xs text-ink-300">
             <span>{fmtClock(done.duration)}</span>
-            {done.loudness?.out?.I != null && (
-              <span title={`Target ${done.loudness.target_I} LUFS, peaks under ${done.loudness.target_TP} dBTP`}>
-                {done.loudness.out.I.toFixed(1)} LUFS
+            {done.created_at && (
+              <span>
+                Made {new Date(done.created_at + "Z").toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
               </span>
             )}
-            {done.created_at && <span>Made {new Date(done.created_at + "Z").toLocaleString()}</span>}
+            {done.loudness?.out?.I != null && (
+              <span title={`Aims at ${done.loudness.target_I} LUFS, with peaks under ${done.loudness.target_TP} dBTP`}>
+                Loudness {done.loudness.out.I.toFixed(0)} LUFS
+              </span>
+            )}
           </div>
           <audio ref={audio} key={done.id} controls preload="metadata" className="mt-2 w-full" src={api.renderFileUrl(m4a.url)} />
           {done.chapters.length > 0 && (
-            <ol className="mt-2 flex flex-col gap-1 text-xs">
+            <ol className="mt-2 flex flex-col gap-1 pointer-coarse:gap-0 text-sm">
               {done.chapters.map((c) => (
                 <li key={`${c.index}-${c.start}`} className="flex flex-wrap items-center gap-2">
-                  <button type="button" className="underline text-ink-200 tabular-nums" onClick={() => seek(c.start)}>
+                  <button type="button" className="tap underline text-ink-200 tabular-nums" aria-label={`Play from ${fmtClock(c.start)}, ${c.title}`} onClick={() => seek(c.start)}>
                     {fmtClock(c.start)}
                   </button>
                   <span className="text-ink-300">{c.title}</span>
-                  <span className="text-ink-500">{fmtClock(c.end - c.start)}</span>
+                  <span className="text-ink-400">{fmtClock(c.end - c.start)}</span>
                 </li>
               ))}
             </ol>
@@ -317,25 +327,25 @@ export function RenderPanel({
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
             {done.files.map((f) => (
               <a key={f.format} className="btn-ghost text-xs" href={downloadHref(f)} download={saveName(story.title, f)}>
-                {f.format.toUpperCase()} · {fmtBytes(f.bytes)} · {fmtClock(f.duration)}
+                Download {f.format.toUpperCase()} · {fmtBytes(f.bytes)}
               </a>
             ))}
             {done.chapters_txt && (
-              <a className="underline text-ink-400" href={api.renderFileUrl(done.chapters_txt.url)} target="_blank" rel="noreferrer">
-                chapters.txt
+              <a className="tap underline text-ink-300" href={api.renderFileUrl(done.chapters_txt.url)} target="_blank" rel="noreferrer">
+                Chapter times (text)
               </a>
             )}
           </div>
           {done.chapter_files.length > 0 && (
             <details className="mt-2 text-xs">
-              <summary className="cursor-pointer text-ink-300">Chapter files</summary>
+              <summary className="cursor-pointer py-2 text-ink-300">Chapter files</summary>
               <ul className="mt-1 flex flex-col gap-1">
                 {done.chapter_files.map((f) => (
                   <li key={`${f.format}-${f.chapter}`} className="flex flex-wrap items-center gap-2">
-                    <a className="underline text-ink-200" href={downloadHref(f)} download={saveName(story.title, f)}>
+                    <a className="tap underline text-ink-200" href={downloadHref(f)} download={saveName(story.title, f)}>
                       {f.chapter}. {f.title} ({f.format.toUpperCase()})
                     </a>
-                    <span className="text-ink-500">
+                    <span className="text-ink-400">
                       {fmtBytes(f.bytes)} · {fmtClock(f.duration)}
                     </span>
                   </li>
@@ -347,12 +357,12 @@ export function RenderPanel({
       )}
 
       {confirm && est && (
-        <Dialog onClose={() => setConfirm(false)} title="Render the story?">
+        <Dialog onClose={() => setConfirm(false)} title="Make the finished audio?">
           <p className="text-sm text-ink-300">
-            The clips already made are mixed, evened out to the style&apos;s loudness and exported as M4A and MP3
+            The clips already made are put together with an even volume and saved as M4A and MP3
             {wav ? ", WAV" : ""}
             {perChapter ? ", with a file per chapter" : ""}. Nothing is paid for: no voice or sound is made again.
-            {done ? " This replaces the render you have now." : ""}
+            {done ? " This replaces the audio you have now." : ""}
           </p>
           {est.flagged_used > 0 && (
             <p className="text-sm mt-2 text-amber-300">
@@ -369,7 +379,7 @@ export function RenderPanel({
               Not now
             </button>
             <button type="button" className="btn-primary" onClick={go}>
-              Render ($0)
+              Make the audio ($0)
             </button>
           </div>
         </Dialog>

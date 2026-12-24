@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { AuthGate } from "@/components/AuthGate";
 import { Dialog } from "@/components/Dialog";
+import { PageHeader } from "@/components/PageHeader";
 import { useToast } from "@/components/Toaster";
 import { usd } from "@/components/sound/shared";
 import { api, errorText, type CostEstimate, type SoundAsset } from "@/lib/api";
@@ -115,16 +116,15 @@ function Inner() {
   return (
     <div className="p-4 sm:p-8 max-w-5xl">
       <nav className="text-sm text-ink-400 mb-3">
-        <Link href="/sound" className="hover:underline">
+        <Link href="/sound" className="tap hover:underline">
           Sound Studio
         </Link>{" "}
         / Sound effects
       </nav>
-      <h1 className="text-3xl font-semibold tracking-tight mb-1">Sound effects</h1>
-      <p className="text-sm text-ink-300 mb-6 max-w-xl">
+      <PageHeader title="Sound effects">
         Describe a sound and get up to four takes, saved to your library. The same sound asked for again is free,
         and a story that asks for it uses the same one.
-      </p>
+      </PageHeader>
 
       <section className="card p-4 flex flex-col gap-3 mb-8" aria-labelledby="make-h">
         <h2 id="make-h" className="sr-only">
@@ -232,7 +232,7 @@ function Inner() {
             Library
           </h2>
           <input
-            className="input text-sm w-56"
+            className="input text-sm w-full sm:w-56"
             placeholder="Search the library"
             aria-label="Search the library"
             value={filter}
@@ -255,14 +255,15 @@ function Inner() {
                   </div>
                 </div>
                 <audio controls preload="none" className="h-8 w-56 max-w-full" src={api.soundUrl(a.url, a.id)} />
-                <button type="button" className="text-xs text-ink-400 hover:text-red-300" onClick={() => remove(a)}>
+                <button type="button" className="tap px-2 text-xs text-ink-300 hover:text-red-300"
+                  aria-label={`Remove “${a.name || a.prompt}” from the library`} onClick={() => remove(a)}>
                   Remove
                 </button>
               </li>
             ))}
           </ul>
         )}
-        <p className="text-xs text-ink-500 mt-3">
+        <p className="text-xs text-ink-400 mt-3">
           Use a library sound in a story with <code>[sfx: #id]</code>.
         </p>
       </section>

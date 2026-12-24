@@ -14,7 +14,7 @@ export type PickedImage = { kind: "studio" | "asset"; id: number; url: string; l
 
 const ORIGIN_LABEL: Record<string, string> = {
   upload: "Your upload",
-  generated: "Generated preview",
+  generated: "Made for this scene",
   studio: "From Studio",
   asset: "From your Cast",
 };
@@ -49,7 +49,7 @@ export function PicturePicker({ onPick, onClose }: { onPick: (p: PickedImage) =>
         <div className="text-sm text-ink-400">Loading…</div>
       ) : items.length === 0 ? (
         <div className="text-sm text-ink-400">
-          No images yet. Generate one in Studio, or add images to your Cast, then come back.
+          No pictures yet. Make one in Studio, or add pictures to your Cast, then come back.
         </div>
       ) : (
         <ul className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
@@ -64,7 +64,7 @@ export function PicturePicker({ onPick, onClose }: { onPick: (p: PickedImage) =>
                 <div className="aspect-video rounded-md overflow-hidden bg-ink-800 border border-ink-700 group-hover:border-iris/60">
                   <img src={it.url} alt="" className="w-full h-full object-contain" loading="lazy" />
                 </div>
-                <div className="text-[11px] text-ink-300 mt-1 truncate">
+                <div className="text-xs text-ink-300 mt-1 truncate">
                   <span className="text-ink-400">{it.kind === "studio" ? "Studio" : "Cast"} · </span>
                   {it.label}
                 </div>
@@ -80,8 +80,8 @@ export function PicturePicker({ onPick, onClose }: { onPick: (p: PickedImage) =>
 /** What happens to the picture, for the scene's source. */
 export function pictureUse(source: string): string {
   return source === "image_drift"
-    ? "Your picture is the still, with a slow drift. No image is generated."
-    : "Your picture becomes the loop's first and last frame, so the video is built from it.";
+    ? "The video is this picture, slowly zooming in and back out. No other picture is made."
+    : "The loop starts and ends on this picture, so the video is built from it.";
 }
 
 /** Scene page card: show, upload, choose, generate or remove the scene picture. */
@@ -102,7 +102,7 @@ export function ScenePicture({
   const has = !!scene.picture_ready;
   // Generating over a picture you brought replaces it: say so, and price it.
   const own = has && OWN_PICTURE.includes(origin);
-  const cost = scene.picture_cost != null && scene.picture_cost >= 0.005 ? `~$${scene.picture_cost.toFixed(2)}` : "";
+  const cost = scene.picture_cost != null && scene.picture_cost >= 0.005 ? `about $${scene.picture_cost.toFixed(2)}` : "";
   // Nothing to make a picture from: no description, and the preset is the default one.
   // (/new stores "the scene in the given image" for a picture with no description.)
   const described = scene.config.scene_prompt.trim();
@@ -158,7 +158,7 @@ export function ScenePicture({
               className="w-full h-full object-cover"
             />
           ) : (
-            <span className="text-[11px] text-ink-400 px-3 text-center">Generated from the prompt</span>
+            <span className="text-xs text-ink-400 px-3 text-center">No picture yet</span>
           )}
         </div>
         <div className="min-w-0 flex-1">
@@ -166,10 +166,10 @@ export function ScenePicture({
           <p className="text-xs text-ink-400 mt-0.5">
             {has
               ? `${ORIGIN_LABEL[origin] ?? "Your picture"}. ${pictureUse(scene.config.source)}`
-              : "Made from the scene prompt when you generate the loop. Or start from a picture of your own."}
+              : "Made from your description when you make the loop. Or start from a picture of your own."}
           </p>
           {has && scene.loop_status === "pending" && (
-            <p className="text-[11px] text-amber-300 mt-1">
+            <p className="text-xs text-amber-300 mt-1">
               No video has been made from this picture yet. If it looks right, make the loop below.
             </p>
           )}
@@ -186,37 +186,39 @@ export function ScenePicture({
               disabled={lock || hiddenStill || blocked}
               title={
                 hiddenStill
-                  ? "Remove your picture first to choose the preset, look and picture model a generated one is made from"
+                  ? "Remove your picture first, to choose the ready-made scene, look and picture model for a new one"
                   : blocked
                   ? "Describe the scene in Settings first: there is nothing to make a picture from"
                   : own
-                  ? "One image call: makes a new picture from the description and replaces yours"
-                  : "One image call: preview the scene before paying for any video"
+                  ? "Makes a new picture from the description and replaces yours"
+                  : "See the scene as a picture before paying for any video"
               }
               onClick={() => {
                 if (!own) {
-                  run("gen", "Generating a new picture", (d) => api.generateAmbientPicture(scene.id, d), "Picture generated");
+                  run("gen", "Making a new picture", (d) => api.generateAmbientPicture(scene.id, d), "Picture ready");
                   return;
                 }
                 // One question covers both: the picture and any loop made from it.
                 const stake = scene.loop_at_stake ? ` This also discards ${loopAtStakeText(scene)}.` : "";
                 if (
                   !window.confirm(
-                    `Replace your picture with one generated from the description${cost ? ` (${cost})` : ""}? Your picture is not kept.${stake}`
+                    `Replace your picture with a new one made from the description${cost ? ` (${cost})` : ""}? Your picture is not kept.${stake}`
                   )
                 )
                   return;
-                run("gen", "", (d) => api.generateAmbientPicture(scene.id, d), "Picture generated", true);
+                run("gen", "", (d) => api.generateAmbientPicture(scene.id, d), "Picture ready", true);
               }}
             >
-              {busy === "gen"
-                ? "Generating…"
-                : own
-                ? "Replace with a generated picture"
-                : origin === "generated"
-                ? "Regenerate preview"
-                : "Generate preview"}
-              {busy !== "gen" && cost && <span className="text-ink-400"> · {cost}</span>}
+              <span>
+                {busy === "gen"
+                  ? "Making the picture…"
+                  : own
+                  ? "Replace with a new picture"
+                  : origin === "generated"
+                  ? "Make a new picture"
+                  : "Make the picture"}
+                {busy !== "gen" && cost && <span className="text-ink-300"> · {cost}</span>}
+              </span>
             </button>
             {has && (
               <button

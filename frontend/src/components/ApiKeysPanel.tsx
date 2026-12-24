@@ -16,9 +16,9 @@ const KIND_LABEL: Record<string, string> = {
 
 const SOURCE_CHIP: Record<ApiKeyStatus["source"], { text: string; cls: string }> = {
   app: { text: "Saved in app", cls: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" },
-  env: { text: "From server env", cls: "border-sky-500/40 bg-sky-500/10 text-sky-300" },
+  env: { text: "Set on the server", cls: "border-sky-500/40 bg-sky-500/10 text-sky-300" },
   none: { text: "Not set", cls: "border-ink-700 bg-ink-900 text-ink-300" },
-  unreadable: { text: "Unreadable — re-enter", cls: "border-red-500/40 bg-red-500/10 text-red-300" },
+  unreadable: { text: "Can't be read, enter it again", cls: "border-red-500/40 bg-red-500/10 text-red-300" },
 };
 
 /** Each provider's own content switch, shown on its row. Both only apply
@@ -79,16 +79,17 @@ export function ApiKeysPanel() {
   return (
     <section className="card p-4 mb-6" aria-labelledby="api-keys-heading">
       <h2 id="api-keys-heading" className="text-lg font-medium mb-2">
-        API keys &amp; providers
+        API keys and providers
       </h2>
       <p className="text-xs text-ink-400 mb-1">
-        Keys saved here override the server&apos;s <code>.env</code> and are stored encrypted on the
-        server. They are never shown again: only the last 4 characters are displayed. Clear an
-        app-saved key to fall back to the server environment.
+        An API key lets this app use your account with an AI provider. Keys saved here are used instead
+        of the ones in the server&apos;s <code>.env</code> file and are stored encrypted on the server. They
+        are never shown again, only their last 4 characters. Clear a key saved here to go back to the
+        server&apos;s own.
       </p>
       <p className="text-xs text-ink-400 mb-3">
-        Saved keys reach the background worker within about 15 seconds. Switch a provider off to hide
-        its models from every picker; new work that needs it is refused, and anything already running
+        A saved key reaches the part of the app that makes the videos within about 15 seconds. Switch a
+        provider off to hide its models from every list; new work that needs it is refused, and anything already running
         finishes.
       </p>
       {mock && (
@@ -219,7 +220,7 @@ function KeyRow({
 
   const toggle = async () => {
     const next = !(row.enabled ?? true);
-    if (!next && !window.confirm(`Turn ${row.label} off? Its models disappear from every picker, and new work that needs it is refused until you turn it back on.`)) return;
+    if (!next && !window.confirm(`Turn ${row.label} off? Its models disappear from every list, and new work that needs it is refused until you turn it back on.`)) return;
     setBusy("switch");
     setMessage(null);
     setTest(null);
@@ -276,15 +277,15 @@ function KeyRow({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="text-sm font-medium">{row.label}</div>
-          <code className="text-[11px] text-ink-400">{row.env_var}</code>
+          <code className="text-xs text-ink-400">{row.env_var}</code>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             role="switch"
             aria-checked={on}
             aria-label={`${row.label} provider`}
-            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors pointer-coarse:before:absolute pointer-coarse:before:-inset-3.5 ${
               on ? "border-emerald-500/60 bg-emerald-500/40" : "border-ink-700 bg-ink-800"
             } disabled:opacity-50`}
             disabled={busy !== null}
@@ -296,23 +297,23 @@ function KeyRow({
               className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${on ? "translate-x-4" : "translate-x-1"}`}
             />
           </button>
-          <span className="text-[11px] text-ink-300 w-14">{busy === "switch" ? "…" : on ? "On" : "Off"}</span>
-          <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${chip.cls}`}>{chip.text}</span>
+          <span className="text-xs text-ink-300 w-14">{busy === "switch" ? "…" : on ? "On" : "Off"}</span>
+          <span className={`rounded-full border px-2 py-0.5 text-xs font-medium ${chip.cls}`}>{chip.text}</span>
           {row.last4 && (
-            <span className="text-[11px] text-ink-300" aria-label={`ends in ${row.last4}`}>
+            <span className="text-xs text-ink-300" aria-label={`ends in ${row.last4}`}>
               …{row.last4}
             </span>
           )}
         </div>
       </div>
       {!row.options && (row.name === "runware" || row.name === "sogni") && (
-        <p className="mt-2 text-[11px] text-ink-300">
+        <p className="mt-2 text-xs text-ink-300">
           {row.label} {row.name === "runware" ? "content check" : "safe filter"}: always on. Prompts involving
           minors are always refused.
         </p>
       )}
       {features !== false && row.options && contentOption && (
-        <label className="mt-2 flex items-start gap-2 text-[11px] text-ink-300">
+        <label className="mt-2 flex items-start gap-2 text-xs text-ink-300">
           <input
             type="checkbox"
             className="mt-0.5"
@@ -330,25 +331,22 @@ function KeyRow({
         </label>
       )}
       {row.warning && (
-        <p role="note" className="text-[11px] text-amber-300 mt-1">
+        <p role="note" className="text-xs text-amber-300 mt-1">
           {row.warning}
         </p>
       )}
-      <p id={helpId} className="text-[11px] text-ink-400 mt-1">
+      <p id={helpId} className="text-xs text-ink-400 mt-1">
         Powers {row.powers}.
         {autoOn && <> Turns on when you save a key.</>}
         {!on && !autoOn && <> Off: its models are hidden and new work that needs it is refused.</>}
         {updated && <> Saved {updated}.</>}
-        {row.docs_url && (
-          <>
-            {" "}
-            <a href={row.docs_url} target="_blank" rel="noopener noreferrer" className="underline hover:text-ink-200">
-              Get a {row.label} key
-              <span className="sr-only"> (opens in a new tab)</span>
-            </a>
-          </>
-        )}
       </p>
+      {row.docs_url && (
+        <a href={row.docs_url} target="_blank" rel="noopener noreferrer" className="tap text-xs text-ink-400 underline hover:text-ink-200">
+          Get your {row.label} key
+          <span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      )}
 
       <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={save} autoComplete="off">
         <div className="flex-1 min-w-[12rem]">
@@ -393,7 +391,7 @@ function KeyRow({
         </button>
       </form>
 
-      <div id={statusId} aria-live="polite" role="status" className="text-[11px] mt-1.5 min-h-[1em]">
+      <div id={statusId} aria-live="polite" role="status" className="text-xs mt-1.5 min-h-[1em]">
         {message && <span className={message.ok ? "text-emerald-300" : "text-red-300"}>{message.text}</span>}
         {test && (
           <span className={test.ok ? "text-emerald-300" : "text-red-300"}>

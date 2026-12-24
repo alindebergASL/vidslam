@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { AuthGate } from "@/components/AuthGate";
 import { useEvents } from "@/components/NotificationsProvider";
+import { PageHeader } from "@/components/PageHeader";
 import { useToast } from "@/components/Toaster";
 import { isBusy, StoryStatus } from "@/components/sound/shared";
 import { usePoll } from "@/lib/usePoll";
@@ -25,7 +26,7 @@ const LIVE = [
 ];
 
 const COMING = [
-  { name: "Music", text: "Background music and beds for stories and videos." },
+  { name: "Music", text: "Background music for stories and videos." },
   { name: "Vocal tracks", text: "Sung or spoken vocal tracks." },
 ];
 
@@ -56,7 +57,7 @@ function Inner() {
   useEvents({ kind: "sound_story" }, () => poke());
 
   const remove = async (s: SoundStorySummary) => {
-    if (!window.confirm(`Delete “${s.title || "Untitled story"}”?`)) return;
+    if (!window.confirm(`Delete “${s.title || "Untitled story"}”? Its script, the voices you paid for and its finished audio are deleted for good. A video already made from it stays in Projects.`)) return;
     try {
       await api.deleteStory(s.id);
       reload();
@@ -67,20 +68,17 @@ function Inner() {
 
   return (
     <div className="p-4 sm:p-8 max-w-6xl">
-      <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-semibold tracking-tight">
-            Sound <span className="text-grad">Studio</span>
-          </h1>
-          <p className="text-sm text-ink-300 mt-1 max-w-xl">
-            Audio stories from a few minutes to an hour and a half: ASMR, sleep stories, cozy and spooky tales,
-            drama. Write it yourself or let the writer draft it chapter by chapter, then shape it with Enhance.
-          </p>
-        </div>
-        <Link href="/sound/stories/new" className="btn-primary">
-          + New story
-        </Link>
-      </header>
+      <PageHeader
+        title="Sound Studio"
+        actions={
+          <Link href="/sound/stories/new" className="btn-primary">
+            + New story
+          </Link>
+        }
+      >
+        Audio stories from a few minutes to an hour and a half, which you can also turn into videos. Write one yourself,
+        or have it written for you chapter by chapter.
+      </PageHeader>
 
       <section aria-labelledby="stories-h" className="mb-10">
         <h2 id="stories-h" className="text-lg font-semibold mb-3">
@@ -105,22 +103,22 @@ function Inner() {
             {stories.map((s) => (
               <li key={s.id} className="card card-hover p-4 flex flex-col gap-2">
                 <div className="flex items-start justify-between gap-2">
-                  <Link href={`/sound/stories/${s.id}`} className="font-medium text-ink-50 hover:underline line-clamp-2">
+                  <Link href={`/sound/stories/${s.id}`} className="font-medium text-ink-50 hover:underline line-clamp-2 py-1">
                     {s.title || "Untitled story"}
                   </Link>
-                  <StoryStatus status={s.status} task={s.task} />
+                  <StoryStatus status={s.status} task={s.task} made={s.made} />
                 </div>
                 <p className="text-xs text-ink-400 line-clamp-2">{s.premise || "No premise"}</p>
                 <div className="mt-auto flex items-center justify-between text-xs text-ink-400">
                   <span>
-                    {s.target_minutes} min target
+                    Goal: {s.target_minutes} min
                     {s.status === "scripting" && s.writer.chapters
                       ? ` · chapter ${s.writer.chapters_done} of ${s.writer.chapters}`
                       : ""}
                   </span>
                   <button
                     type="button"
-                    className="text-ink-400 hover:text-red-300 disabled:opacity-40"
+                    className="tap px-2 -mr-2 text-ink-300 hover:text-red-300 disabled:opacity-40"
                     disabled={isBusy(s.status)}
                     onClick={() => remove(s)}
                   >

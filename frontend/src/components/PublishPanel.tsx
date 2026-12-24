@@ -107,6 +107,9 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
   );
   const inFlight = jobs.find((j) => j.state === "uploading" || j.status === "queued");
 
+  // Why the upload button is off, shown next to it.
+  const missing = kids === null ? "Say if it's made for kids first." : !title.trim() ? "Add a title first." : "";
+
   const submit = async (confirmDuplicate = false) => {
     if (kids === null) return;
     setBusy(true);
@@ -118,7 +121,7 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
         made_for_kids: kids, contains_synthetic_media: synthetic, set_thumbnail: thumb,
         confirm_duplicate: confirmDuplicate || uploadAgain,
       });
-      toast.success(schedule ? "Upload queued — scheduled to go live" : "Upload queued");
+      toast.success(schedule ? "Upload queued, scheduled to go live" : "Upload queued");
       setOpen(false);
       setDupPrompt(null);
       setUploadAgain(false);
@@ -165,10 +168,8 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
           <h2 id={`pub-${renderId}`} className="text-base font-medium">Publish to YouTube</h2>
           <p className="text-xs text-ink-400 mt-0.5">
             {yt?.connected
-              ? `Uploads to ${yt.channel?.title ?? "your channel"} with the AI-content disclosure set.`
-              : yt?.configured
-              ? "Connect a channel in Settings to upload directly."
-              : "Set up YouTube in Settings (needs a Google OAuth client)."}
+              ? `Uploads to ${yt.channel?.title ?? "your channel"}.`
+              : "To upload from here, connect a YouTube channel in Settings first."}
           </p>
         </div>
         {yt?.connected ? (
@@ -192,7 +193,7 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
           ) : (
             <button
               type="button"
-              className="btn-primary text-sm"
+              className={`${open ? "btn-ghost" : "btn-primary"} text-sm`}
               onClick={() => {
                 setOpen((v) => !v);
                 setDupPrompt(null);
@@ -204,7 +205,7 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
             </button>
           )
         ) : (
-          <Link href="/settings#youtube" className="btn-ghost text-sm">Set up YouTube</Link>
+          <Link href="/settings#youtube" className="btn-ghost text-sm">Connect YouTube</Link>
         )}
       </div>
 
@@ -228,10 +229,10 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
           </div>
           <div>
             <label className="label" htmlFor={`d-${renderId}`}>Description</label>
-            <textarea id={`d-${renderId}`} className="input min-h-[120px]" maxLength={5000} value={description}
+            <textarea id={`d-${renderId}`} rows={10} className="input min-h-24 resize-y" maxLength={5000} value={description}
                       onChange={(e) => setDescription(e.target.value)} />
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <div>
               <label className="label" htmlFor={`g-${renderId}`}>Tags (comma separated)</label>
               <input id={`g-${renderId}`} className="input" value={tags} onChange={(e) => setTags(e.target.value)} />
@@ -243,10 +244,10 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
               </select>
             </div>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <div>
               <div className="label">Visibility</div>
-              <div role="group" aria-label="Visibility" className="flex gap-2">
+              <div role="group" aria-label="Visibility" className="flex flex-wrap gap-2">
                 {(["private", "unlisted", "public"] as const).map((p) => (
                   <button key={p} type="button" aria-pressed={privacy === p} disabled={!!schedule}
                           onClick={() => setPrivacy(p)} className={clsx("chip text-xs capitalize", privacy === p && !schedule && "chip-active")}>
@@ -259,17 +260,17 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
               <label className="label" htmlFor={`s-${renderId}`}>Schedule (optional)</label>
               <input id={`s-${renderId}`} type="datetime-local" className="input" value={schedule}
                      onChange={(e) => setSchedule(e.target.value)} />
-              {schedule && <p className="text-[11px] text-ink-400 mt-1">Uploads as private and goes public at this time.</p>}
+              {schedule && <p className="text-xs text-ink-400 mt-1">Uploads as private and goes public at this time.</p>}
             </div>
           </div>
           <div className="space-y-1.5 text-sm">
             <label className="flex items-start gap-2">
               <input type="checkbox" className="accent-iris mt-1" checked={synthetic} onChange={(e) => setSynthetic(e.target.checked)} />
               <span>
-                Disclose altered or synthetic content <span className="text-ink-400 text-xs">(YouTube requires this for realistic AI-generated video)</span>
+                Tell YouTube this was made with AI <span className="text-ink-400 text-xs">(YouTube requires this for realistic AI-generated video)</span>
               </span>
             </label>
-            {!synthetic && <p className="text-[11px] text-amber-200 ml-6">Only untick this if the video isn&apos;t realistic AI content.</p>}
+            {!synthetic && <p className="text-xs text-amber-200 ml-6">Only untick this if the video isn&apos;t realistic AI content.</p>}
             {askKids ? (
               <fieldset>
                 <legend className="mb-1">
@@ -280,7 +281,7 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
                 </legend>
                 <div className="flex gap-4">
                   {([["Yes, it's for kids", true], ["No, it isn't", false]] as const).map(([label, value]) => (
-                    <label key={label} className="flex items-center gap-2">
+                    <label key={label} className="flex items-center gap-2 pointer-coarse:min-h-11">
                       <input type="radio" name={`kids-${renderId}`} className="accent-iris" checked={kids === value}
                              onChange={() => setKids(value)} />
                       {label}
@@ -289,14 +290,17 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
                 </div>
               </fieldset>
             ) : (
-              <label className="flex items-center gap-2">
+              <label className="flex items-center gap-2 pointer-coarse:min-h-11">
                 <input type="checkbox" className="accent-iris" checked={!!kids} onChange={(e) => setKids(e.target.checked)} />
                 Made for kids
               </label>
             )}
-            <label className="flex items-center gap-2">
+            <label className="flex items-center gap-2 pointer-coarse:min-h-11">
               <input type="checkbox" className="accent-iris" checked={thumb} onChange={(e) => setThumb(e.target.checked)} />
-              Use this render&apos;s thumbnail <span className="text-ink-400 text-xs">(custom thumbnails need a verified channel)</span>
+              <span>
+                Use this version&apos;s picture as the cover on YouTube{" "}
+                <span className="text-ink-400 text-xs">(YouTube only allows this on verified channels)</span>
+              </span>
             </label>
           </div>
           {dupPrompt ? (
@@ -312,9 +316,13 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
               </div>
             </div>
           ) : (
-            <button type="button" className="btn-primary w-full disabled:opacity-50" disabled={busy || !title.trim() || kids === null} onClick={() => submit()}>
-              {busy ? "Queuing…" : kids === null ? "Say if it's made for kids first" : schedule ? "Upload & schedule" : `Upload as ${privacy}`}
-            </button>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <button type="button" className="btn-primary disabled:opacity-50" disabled={busy || !title.trim() || kids === null}
+                      aria-describedby={missing ? `m-${renderId}` : undefined} onClick={() => submit()}>
+                {busy ? "Queuing…" : schedule ? "Upload and schedule" : `Upload as ${privacy}`}
+              </button>
+              {missing && <p id={`m-${renderId}`} className="text-sm text-amber-200">{missing}</p>}
+            </div>
           )}
         </div>
       )}
@@ -335,15 +343,15 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
                     <div className="h-1.5 rounded-full bg-ink-800 overflow-hidden">
                       <div className="h-full grad" style={{ width: `${pct}%` }} />
                     </div>
-                    <div className="text-[11px] text-ink-400 mt-1">{fmtBytes(j.bytes_sent)} / {fmtBytes(j.bytes_total)}</div>
+                    <div className="text-xs text-ink-400 mt-1">{fmtBytes(j.bytes_sent)} / {fmtBytes(j.bytes_total)}</div>
                   </div>
                 )}
                 {j.external_url && (
-                  <a href={j.external_url} target="_blank" rel="noreferrer" className="text-xs text-iris-soft hover:underline break-all">
+                  <a href={j.external_url} target="_blank" rel="noreferrer" className="tap mr-3 text-xs text-iris-soft hover:underline break-all">
                     {j.external_url}
                   </a>
                 )}
-                {j.error && <div className="text-[11px] text-ink-300 mt-1">{j.error}</div>}
+                {j.error && <div className="text-xs text-ink-300 mt-1">{j.error}</div>}
                 {j.external_id && j.state !== "uploading" && j.state !== "failed" && (
                   <button type="button" className="btn-ghost text-xs mt-2 mr-2 disabled:opacity-50" disabled={checking === j.id}
                           onClick={() => checkOnYouTube(j.id)}>
@@ -353,12 +361,12 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
                 {j.status === "failed" && j.external_id && (
                   // YouTube has (and rejected) this video: a retry would be a
                   // new video. Publish… above uploads again on purpose.
-                  <div className="text-[11px] text-ink-400 mt-1">
+                  <div className="text-xs text-ink-400 mt-1">
                     YouTube has this upload already, so it can&apos;t be retried. Use Publish… to upload it again.
                   </div>
                 )}
                 {j.status === "failed" && !j.external_id && (live || inFlight) && (
-                  <div className="text-[11px] text-ink-400 mt-1">
+                  <div className="text-xs text-ink-400 mt-1">
                     {live ? "This version is already on YouTube" : "This version is uploading"} from another
                     attempt, so this one isn&apos;t retried.
                   </div>

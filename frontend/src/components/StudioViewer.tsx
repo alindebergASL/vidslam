@@ -462,7 +462,7 @@ export function StudioViewer({
                     }
                   />
                 </div>
-                <figcaption className="text-[11px] text-ink-300">{p.cap}</figcaption>
+                <figcaption className="text-xs text-ink-300">{p.cap}</figcaption>
               </figure>
             ))}
           </div>
@@ -500,7 +500,7 @@ export function StudioViewer({
       </div>
 
       <div className="border-t border-white/10 px-3 sm:px-5 py-3 max-h-[38vh] overflow-y-auto space-y-2">
-        <div className="text-[11px] text-ink-400 flex flex-wrap gap-x-3 gap-y-1">
+        <div className="text-xs text-ink-400 flex flex-wrap gap-x-3 gap-y-1">
           {details.map((d) => (
             <span key={d} className={d === cost && job?.cost_is_estimate ? "italic" : undefined}>
               {d}

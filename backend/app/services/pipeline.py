@@ -1802,11 +1802,11 @@ def voiceover_fit(project: models.VideoProject, audio_seconds: float,
     after = ("Fits after Generate video" if out["fit"] == "fits"
              else f"After Generate video the voiceover is {out['fit_text']}")
     if re["cut_seconds"] > 0:
-        now = f"a Re-compose with the current clips cuts the last {re['cut_seconds']:g} s of the voice"
+        now = f"putting it together again with the current clips cuts the last {re['cut_seconds']:g} s of the voice"
     elif re["fit"] == "fits":
-        now = "a Re-compose with the current clips fits"
+        now = "putting it together again with the current clips fits"
     else:
-        now = f"with a Re-compose of the current clips it is {re['fit_text']}"
+        now = f"put together again with the current clips it is {re['fit_text']}"
     out.update(recompose_fit=re["fit"], recompose_fit_text=re["fit_text"],
                recompose_video_seconds=re["video_seconds"], recompose_cut_seconds=re["cut_seconds"],
                recompose_note=f"{after}; {now}.")
@@ -2180,14 +2180,15 @@ def render_plan(db: Session, project: models.VideoProject) -> dict:
                       else "edited since this clip was made")
         else:
             action, reason = "generate", "no clip yet"
-        cost = 0.0
         lipsync = shot.shot_type == "talking_head" and lipsync_on
-        if action == "generate" or unsent:
-            seconds = float(shot.duration_seconds or 5.0)
-            cost = seconds * (rates.cost_avatar_per_second if lipsync else _video_rate(shot))
-            clip_cost += cost
+        seconds = float(shot.duration_seconds or 5.0)
+        new_clip_cost = seconds * (rates.cost_avatar_per_second if lipsync else _video_rate(shot))
+        cost = new_clip_cost if action == "generate" or unsent else 0.0
+        clip_cost += cost
         shots.append({"id": shot.id, "shot_order": shot.shot_order, "action": action, "reason": reason,
                       "lipsync": lipsync, "cost": round(cost, 4),
+                      # What a new clip costs even when this one is reused.
+                      "new_clip_cost": round(new_clip_cost, 4),
                       # A single re-roll would lip-sync to the old voiceover.
                       "needs_new_voiceover": lipsync and voiceover_changed})
     return {

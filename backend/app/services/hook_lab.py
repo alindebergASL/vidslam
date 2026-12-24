@@ -536,14 +536,14 @@ def _check_base_voice(db: Session, render: models.Render, project: models.VideoP
         return  # silent: no voiceover, refused by the caller
     if now != "tts" or not render.voice_fingerprint \
             or render.voice_fingerprint != fingerprints.voice_fingerprint(db, project):
-        raise HookLabError("Re-compose this version first: its script or voice changed since it was made.")
+        raise HookLabError("Put this version together again first: its script or voice changed since it was made.")
 
 
 def base_clips(db: Session, render: models.Render) -> list["ComposeClip"]:
     """The body clips the base render was composed from (its
     composition_json). A render from before that was recorded: the project's
     current clips, when they are still the ones it was made from. Raises
-    HookLabError("Re-compose this version first") otherwise."""
+    HookLabError("Put this version together again first") otherwise."""
     from dataclasses import replace
 
     from . import fingerprints
@@ -579,7 +579,7 @@ def base_clips(db: Session, render: models.Render) -> list["ComposeClip"]:
             # (a variant may swap that file for a take or a new clip).
             return [replace(c, own_seconds=held_from(c)) if c.planned_seconds is not None
                     and c.own_seconds is None else c for c in clips]
-        raise HookLabError("Some clips of this version are gone. Re-compose this version first.")
+        raise HookLabError("Some clips of this version are gone. Put this version together again first.")
     project = db.get(models.VideoProject, render.project_id)
     # Not recorded: only the newest version can be rebuilt from the
     # project's current clips and voiceover; an older one was made from
@@ -594,14 +594,14 @@ def base_clips(db: Session, render: models.Render) -> list["ComposeClip"]:
     latest_audio = _latest_audio_render(db, render.project_id)
     if (newest is None or newest[0] != render.id
             or (latest_audio is not None and latest_audio.audio_path != render.audio_path)):
-        raise HookLabError("Re-compose this version first: it was made before its clips were recorded, "
+        raise HookLabError("Put this version together again first: it was made before its clips were recorded, "
                            "and newer versions changed them.")
     try:
         clips = shot_clips(project)
     except ValueError:
-        raise HookLabError("Re-compose this version first: its clips are not all on disk.") from None
+        raise HookLabError("Put this version together again first: its clips are not all on disk.") from None
     if any(fingerprints.shot_is_stale(s) for s in _body_shots(project)):
-        raise HookLabError("The shots changed since this version was made. Re-compose this version first.")
+        raise HookLabError("The shots changed since this version was made. Put this version together again first.")
     return clips
 
 
@@ -620,7 +620,7 @@ def base_settings(db: Session, render: models.Render) -> dict:
         try:
             plan = StoryboardPlan.model_validate(project.generated_plan_json or {})
         except Exception:  # noqa: BLE001
-            raise HookLabError("This version's storyboard can't be read any more. Re-compose it first.") from None
+            raise HookLabError("This version's storyboard can't be read any more. Put it together again first.") from None
         look = compose_settings(db, project, plan)
         # Its music was not recorded either, and the project's music file
         # keeps its name when music is made or uploaded again: refuse when
@@ -628,18 +628,18 @@ def base_settings(db: Session, render: models.Render) -> dict:
         # names a music file that is gone.
         if project.music_upload_path and not look["music_path"]:
             raise HookLabError("The music this version was made with is gone, so another opening of it "
-                               "wouldn't match. Re-compose this version first.")
+                               "wouldn't match. Put this version together again first.")
         if look["music_path"] and _newer_than(render, Path(look["music_path"])):
             raise HookLabError("The project's music was replaced after this version was made, so another "
-                               "opening of it wouldn't match. Re-compose this version first.")
+                               "opening of it wouldn't match. Put this version together again first.")
         return look
     for key, what in (("music_path", "music"), ("logo_path", "logo")):
         if look.get(key) and not Path(str(look[key])).is_file():
             raise HookLabError(f"The {what} this version was made with is gone, so another opening of it "
-                               "wouldn't match. Re-compose this version first.")
+                               "wouldn't match. Put this version together again first.")
     if look.get("music_path") and not _same_music(render, look):
         raise HookLabError("The project's music was replaced after this version was made, so another "
-                           "opening of it wouldn't match. Re-compose this version first.")
+                           "opening of it wouldn't match. Put this version together again first.")
     return dict(look)
 
 

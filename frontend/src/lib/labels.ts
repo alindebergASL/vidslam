@@ -1,5 +1,6 @@
 // Human-readable names for the internal ids the API returns, so the UI never
 // shows `reel_montage`, `b_roll` or `3600s`.
+import { serverDate } from "./days";
 
 const MODES: Record<string, string> = {
   reel_montage: "Reel montage",
@@ -20,12 +21,15 @@ const SHOT_TYPES: Record<string, string> = {
 };
 
 const STATUSES: Record<string, string> = {
-  generating_audio: "voiceover",
-  generating_shots: "generating clips",
-  regenerating: "re-rolling shots",
-  submitting: "submitting",
-  polling: "generating",
-  rendering: "rendering",
+  completed: "Finished",
+  pending: "Not started",
+  generating_audio: "Making the voice",
+  generating_shots: "Generating clips",
+  regenerating: "Remaking shots",
+  submitting: "Starting",
+  submitted: "Generating",
+  polling: "Generating",
+  rendering: "Making the video",
 };
 
 function humanize(id: string): string {
@@ -42,7 +46,30 @@ export const kindLabel = (kind: string) =>
 export const projectHref = (id: number, mode?: string | null) =>
   mode === "ambient_loop" ? `/ambient/${id}` : mode === "story_video" ? `/projects/${id}/render` : `/projects/${id}`;
 export const shotTypeLabel = (t: string) => SHOT_TYPES[t] ?? humanize(t);
-export const statusLabel = (s: string) => STATUSES[s] ?? (s || "").replace(/_/g, " ");
+/** A status on its own (a badge), in sentence case: lower-case it inside a sentence. */
+export const statusLabel = (s: string) => STATUSES[s] ?? humanize(s);
+
+/** When a version was made: "14:05", with the date when it wasn't today ("24 Dec, 14:05")
+ *  and with seconds when another version was made in the same minute. */
+export function versionTime(
+  r: { id: number; created_at: string },
+  all: { id: number; created_at: string }[],
+  { withDate = false }: { withDate?: boolean } = {}
+): string {
+  const d = serverDate(r.created_at);
+  if (!d) return "";
+  const minute = (x: Date | null) => x && Math.floor(x.getTime() / 60_000);
+  const shared = all.some((o) => o.id !== r.id && minute(serverDate(o.created_at)) === minute(d));
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...(shared ? { second: "2-digit" } : {}) });
+  const now = new Date();
+  if (!withDate && d.toDateString() === now.toDateString()) return time;
+  const date = d.toLocaleDateString([], {
+    day: "numeric",
+    month: "short",
+    ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+  });
+  return `${date}, ${time}`;
+}
 
 /** 25 → "25s", 600 → "10 min", 3600 → "1 h", 5400 → "1 h 30 min". */
 export function formatDuration(seconds: number | null | undefined): string {

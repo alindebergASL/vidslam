@@ -127,7 +127,7 @@ export function EnhanceButton({
           <div className="mt-2 rounded-md border border-ink-700 bg-ink-900 p-2 text-xs">
             <div className="text-ink-400 mb-1">
               Suggested {KIND_LABEL[kind]}
-              {byModel && <span className="text-ink-500"> · {shortModel(byModel)}</span>}:
+              {byModel && <span className="text-ink-400"> · {shortModel(byModel)}</span>}:
             </div>
             <p className="whitespace-pre-wrap text-ink-100">{suggestion}</p>
             <div className="mt-2 flex gap-2">

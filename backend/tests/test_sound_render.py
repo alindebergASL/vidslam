@@ -295,11 +295,11 @@ def test_placeholders_missing_and_changed_takes_block_and_qa_flags_render(auth_c
     assert auth_client.patch(f"/api/sound/stories/{sid}", json={
         "script_text": text, "script_version": story["script_version"]}).status_code == 200
     r = auth_client.post(f"/api/sound/stories/{sid}/render", json={})
-    assert r.status_code == 409 and "missing: Generate" in r.json()["detail"], r.text
+    assert r.status_code == 409 and "not made yet" in r.json()["detail"], r.text
     assert auth_client.patch(f"/api/sound/stories/{sid}", json={
         "settings": {**story["settings"], "voice_model": "eleven_v3"}}).status_code == 200
     r = auth_client.post(f"/api/sound/stories/{sid}/render", json={})
-    assert r.status_code == 409 and "changed since it was made: Generate" in r.json()["detail"], r.text
+    assert r.status_code == 409 and "changed since it was made" in r.json()["detail"], r.text
     assert _renders(auth_client, sid)["render"]["outdated"] is True
     assert len(_spend_rows()) == paid and len(_rows(sid)) == 1
 
@@ -807,7 +807,7 @@ def test_no_render_while_clips_are_made_and_nothing_else_while_rendering(auth_cl
     assert _cancel(sid)["action"] == "signalled"
     monkeypatch.setattr(queue, "queue_entry_state", lambda job_id: "alive")
     r = auth_client.post(f"/api/sound/stories/{sid}/generate")
-    assert r.status_code == 409 and "cancelled render is still stopping" in r.json()["detail"]
+    assert r.status_code == 409 and "cancelled audio is still stopping" in r.json()["detail"]
     monkeypatch.setattr(queue, "queue_entry_state", lambda job_id: "gone")
     assert auth_client.post(f"/api/sound/stories/{sid}/generate").status_code == 202
 

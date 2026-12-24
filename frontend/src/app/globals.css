@@ -93,6 +93,21 @@
   &:hover {
     @apply border-ink-500 text-ink-100;
   }
+  /* A finger needs more room than a mouse. Labels made of a chip don't. */
+  @media (pointer: coarse) {
+    &:is(button, a, label, select) {
+      min-height: 2.5rem;
+    }
+  }
+}
+
+@utility tap {
+  /* A text link or small control, as tall as a fingertip on touch screens. */
+  @media (pointer: coarse) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+  }
 }
 
 @utility chip-active {
@@ -106,16 +121,27 @@
 
 @utility btn {
   @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition active:scale-[0.98];
+  @media (pointer: coarse) {
+    min-height: 2.75rem;
+  }
 }
 
 @utility btn-primary {
   /* Primary = the signature gradient. Dark text keeps >7:1 contrast on both
      gradient stops (iris and accent are both bright). */
   @apply btn grad text-ink-950 hover:brightness-110 shadow-glow-pink;
+  /* Switched off: plainly not a button to press, but still readable. */
+  &:disabled {
+    background-image: none;
+    @apply bg-ink-700 text-ink-300 shadow-none brightness-100 opacity-100!;
+  }
 }
 
 @utility btn-ghost {
   @apply btn bg-ink-800/70 border border-ink-700 hover:border-ink-500 hover:bg-ink-700 text-ink-100;
+  &:disabled {
+    @apply border-ink-800 bg-ink-900/70 text-ink-400 opacity-100!;
+  }
 }
 
 @utility card {
@@ -138,6 +164,9 @@
   &:focus {
     @apply outline-hidden border-iris/60;
     box-shadow: 0 0 0 3px rgba(124, 92, 255, 0.18);
+  }
+  @media (pointer: coarse) {
+    min-height: 2.75rem;
   }
 }
 
@@ -184,6 +213,34 @@
   body {
     background: #05060b;
     color: #e9eaf2;
+  }
+
+  /* The browser's own controls (players, checkboxes, sliders, date pickers)
+     in the dark look, with the app's violet instead of the system blue. */
+  html {
+    color-scheme: dark;
+    accent-color: #7c5cff;
+  }
+
+  @media (pointer: coarse) {
+    input[type='checkbox'],
+    input[type='radio'] {
+      width: 1.25rem;
+      height: 1.25rem;
+      flex-shrink: 0;
+    }
+    input[type='range'] {
+      min-height: 2rem;
+    }
+  }
+
+  /* Phones zoom the page into any field with smaller text. */
+  @media (pointer: coarse) and (max-width: 640px) {
+    input,
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
   }
 
   /* Ambient stage light: two fixed radial washes, violet top-left and pink

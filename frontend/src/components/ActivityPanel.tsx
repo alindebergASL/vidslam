@@ -55,7 +55,7 @@ export function ActivityPanel() {
     <Dialog title="Activity" onClose={n.closePanel} className="max-w-xl">
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
         {n.notifySupported ? (
-          <label className="flex items-center gap-2 cursor-pointer select-none">
+          <label className="tap flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
               className="accent-iris"
@@ -93,7 +93,7 @@ export function ActivityPanel() {
                 <Link
                   href={it.url || "/"}
                   onClick={n.closePanel}
-                  className="flex items-start gap-2 rounded-md px-2 py-1.5 -mx-2 hover:bg-ink-800/70"
+                  className="flex items-start gap-2 rounded-md px-2 py-1.5 pointer-coarse:py-3 -mx-2 hover:bg-ink-800/70"
                 >
                   <span
                     aria-hidden
@@ -128,7 +128,7 @@ export function ActivityPanel() {
           </h3>
           <button
             type="button"
-            className="text-xs text-ink-300 hover:text-white disabled:opacity-50"
+            className="tap text-xs text-ink-300 hover:text-white disabled:opacity-50"
             onClick={n.markAllRead}
             disabled={n.unread === 0 && n.recent.every((e) => e.read)}
           >
@@ -155,7 +155,7 @@ export function ActivityPanel() {
                     </span>
                     {ev.detail && <span className="block text-xs text-ink-400 line-clamp-2 wrap-break-word">{ev.detail}</span>}
                   </span>
-                  <span className="shrink-0 text-[11px] text-ink-400 mt-0.5 whitespace-nowrap">
+                  <span className="shrink-0 text-xs text-ink-400 mt-0.5 whitespace-nowrap">
                     {relativeTime(ev.created_at)}
                   </span>
                   {unread && <span aria-hidden className="mt-1.5 w-1.5 h-1.5 shrink-0 rounded-full bg-iris-soft" />}
@@ -167,7 +167,7 @@ export function ActivityPanel() {
                     <Link
                       href={ev.url}
                       onClick={n.closePanel}
-                      className="flex items-start gap-2 rounded-md px-2 py-1.5 -mx-2 hover:bg-ink-800/70"
+                      className="flex items-start gap-2 rounded-md px-2 py-1.5 pointer-coarse:py-3 -mx-2 hover:bg-ink-800/70"
                     >
                       {body}
                     </Link>
@@ -221,7 +221,7 @@ export function ActivityBell({ className }: { className?: string }) {
         aria-expanded={n.panelOpen}
         onClick={n.openPanel}
         className={clsx(
-          "relative inline-flex items-center justify-center w-9 h-9 rounded-lg text-ink-200 hover:text-white hover:bg-ink-800/70 transition",
+          "relative inline-flex items-center justify-center w-9 h-9 pointer-coarse:before:absolute pointer-coarse:before:-inset-1 rounded-lg text-ink-200 hover:text-white hover:bg-ink-800/70 transition",
           className
         )}
       >
@@ -232,7 +232,7 @@ export function ActivityBell({ className }: { className?: string }) {
         {n.unread > 0 && (
           <span
             aria-hidden
-            className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-accent text-[10px] leading-4 font-semibold text-ink-950 text-center"
+            className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-accent text-xs leading-4 font-semibold text-ink-950 text-center"
           >
             {n.unread > 99 ? "99+" : n.unread}
           </span>

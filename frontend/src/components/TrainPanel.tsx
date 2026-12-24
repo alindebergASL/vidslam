@@ -44,7 +44,7 @@ function StatusBadge({ status }: { status: CustomModel["status"] }) {
       ? "border-red-500/40 bg-red-500/10 text-red-300"
       : "border-ink-700 bg-ink-800 text-ink-200";
   return (
-    <span className={`chip text-[10px] py-0.5 ${color}`}>{status}</span>
+    <span className={`chip text-xs py-0.5 ${color}`}>{status}</span>
   );
 }
 
@@ -240,7 +240,7 @@ function TrainModal({
       onClick={onClose}
     >
       <div
-        className="card w-full max-w-lg p-6 space-y-4"
+        className="card w-full max-w-lg p-6 space-y-4 max-h-[calc(100dvh-2rem)] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div>
@@ -267,10 +267,10 @@ function TrainModal({
               </button>
             ))}
           </div>
-          <div className="text-[11px] text-ink-400 mt-1.5">
+          <div className="text-xs text-ink-400 mt-1.5">
             {KIND_HELP[trainKind]}
           </div>
-          <div className="text-[11px] text-ink-300 mt-1 flex items-center gap-3">
+          <div className="text-xs text-ink-300 mt-1 flex items-center gap-3">
             <span title="Estimated cost when running against the real provider; mock mode is free">
               ≈ {KIND_COST[trainKind].cost}
             </span>
@@ -299,7 +299,7 @@ function TrainModal({
             </div>
             <button
               type="button"
-              className="text-[11px] text-ink-400 hover:text-ink-100"
+              className="text-xs text-ink-400 hover:text-ink-100"
               onClick={() =>
                 setSelected(selected.length === assets.length ? [] : assets.map((a) => a.id))
               }

@@ -385,7 +385,7 @@ def _check_alerts(db: Session) -> None:
         f"Monthly budget {'reached' if reached else f'at {pct:.0f}%'}: ${spent:.2f} of ${b['monthly_usd']:.2f}",
         detail=("New paid generations are blocked until the budget is raised."
                 if reached and b["hard_stop"] else ""),
-        url="/settings", severity="error" if reached else "warning",
+        url="/settings#spend", severity="error" if reached else "warning",
     )
     value = {"month": month, "sent": sorted(sent | set(new))}
     if row:

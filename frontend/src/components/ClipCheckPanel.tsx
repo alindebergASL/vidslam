@@ -46,7 +46,7 @@ export function ClipCheckPanel() {
     <section className="card p-4 mb-6">
       <h2 className="text-lg font-medium">Clip check</h2>
       <p className="text-xs text-ink-400 mt-1">
-        After a storyboard clip is made, a vision model looks at a few frames and says if anything looks off: a face
+        After a storyboard clip is made, an AI model looks at a few frames and says if anything looks off: a face
         that doesn&apos;t match the cast member, broken hands, stray text, or not what the shot asks for. It&apos;s
         advice only: the video is always put together as usual.
       </p>
@@ -63,7 +63,11 @@ export function ClipCheckPanel() {
           )}
           {!s.available && (
             <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-200">
-              Clips aren&apos;t checked: add an OpenRouter key in Settings → API keys.
+              Clips aren&apos;t checked: add an OpenRouter key in{" "}
+              <a href="#keys" className="underline py-3">
+                Settings → API keys
+              </a>
+              .
             </div>
           )}
           <label className="flex items-start gap-2 text-sm cursor-pointer">
@@ -121,16 +125,16 @@ export function ClipCheckPanel() {
                 </button>
               )}
             </div>
-            <div className="text-[11px] text-ink-400 mt-1 break-all">
+            <div className="text-xs text-ink-400 mt-1 break-all">
               In use: {s.model}
               {s.is_default ? " (default)" : ` · default: ${s.default_model}`}
-              {s.takes_images === false ? " · the catalog says it can't look at pictures" : ""}
-              {s.takes_images === null && !s.model.startsWith("mock/") ? " · not in the catalog" : ""}
+              {s.takes_images === false ? " · the model list says it can't look at pictures" : ""}
+              {s.takes_images === null && !s.model.startsWith("mock/") ? " · not in the model list" : ""}
             </div>
             {models && models.length === 0 && (
-              <div className="text-[11px] text-ink-400 mt-1">
-                The model catalog lists no chat models that take pictures. Refresh the catalog under Models, or enter
-                a model id below.
+              <div className="text-xs text-ink-400 mt-1">
+                The model list has no chat models that can look at pictures. Press &ldquo;Refresh now&rdquo; under
+                Models, or enter a model id below.
               </div>
             )}
             <form
@@ -143,7 +147,7 @@ export function ClipCheckPanel() {
               }}
             >
               <input
-                className="input max-w-xs text-xs"
+                className="input min-w-0 flex-1 basis-60 max-w-md"
                 placeholder="Other model id, e.g. provider/model"
                 value={custom}
                 onChange={(e) => setCustom(e.target.value)}

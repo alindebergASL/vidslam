@@ -47,25 +47,25 @@ export function PromptingPanel() {
         Prompting
       </h2>
       <p className="text-xs text-ink-400 mb-3">
-        Things to avoid, added after your own &ldquo;Avoid&rdquo; text on every Studio generation and
-        storyboard shot. Ambient scenes use their own list.
+        Things the AI should avoid, added after your own &ldquo;Avoid&rdquo; text on every Studio picture or
+        clip and every storyboard shot. Ambient scenes use their own list.
       </p>
       {error && <div className="text-xs text-accent mb-2">{error}</div>}
-      <div className="grid gap-3 md:grid-cols-2">
+      <div className="grid gap-3 lg:grid-cols-2">
         {(["image", "video"] as const).map((k) => (
           <div key={k}>
             <label className="label" htmlFor={`neg-default-${k}`}>
-              {k === "image" ? "Images: avoid" : "Video clips: avoid"}
+              {k === "image" ? "Pictures: avoid" : "Video clips: avoid"}
             </label>
             <textarea
               id={`neg-default-${k}`}
-              className="input min-h-[110px] text-xs"
+              className="input min-h-[110px]"
               maxLength={MAX}
               value={draft[k]}
               disabled={saved === null}
               onChange={(e) => setDraft({ ...draft, [k]: e.target.value })}
             />
-            <div className="text-[10px] text-ink-500 text-right">
+            <div className="text-xs text-ink-400 text-right">
               {draft[k].length}/{MAX}
             </div>
           </div>

@@ -125,7 +125,7 @@ export function Dropzone({
         className={clsx(
           "rounded-lg border border-dashed p-4 text-center transition cursor-pointer select-none",
           disabled
-            ? "border-ink-800 text-ink-500 cursor-not-allowed"
+            ? "border-ink-800 text-ink-400 cursor-not-allowed"
             : over
             ? "border-accent bg-accent/10 text-ink-100"
             : "border-ink-700 hover:border-ink-500 text-ink-300"
@@ -134,7 +134,7 @@ export function Dropzone({
         <div className="text-sm">
           {over ? "Drop files to upload" : "Drag files here or click to browse"}
         </div>
-        {hint && <div className="text-[10px] text-ink-400 mt-1">{hint}</div>}
+        {hint && <div className="text-xs text-ink-400 mt-1">{hint}</div>}
         <input
           ref={input}
           type="file"
@@ -191,7 +191,7 @@ export function Dropzone({
               </span>
               <span className="truncate flex-1">{r.name}</span>
               {r.state === "error" && r.error && (
-                <span className="text-[10px] text-red-300/80 truncate max-w-[40%]">{r.error}</span>
+                <span className="text-xs text-red-300/80 truncate max-w-[40%]">{r.error}</span>
               )}
             </li>
           ))}

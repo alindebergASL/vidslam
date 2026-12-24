@@ -196,7 +196,7 @@ export function ModelPickerDialog({
     <Dialog title="Try another model" onClose={onClose}>
       <p className="text-xs text-ink-300 line-clamp-3">{job.prompt || `Studio ${kind}`}</p>
       {job.provider_model && (
-        <p className="text-[11px] text-ink-400">
+        <p className="text-xs text-ink-400">
           Made with {job.provider_model}
           {ranOn ? ` · ${ranOn}` : ""}
         </p>
@@ -222,7 +222,7 @@ export function ModelPickerDialog({
           )}
         </div>
       )}
-      <p className="text-[11px] text-ink-400">
+      <p className="text-xs text-ink-400">
         {isOp
           ? "Runs the same step again on the same picture with this model. The original stays."
           : `Makes a new ${kind} with the same prompt, avoid list, references and aspect. The original stays.`}
@@ -352,7 +352,7 @@ export function CharacterSheetDialog({
               >
                 <input type="checkbox" checked={picked.includes(v.id)} onChange={() => toggle(v.id)} />
                 <span className="flex-1">{v.label}</span>
-                <span className="text-[10px] text-ink-400">{v.aspect_ratio}</span>
+                <span className="text-xs text-ink-400">{v.aspect_ratio}</span>
               </label>
             ))}
           </div>
@@ -366,7 +366,7 @@ export function CharacterSheetDialog({
               <ModelOptions models={models} intent="identity" count={sheetRefs} prices={false} />
             </select>
             {sheetEditor && (
-              <p className="text-[11px] text-ink-400 mt-1">Sogni runs this as {sheetEditor.name}.</p>
+              <p className="text-xs text-ink-400 mt-1">Sogni runs this as {sheetEditor.name}.</p>
             )}
           </div>
         )}
