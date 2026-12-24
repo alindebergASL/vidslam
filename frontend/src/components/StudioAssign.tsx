@@ -259,7 +259,7 @@ export function OldGuesses({
   return (
     <div className="card mb-3 flex flex-wrap items-center gap-2 p-3 text-sm" role="region" aria-label="Old results">
       <p className="min-w-0 flex-1 basis-64">
-        Studio filed {results(ids.length)} under a character or scene because it had to pick someone.
+        {results(ids.length)} {ids.length === 1 ? "is" : "are"} probably only under a character or scene because Studio had to pick someone.
       </p>
       <button
         type="button"
