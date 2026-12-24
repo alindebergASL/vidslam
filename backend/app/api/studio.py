@@ -393,7 +393,9 @@ def preview_job(job_id: int, ext: Optional[Literal["jpg", "png"]] = Query(None, 
         raise HTTPException(404, "result not ready")
     if ext and j.output_kind != "image":
         raise HTTPException(400, "Only pictures can be converted")
-    return picture_response(Path(j.result_path), media_type_of(j.result_path, j.output_kind), ext)
+    path, mime = Path(j.result_path), media_type_of(j.result_path, j.output_kind)
+    db.close()  # a conversion can wait for its turn: not with a connection
+    return picture_response(path, mime, ext)
 
 
 _MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",

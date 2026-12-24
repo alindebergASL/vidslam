@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import threading
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -11,10 +12,18 @@ from PIL import Image, ImageOps
 
 from .storage import UnsupportedUpload, UploadError, open_image
 
+# One picture at a time: a 100-megapixel one takes about 1 GB while it converts.
+_one_at_a_time = threading.Lock()
+
 
 def converted_image(path: Path, ext: Literal["jpg", "png"]) -> tuple[bytes, str]:
     """(bytes, mime type) of the picture at `path` as a JPEG or PNG, at its
     full size ("Download as"). What is see-through becomes white in a JPEG."""
+    with _one_at_a_time:
+        return _convert(path, ext)
+
+
+def _convert(path: Path, ext: Literal["jpg", "png"]) -> tuple[bytes, str]:
     img = open_image(path.read_bytes())
     try:
         try:

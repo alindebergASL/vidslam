@@ -228,7 +228,9 @@ def asset_preview(asset_id: int, ext: Optional[Literal["jpg", "png"]] = Query(No
         raise HTTPException(400, "Only pictures can be converted")
     if not Path(a.file_path).exists():
         raise HTTPException(404, "asset file missing")
-    return picture_response(Path(a.file_path), a.mime_type, ext)
+    path, mime = Path(a.file_path), a.mime_type
+    db.close()  # a conversion can wait for its turn: not with a connection
+    return picture_response(path, mime, ext)
 
 
 @router.get("/public-assets/{token}")

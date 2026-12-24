@@ -3,6 +3,8 @@ had as a JPG or PNG."""
 from __future__ import annotations
 
 import io
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from PIL import Image, ImageCms
@@ -90,6 +92,34 @@ def test_what_cannot_be_converted_says_so(auth_client):
         assert _get(auth_client, _picture(auth_client, raw, "png"), "jpg").status_code == 400
     assert _get(auth_client, clip, "gif").status_code == 422
     assert _get(auth_client, 999, "jpg").status_code == 404
+
+
+def test_pictures_are_converted_one_at_a_time(tmp_path, monkeypatch):
+    from app.services import pictures
+
+    path = tmp_path / "a.webp"
+    path.write_bytes(_bytes(Image.new("RGB", (40, 30), "blue"), "WEBP"))
+    now, most, opened = [], [], pictures.open_image
+
+    def slow(raw):
+        now.append(1)
+        most.append(len(now))
+        time.sleep(0.03)
+        try:
+            return opened(raw)
+        finally:
+            now.pop()
+
+    monkeypatch.setattr(pictures, "open_image", slow)
+    with ThreadPoolExecutor(4) as pool:
+        done = list(pool.map(lambda _: pictures.converted_image(path, "png")[1], range(4)))
+    assert (done, max(most)) == (["image/png"] * 4, 1)
+    # A picture that can't be converted doesn't block the next one.
+    bad = tmp_path / "bad.webp"
+    bad.write_bytes(b"no")
+    with pytest.raises(pictures.UploadError):
+        pictures.converted_image(bad, "png")
+    assert pictures.converted_image(path, "jpg")[1] == "image/jpeg"
 
 
 def test_a_cast_picture_too(auth_client):

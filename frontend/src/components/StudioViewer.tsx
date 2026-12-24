@@ -85,6 +85,9 @@ export function downloadName(item: ViewerItem): { base: string; ext: string } {
   };
 }
 
+/** Conversions on their way: a very large picture takes a while, and a second click shouldn't start another. */
+const converting = new Set<string>();
+
 /** Save the item's own file, or (a picture) converted to `as`. */
 export async function downloadItem(
   item: ViewerItem,
@@ -92,10 +95,17 @@ export async function downloadItem(
   as?: "jpg" | "png"
 ): Promise<void> {
   const url = as ? api.pictureAs({ jobId: item.job?.id, assetId: item.assetId }, as) : item.imageUrl || item.videoUrl;
-  if (!url) return;
+  if (!url || converting.has(url)) return;
   const n = downloadName(item);
-  if (!(await downloadFile(url, n.base, as || n.ext)))
-    toast.error("Couldn't download the file", { action: { label: "Open", href: url }, key: "download" });
+  const key = as ? `download ${url}` : "download";
+  if (as) {
+    converting.add(url);
+    toast.info(`Converting to ${as.toUpperCase()}…`, { key, duration: 0 });
+  }
+  const ok = await downloadFile(url, n.base, as || n.ext);
+  converting.delete(url);
+  if (!ok) toast.error("Couldn't download the file", { action: { label: "Open", href: url }, key });
+  else if (as) toast.success(`Converted to ${as.toUpperCase()}`, { key });
 }
 
 /** "Download as JPG" and "Download as PNG" for a picture, without the type it already is. */
