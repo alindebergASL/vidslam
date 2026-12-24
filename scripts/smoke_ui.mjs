@@ -39,8 +39,8 @@ const ROUTES = [
   { path: '/projects/1/hooks',       expect: /Try other openings/ },
   { path: '/ambient',                expect: /Ambient/ },
   { path: '/ambient/new',            expect: /New ambient scene/ },
-  { path: `/ambient/${AMBIENT_ID}`,  expect: /Loop clip/ },
-  { path: '/brand',                  expect: /Brand Kits/ },
+  { path: `/ambient/${AMBIENT_ID}`,  expect: /Make the full video/ },
+  { path: '/brand',                  expect: /Brand kits/ },
   { path: '/settings',               expect: /Settings/ },
 ];
 
