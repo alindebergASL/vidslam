@@ -3627,6 +3627,8 @@ def save_studio_result_as_asset(
     db.flush()
     job.result_asset_id = asset.id
     job.status = "saved"
+    if job.for_avatar_id is None and job.for_ingredient_id is None:
+        job.for_avatar_id, job.for_ingredient_id = asset.avatar_id, asset.ingredient_id
     job.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(asset)

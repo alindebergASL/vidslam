@@ -88,7 +88,7 @@ from typing import BinaryIO, Optional, Union
 from sqlalchemy.orm import Session
 
 from .. import models
-from .image_ops import STUDIO_DELETED, OpError, live_folder, owner_exists
+from .image_ops import STUDIO_DELETED, OpError, beside, kept_with, live_folder, owner_exists
 from .renderer import extract_frame_at
 
 OP = "extract_frame"
@@ -214,7 +214,7 @@ def new_clip_job(db: Session, src: models.AssetGenerationJob, at: At, *,
     return models.AssetGenerationJob(
         owner_kind=src.owner_kind, owner_id=src.owner_id, output_kind="image", prompt=label,
         negative_prompt="", reference_asset_ids_json=[], provider=PROVIDER, provider_model=LOCAL_MODEL,
-        label=label, operation=OP, source_job_id=src.id, options_json=options, folder_id=src.folder_id,
+        label=label, operation=OP, source_job_id=src.id, options_json=options, **beside(src),
         status="pending",
     )
 
@@ -502,7 +502,7 @@ def _frame_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: Bin
         owner_kind=owner_kind, owner_id=owner_id, output_kind="image", prompt=label, negative_prompt="",
         reference_asset_ids_json=[], provider=PROVIDER, provider_model=LOCAL_MODEL, label=label,
         operation=OP, options_json={"at": at, "upload": name}, folder_id=live_folder(db, folder_id),
-        status="submitted",
+        **kept_with(owner_kind, owner_id), status="submitted",
     )
     db.add(job)
     db.commit()
@@ -656,7 +656,7 @@ def new_join_job(sources: list[models.AssetGenerationJob], transition: str,
         prompt=label, negative_prompt="", reference_asset_ids_json=[], provider=PROVIDER,
         provider_model=JOIN_MODEL, label=label, operation=JOIN_OP, source_job_id=None,
         options_json={"job_ids": [s.id for s in sources], "transition": transition, "crossfade": crossfade},
-        folder_id=first.folder_id, status="pending",
+        **beside(first), status="pending",
     )
 
 
@@ -1403,7 +1403,8 @@ def _video_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: Bin
         provider=PROVIDER, provider_model=UPLOAD_MODEL, label=UPLOAD_LABEL, operation=UPLOAD_OP,
         options_json={"upload": name, "has_audio": has_audio, "reencoded": True},
         result_path=str(path), result_width=size[0], result_height=size[1],
-        result_duration_seconds=round(length, 3), folder_id=live_folder(db, folder_id), status="completed",
+        result_duration_seconds=round(length, 3), folder_id=live_folder(db, folder_id),
+        **kept_with(owner_kind, owner_id), status="completed",
     )
     try:
         db.add(job)

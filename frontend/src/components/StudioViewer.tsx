@@ -8,6 +8,7 @@ import { costText, ranOnText, studioStatusLabel } from "@/components/StudioLibra
 import { downloadFile, extFromMime, extFromPath } from "@/lib/download";
 import { useToast } from "@/components/Toaster";
 import { sourceChipText } from "@/components/ImageOps";
+import { jobFor, NOBODY } from "@/components/StudioOwner";
 import { clockText, frameSeconds } from "@/components/FrameFromVideo";
 
 /** Operations made here without a model and without one original picture
@@ -33,7 +34,6 @@ export type ViewerItem = {
 
 export type ViewerActions = {
   onFavorite: (job: StudioJob) => void;
-  onQuickSave: (job: StudioJob) => void;
   onAssign: (job: StudioJob) => void;
   onRemix: (job: StudioJob) => void;
   onTryModel: (job: StudioJob) => void;
@@ -494,18 +494,7 @@ export function StudioViewer({
               {job.favorite ? "★ Favorite" : "☆ Favorite"}
             </button>
           )}
-          {job && job.status === "completed" && !isVideo && job.owner_kind !== "none" && (
-            <button
-              onClick={() => actions.onQuickSave(job)}
-              className={act}
-              title={`Save to this job's ${
-                job.owner_kind === "ingredient" ? "scene as a reference" : "character as a lifestyle shot"
-              }`}
-            >
-              Save
-            </button>
-          )}
-          {job && finished && !isVideo && (
+          {job && finished && (
             <button onClick={closeThen(() => actions.onAssign(job))} className={act}>
               Assign to…
             </button>
@@ -622,7 +611,7 @@ export function StudioViewer({
               Animate this
             </button>
           )}
-          {job && finished && job.owner_kind !== "none" && (
+          {job && finished && jobFor(job) !== NOBODY && (
             <button onClick={closeThen(() => actions.onNewProject(job))} className={act}>
               New project →
             </button>

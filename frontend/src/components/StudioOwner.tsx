@@ -5,8 +5,10 @@ import type { Asset, Avatar, Ingredient, StudioJob, StudioOwnerKind } from "@/li
 /** Who a Studio result is for, as a select value: "avatar:3", "ingredient:5" or this. */
 export const NOBODY = "none:0";
 
-export function jobOwner(job: Pick<StudioJob, "owner_kind" | "owner_id">): string {
-  return `${job.owner_kind}:${job.owner_id}`;
+/** Who a result is kept with now (not who it was made under: owner_kind, owner_id). */
+export function jobFor(job: Pick<StudioJob, "for_avatar_id" | "for_ingredient_id">): string {
+  if (job.for_avatar_id) return `avatar:${job.for_avatar_id}`;
+  return job.for_ingredient_id ? `ingredient:${job.for_ingredient_id}` : NOBODY;
 }
 
 /** The character or scene a Cast picture belongs to. */

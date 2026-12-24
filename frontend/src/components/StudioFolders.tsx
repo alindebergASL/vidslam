@@ -69,7 +69,7 @@ export function FolderBar({
     <div className="mb-3 flex flex-wrap items-center gap-2" role="group" aria-label="Folders">
       <div className="flex min-w-0 max-w-full items-center gap-2 overflow-x-auto pb-1">
         {chip("all", "all", "Everything", data.everything, "Every Studio result")}
-        {chip("unsorted", "unsorted", "Unsorted", data.unsorted, "Made for nobody yet and not in a folder")}
+        {chip("unsorted", "unsorted", "Unsorted", data.unsorted, "For nobody yet and not in a folder")}
         {data.folders.map((f) => chip(`f${f.id}`, f.id, f.name, f.count, f.name))}
         <button type="button" className="chip text-xs shrink-0" onClick={() => setNaming("new")}>
           + New folder

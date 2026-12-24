@@ -479,6 +479,15 @@ class AssetGenerationJob(Base):
         ForeignKey("studio_folders.id", name="fk_asset_generation_jobs_folder_id", ondelete="SET NULL"),
         nullable=True, index=True,
     )
+    # Who it is kept with: a label the user can change, at most one of the
+    # two. owner_kind/owner_id above is who it was made under: the content
+    # filter reads that one and it never changes when results are sorted.
+    # The filter must never read these. Migration 0014.
+    for_avatar_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("avatars.id", name="fk_asset_generation_jobs_for_avatar_id", ondelete="SET NULL"), nullable=True)
+    for_ingredient_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("ingredients.id", name="fk_asset_generation_jobs_for_ingredient_id", ondelete="SET NULL"),
+        nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
 
