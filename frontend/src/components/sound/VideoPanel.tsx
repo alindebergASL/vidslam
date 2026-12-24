@@ -14,6 +14,9 @@ import { usePoll } from "@/lib/usePoll";
 type Pick = { kind: "studio" | "asset"; id: number; url: string };
 
 const DARK_DEFAULT = 10;
+// "Night closes in" takes this long, at most half the time until it is dark
+// (services/story_compose.py NIGHT_SECONDS).
+const NIGHT_SECONDS = 300;
 
 /**
  * The finished story as a video: a picture for the first chapter, and for any
@@ -37,6 +40,7 @@ export function VideoPanel({
   const [picks, setPicks] = useState<Record<number, Pick>>({});
   const [dark, setDark] = useState(false);
   const [darkAfter, setDarkAfter] = useState(String(DARK_DEFAULT));
+  const [night, setNight] = useState(false);
   const [choosing, setChoosing] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
   // The server's last choices fill the form once; after that it is the
@@ -65,6 +69,7 @@ export function VideoPanel({
         );
         setDark(v.dark_after_minutes != null);
         setDarkAfter(String(v.dark_after_minutes ?? DARK_DEFAULT));
+        setNight(v.night);
       }
       setFailed(false);
     } catch {
@@ -105,6 +110,7 @@ export function VideoPanel({
   const minutes = Number(darkAfter);
   const minutesOk = !dark || (Number.isInteger(minutes) && minutes >= 1 && minutes <= 600);
   const many = chapters.length > 1;
+  const black = Math.min(minutes * 60, data.duration ?? Infinity);
 
   /** What a chapter shows: its own picture, else the one before it (and
    *  before the first one chosen, that one). */
@@ -125,6 +131,7 @@ export function VideoPanel({
         sound_render_id: data.sound_render_id,
         pictures: chosen.map((c) => ({ chapter: c.index, kind: picks[c.index].kind, id: picks[c.index].id })),
         dark_after_minutes: dark ? minutes : null,
+        night: dark && night,
       });
       // Shown as busy from the answer itself, even if the refresh below fails.
       setData((d) => d && { ...d, busy: true, error: "", project_id: made.project_id });
@@ -267,7 +274,31 @@ export function VideoPanel({
             />
             <span>minutes</span>
           </div>
-          <p className="text-xs text-ink-400">Good for falling asleep: the screen fades to black and the story plays on.</p>
+          {dark && (
+            <fieldset className="mt-1 text-xs text-ink-200">
+              <legend className="sr-only">How it goes black</legend>
+              {[
+                { on: false, label: "Fade to black in half a minute" },
+                { on: true, label: "Night closes in: slowly darker, the brightest spot last" },
+              ].map((o) => (
+                <label key={o.label} className="flex items-center gap-2 min-h-9 pointer-coarse:min-h-11">
+                  <input
+                    type="radio"
+                    name="how-it-goes-black"
+                    className="accent-iris"
+                    checked={night === o.on}
+                    onChange={() => setNight(o.on)}
+                  />
+                  {o.label}
+                </label>
+              ))}
+            </fieldset>
+          )}
+          <p className="text-xs text-ink-400">
+            {dark && night && minutesOk
+              ? `It starts to get darker at ${fmtClock(black - Math.min(NIGHT_SECONDS, black / 2))} and is black at ${fmtClock(black)}${black < minutes * 60 ? ", when the story ends" : ". The story plays on"}. Making the video takes a few minutes longer.`
+              : "Good for falling asleep: the screen fades to black and the story plays on."}
+          </p>
           <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-ink-800 pt-3">
             <button
               type="button"

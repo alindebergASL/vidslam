@@ -273,7 +273,7 @@ def state(db: Session, story: models.SoundStory) -> dict:
         "sound_render_id": source.id if source is not None else None,
         "blocked": blocked, "busy": busy, "chapters": chapters,
         "duration": source.duration_seconds if source is not None else None,
-        "dark_after_minutes": dark, "flagged": int(facts.get("flagged") or 0),
+        "dark_after_minutes": dark, "night": bool(cfg.get("night")), "flagged": int(facts.get("flagged") or 0),
         "error": error,
         "video": {"render_id": done.id, "created_at": done.created_at,
                   "outdated": bool(blocked) or (done.composition_json or {}).get("mix_key") != facts.get("mix_key")}
@@ -308,7 +308,7 @@ def _project_for(db: Session, story: models.SoundStory) -> models.VideoProject:
 
 
 def start(db: Session, story: models.SoundStory, pictures: list[dict], sound_render_id: int,
-          dark_after_minutes: Optional[int] = None) -> dict:
+          dark_after_minutes: Optional[int] = None, *, night: bool = False) -> dict:
     """Queue the video of `story` with `pictures` ([{chapter, kind, id}]),
     chosen for the chapters of render `sound_render_id`. Raises Refused;
     nothing is left behind then."""
@@ -334,7 +334,7 @@ def start(db: Session, story: models.SoundStory, pictures: list[dict], sound_ren
     try:
         ready = _prepare_pictures(db, pictures, folder)
         last = _newest(db, pid)
-        cfg = {"pictures": ready, "dark_after_minutes": dark_after_minutes, "folder": folder.name,
+        cfg = {"pictures": ready, "dark_after_minutes": dark_after_minutes, "night": night, "folder": folder.name,
                "chapters": [{"index": c["index"], "title": c["title"]} for c in source.chapters_json],
                "sound_render_id": source.id, "mix_key": facts["mix_key"],
                "after_render_id": last.id if last is not None else 0}
@@ -478,12 +478,13 @@ def render(db: Session, project_id: int) -> Optional[models.Render]:
         chapters = [{k: c[k] for k in ("index", "title", "start", "end")} for c in source.chapters_json]
         dark = cfg.get("dark_after_minutes")
         states = story_compose.plan_states(total, _by_chapter(chapters, cfg["pictures"]),
-                                           dark_after=float(dark) * 60 if dark else None)
+                                           dark_after=float(dark) * 60 if dark else None, night=bool(cfg.get("night")))
         # Everything recorded with the video, while the story is surely there.
         made_from = {
             **facts, "kind": MODE, "story_id": story.id, "story_title": story.title or "",
             "sound_render_id": source.id, "script_version": source.script_version, "chapters": chapters,
             "duration_seconds": round(total, 3), "aspect_ratio": ASPECT, "dark_after_minutes": dark,
+            "night": bool(dark and cfg.get("night")),
             "pictures": [{k: p[k] for k in ("chapter", "kind", "id")} for p in cfg["pictures"]]}
         db.commit()  # no transaction is held open over the work
         final, said = story_compose.compose(audio=audio, total=total, states=states, pictures=pictures,

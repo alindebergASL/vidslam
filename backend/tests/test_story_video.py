@@ -56,6 +56,91 @@ def test_it_goes_dark_when_asked_and_stays_dark():
     assert _on_screen(sc.plan_states(60, [(0, "a")], dark_after=600)) == [(0, "a", 1.5), (57, "black", 3)]
 
 
+def test_night_closes_in_step_by_step():
+    st = sc.plan_states(3600, [(0, "a"), (200, "b"), (450, "c"), (900, "d")], dark_after=600, night=True)
+    # Black at ten minutes, from five on; the chapter at 7:30 comes with the
+    # step that ends there, the one after the dark is never seen.
+    assert _on_screen(st) == [
+        (0, "a", 1.5), (198.77, "b", 2.5), *[(300 + 30 * i, f"b@{i + 1}", 30) for i in range(4)],
+        *[(420 + 30 * i, f"c@{i + 5}", 30) for i in range(5)], (570, sc.BLACK, 30)]
+    # Two minutes: half of that. No time given: no night.
+    assert _on_screen(sc.plan_states(600, [(0, "a")], dark_after=120, night=True))[1] == (60, "a@1", 6)
+    assert len(sc.plan_states(600, [(0, "a")], night=True)) == 2
+
+
+@pytest.mark.parametrize("total", [1.0, 19.9, 20.0, 45.3, 599.98, 601.7])
+def test_a_story_over_before_it_is_dark_closes_in_by_its_end(total):
+    chapters = [(0, "a"), (total * 0.4, "b"), (total * 0.97, "c")]
+    st = sc.plan_states(total, chapters, dark_after=600, night=True)
+    end = -int(-total * FPS // 1)
+    assert st[-1].image == sc.BLACK and (total > 600 or st[-1].at + st[-1].dissolve >= end - 1)
+    for a, b in zip(st, st[1:], strict=False):
+        assert a.at + a.dissolve <= b.at and a.dissolve >= 10 and a.image != b.image
+    assert any("@" in s.image for s in st) == (total >= 20)
+
+
+def test_the_edges_go_dark_first_and_the_light_last(tmp_path):
+    img = Image.new("L", (1920, 1080), 60)
+    img.paste(220, (1300, 500, 1400, 640))  # a lamp, right of the middle
+    pic = tmp_path / "p.png"
+    pic.write_bytes(sc.fit_picture(_bytes(img.convert("RGB"), "PNG")))
+
+    def at(step: int, box: tuple) -> float:
+        from PIL import ImageStat
+
+        shot = Image.open(sc.night_picture(pic, step, tmp_path / "n.png"))
+        assert shot.size == (1920, 1080)
+        return ImageStat.Stat(shot.convert("L").crop(box)).mean[0]
+
+    corner, middle, lamp = (0, 0, 100, 100), (910, 490, 1010, 590), (1310, 510, 1390, 630)
+    assert abs(at(0, middle) - 60) < 1 and abs(at(0, lamp) - 220) < 1, "nothing is lost by rounding"
+    assert at(5, corner) < 2 and at(5, middle) > 45 and at(5, lamp) > 200
+    assert at(9, middle) < 10
+    for box in (corner, middle, lamp):
+        light = [at(n, box) for n in range(0, 10, 3)]
+        assert all(b < a + 0.1 for a, b in zip(light, light[1:], strict=False)), light
+
+
+def _light(video: Path, seconds: float) -> list[list[int]]:
+    """Every picture of the video as 16x9 areas, in 1/256 of a level."""
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-t", str(seconds), "-i", str(video), "-vf", "scale=16:9:flags=area,format=gray16le",
+         "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+    vals = memoryview(raw).cast("H")
+    return [list(vals[i:i + 144]) for i in range(0, len(vals), 144)]
+
+
+def test_the_night_closes_in_without_visible_steps(tmp_path, monkeypatch):
+    monkeypatch.setattr(sc, "WIDTH", 480)
+    monkeypatch.setattr(sc, "HEIGHT", 270)
+    monkeypatch.setattr(sc, "NIGHT_STEPS", 2)
+    monkeypatch.setitem(sc.renderer.GRAIN_CRF, 270, sc.renderer.GRAIN_CRF[1080])  # as a full-size one
+    pic = tmp_path / "a.png"
+    pic.write_bytes(sc.fit_picture(_bytes(Image.new("RGB", (640, 360), (40, 32, 24)), "PNG")))
+    sound = tmp_path / "s.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=300:r=48000", "-t", "82",
+                    "-c:a", "aac", str(sound)], check=True)
+    total = sc.audio_seconds(sound)
+    (tmp_path / "w").mkdir()
+    final, _ = sc.compose(audio=sound, total=total, pictures={"a": pic}, scratch=tmp_path / "w",
+                          states=sc.plan_states(total, [(0, "a")], dark_after=80, night=True))
+    seen = _light(final, 82)
+    biggest = max(abs(a - b) for one, two in zip(seen[39 * FPS:], seen[39 * FPS + 1:], strict=False)
+                  for a, b in zip(one, two, strict=True)) / 256
+    assert biggest < 0.9, "an area steps by a whole brightness level at once"
+    assert max(seen[-1]) < 256 < min(seen[38 * FPS])
+    # Nor does its grain change where the night begins and at its next step.
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(final), "-vf",
+                          f"select='between(n,{40 * FPS - 1},{40 * FPS})+between(n,{60 * FPS - 1},{60 * FPS})',"
+                          "format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-"],
+                         capture_output=True, check=True).stdout
+    one = 480 * 270
+    assert len(raw) == 4 * one
+    for k in (0, 2):
+        a, b = raw[k * one:(k + 1) * one], raw[(k + 1) * one:(k + 2) * one]
+        assert sum(abs(x - y) for x, y in zip(a, b, strict=True)) / one < 1.0
+
+
 @pytest.mark.parametrize("total,starts", [(1.0, [0]), (4.0, [0, 1, 2, 3]), (30.3, [0, 0.2, 0.5, 15, 15.1, 29.9])])
 def test_very_short_chapters_still_add_up(total, starts):
     st = sc.plan_states(total, [(s, f"p{i}") for i, s in enumerate(starts)])
@@ -264,6 +349,34 @@ def test_a_finished_story_becomes_a_video(auth_client, calls):  # noqa: F811
     assert _make(auth_client, sid, [(second, blue)])["project_id"] == pid
     assert [r[1] for r in _video_rows()] == ["completed", "completed"]
     assert _near(_pixel(Path(_video_rows()[1][2]), turn / 2), BLUE), "chapters before the first picture show it too"
+
+
+def test_the_night_is_asked_for_kept_and_recorded(auth_client, calls, monkeypatch):  # noqa: F811
+    from app import models
+
+    asked = []
+    plan = sc.plan_states
+    monkeypatch.setattr(sc, "plan_states", lambda *a, **k: asked.append(k) or plan(*a, **k))
+    monkeypatch.setattr(sc, "SHORTEST", 10)  # this story is a few seconds long
+    sid = _made(auth_client)["id"]
+    _render(auth_client, sid)
+    red, _ = _pictures(auth_client)
+    st = _state(auth_client, sid)
+    assert st["night"] is False
+    body = {"sound_render_id": st["sound_render_id"], "dark_after_minutes": 1, "night": True,
+            "pictures": [{"chapter": st["chapters"][0]["index"], "kind": "studio", "id": red}]}
+    assert auth_client.post(f"/api/sound/stories/{sid}/video", json=body).status_code == 202
+    assert asked == [{"dark_after": 60.0, "night": True}]
+    st = _state(auth_client, sid)
+    assert (st["error"], st["night"], st["dark_after_minutes"]) == ("", True, 1)
+    db = _db()
+    try:
+        r = db.query(models.Render).one()
+        assert r.composition_json["night"] is True
+        # From the middle on, in ten steps, black at the end.
+        assert r.render_log.startswith("story video: 11 changes"), r.render_log
+    finally:
+        db.close()
 
 
 def test_the_video_outlives_its_story_and_the_pictures(auth_client, calls):  # noqa: F811
