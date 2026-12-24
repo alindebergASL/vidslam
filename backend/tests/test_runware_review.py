@@ -162,7 +162,7 @@ def test_a_finished_video_whose_download_fails_is_still_counted(client, live, mo
     jid = _video_job()
     db = SessionLocal()
     try:
-        assert video_jobs.complete(db, jid, cost=0.7, result_url="https://vm.runware.ai/v.mp4") == "failed"
+        assert video_jobs.complete(db, jid, cost=0.7, result_url="https://vm.runware.ai/v.mp4") == "fetching again"
     finally:
         db.close()
     assert [r[:4] for r in _spend_rows(provider="runware")] == [("runware", "video", 0.7, False)]

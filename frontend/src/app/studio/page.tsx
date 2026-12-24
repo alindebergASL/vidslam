@@ -1905,7 +1905,7 @@ function TileCard({
       {!tile.imageUrl && !tile.videoUrl && (
         <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-ink-400 text-xs p-3 text-center">
           <span title={tile.status}>{statusText || "Preview unavailable"}</span>
-          {failed && job?.error && <span className="text-xs line-clamp-4">{job.error}</span>}
+          {(failed || job?.status === "polling") && job?.error && <span className="text-xs line-clamp-4">{job.error}</span>}
         </div>
       )}
 

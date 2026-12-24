@@ -153,8 +153,14 @@ def record_video_job(db: Session, job: models.VideoJob) -> None:
     # A hook-lab opening's lip-sync is a lip-sync too: its kind and rate.
     kind = "avatar" if job.purpose in ("avatar", "hook_avatar") else "video"
     ref = f"video_job:{job.id}"
-    if db.query(models.SpendEntry.id).filter_by(ref=ref).first():
-        return  # already recorded (a retried completion)
+    before = db.query(models.SpendEntry).filter_by(ref=ref).first()
+    if before is not None:  # already recorded (a retried completion)
+        if before.is_estimate and job.cost_usd is not None and job.provider != "sogni":
+            # Estimated when its download was cut off; now the cost is known.
+            before.cost_usd, before.is_estimate = round(float(job.cost_usd), 6), False
+            before.source, before.note = "provider", ""
+            db.commit()
+        return
     if job.provider == "sogni":
         _record_sogni_video(db, job, kind, ref)
         return

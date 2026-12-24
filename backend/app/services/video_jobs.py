@@ -25,6 +25,7 @@ import hashlib
 import hmac
 import logging
 import os
+import secrets
 import threading
 import time
 from datetime import datetime, timedelta
@@ -51,8 +52,13 @@ TERMINAL = ("completed", "failed")
 HOOK_PURPOSES = ("hook_shot", "hook_avatar")
 # A job is "completing" only while one worker downloads its clip. If that
 # worker dies, nothing else moves the job on: past this age it is treated as
-# stuck, no longer counts as being made, and the sweeper fails it.
+# stuck, no longer counts as being made, and the sweeper has it fetched again.
 COMPLETING_STALE_SECONDS = 600
+# A clip the provider finished is paid for. When it can't be downloaded or
+# saved, it is asked for again (a fresh link each time), less and less often,
+# for this long, before it is given up.
+FETCH_FOR = timedelta(hours=6)
+FETCH_AGAIN_SECONDS, FETCH_AGAIN_MAX = 15, 900
 # OpenRouter's "in-flight budget" 402: the account's running jobs hold the
 # credit. The clip waits in line until one of ours finishes, or this long at
 # the front of the line, then is sent again. Refused for the same reason (which
@@ -74,8 +80,12 @@ WAITING_FOR_CREDIT = ("Waiting for OpenRouter credit held by clips still being m
                       f"{int(CREDIT_LINE_MAX.total_seconds() // 60)}).")
 WAITING_FOR_ANSWER = ("OpenRouter didn't answer when this clip was sent, so it may be making it. Waiting to hear; "
                       "it isn't sent again.")
-_NOTES = (WAITING_FOR_CREDIT, WAITING_FOR_ANSWER)
+FETCHING_AGAIN = "This clip is made and paid for, but downloading it hasn't worked yet. Trying again; it costs nothing more."
+GONE = ("The clip was made and paid for, but the provider no longer has it, so it couldn't be downloaded. "
+        "Making it again is paid for again.")
+_NOTES = (WAITING_FOR_CREDIT, WAITING_FOR_ANSWER, FETCHING_AGAIN)
 _WAIT, _REQUEST, _SENDING = "credit_wait", "request", "sending_since"  # keys in context_json
+_FETCH = "fetch_again"  # another: {"since", "tries"} of a finished clip that didn't reach us
 # An OpenRouter job past our deadline may still finish, and bill, at
 # OpenRouter: it is failed for the render, then read again every
 # LATE_CHECK_MINUTES for LATE_CHECK_HOURS, so a cost it reports is recorded
@@ -335,7 +345,9 @@ def _show_wait(db: Session, job: models.VideoJob, text: str) -> None:
     if job.purpose in HOOK_PURPOSES:
         row, before = db.get(models.HookVariant, job.ref_id), ""
     elif job.purpose == "studio":
-        return
+        row, before = db.get(models.AssetGenerationJob, job.ref_id), ""
+        if text not in (FETCHING_AGAIN, "") or row is None or row.status != "polling":
+            return  # cancelled, deleted, or a wait the Studio doesn't show
     else:
         row, before = db.get(models.VideoShot, job.ref_id), str((job.context_json or {}).get("note") or "")
     if row is None:
@@ -651,10 +663,13 @@ def check(db: Session, job_id: int) -> str:
     from ..providers.openrouter_errors import OpenRouterError
 
     job.checks += 1
+    fetching = made(job)
     try:
         st = provider_for(job).poll(_submitted(job))
     except OpenRouterError as e:
-        if not e.transient:
+        if fetching and e.status_code == 404:
+            return fail(db, job_id, GONE)
+        if not e.transient and not fetching:
             # A refusal of the poll itself (the job is unknown, the key or
             # its credit is gone): asking again until the deadline won't help.
             job.context_json = {**(job.context_json or {}), "error": e.fields()}
@@ -667,11 +682,23 @@ def check(db: Session, job_id: int) -> str:
         log.warning("video job %s poll error: %s", job_id, e)
         st = None
     except Exception as e:  # noqa: BLE001 — transient; try again next sweep
+        if fetching and getattr(e, "status", None) == 404:
+            return fail(db, job_id, GONE)
         log.warning("video job %s poll error: %s", job_id, e)
         st = None
     if st is not None and st.state == "succeeded":
         db.commit()
         return complete(db, job_id, cost=st.cost, result_url=st.result_url)
+    if fetching and st is not None and st.state == "failed":
+        return fail(db, job_id, GONE)  # expired or deleted there: asking again won't bring it back
+    if fetching:
+        # It was finished before: no link this time. The deadline is for
+        # making a clip, not for fetching one.
+        db.commit()
+        mark = _claim_download(db, job_id)
+        if mark is None:
+            return "duplicate"
+        return _fetch_again(db, job_id, mark, "no link to it" if st is not None else "no answer")
     if st is not None and st.state == "failed":
         return fail_reported(db, job_id, st.error or "provider reported failure", cost=st.cost, kind=st.kind)
     if _now() > job.deadline_at:
@@ -773,15 +800,24 @@ def late_check(db: Session, job_id: int) -> str:
                 (get_settings().data_path / "studio" / "clips")
             out_dir.mkdir(parents=True, exist_ok=True)
             path = out_dir / f"vjob_{job.id}.mp4"
-            path.write_bytes(data)
+            _save(path, data)
             job.result_path = str(path)
             kept = "; its clip is kept"
         except Exception as e:  # noqa: BLE001
             log.warning("video job %s late check: download failed: %s", job_id, e)
+            if _now() <= until:  # paid for: try again at the next late check
+                ctx["late_made"] = True
+                job.context_json = ctx
+                job.next_check_at = _now() + timedelta(minutes=LATE_CHECK_MINUTES)
+                db.commit()
+                return "waiting"
             kept = "; its clip couldn't be downloaded"
         billed = (f"billed ${st.cost:.2f} (recorded)" if st.cost is not None
                   else "reported no cost (the rate-card estimate is recorded)")
         return settle(f"OpenRouter finished it later and {billed}{kept}.", "finished")
+    if ctx.get("late_made") and ((st is not None and st.state == "failed") or _now() > until):
+        return settle("OpenRouter finished it later and billed it (recorded), but its clip couldn't be downloaded "
+                      "before it was gone.", "finished")
     if st is not None and st.state == "failed":
         if st.cost:
             job.cost_usd = st.cost
@@ -832,43 +868,130 @@ def _claim(db: Session, job_id: int, to: str) -> bool:
     return res.rowcount == 1
 
 
+def _claim_download(db: Session, job_id: int) -> Optional[datetime]:
+    """Claim an active job to download its clip. The mark of this claim (the
+    `updated_at` it wrote), or None when another worker has it. A download
+    slower than COMPLETING_STALE_SECONDS is started a second time while the
+    first may still be going: only the mark's owner may say it failed, and
+    whichever arrives first completes the job (complete())."""
+    mark = _now()
+    J = models.VideoJob
+    res = db.execute(update(J).where(J.id == job_id, J.status.in_(ACTIVE))
+                     .values(status="completing", updated_at=mark))
+    db.commit()
+    return mark if res.rowcount == 1 else None
+
+
+def _write_part(path: Path, data: bytes) -> Path:
+    """`data` in a file of this attempt's own next to `path`, to be moved
+    there whole (a full disk or a killed worker leaves no half clip)."""
+    if not data:
+        raise RuntimeError("provider returned an empty video")
+    part = path.with_name(f"{path.stem}.{secrets.token_hex(4)}.part.mp4")
+    try:
+        part.write_bytes(data)
+    except OSError:
+        part.unlink(missing_ok=True)
+        raise
+    return part
+
+
+def _save(path: Path, data: bytes) -> None:
+    os.replace(_write_part(path, data), path)
+
+
+def made(job: models.VideoJob) -> bool:
+    """The provider finished (and billed) this clip, but it hasn't reached us."""
+    return _FETCH in (job.context_json or {})
+
+
+def _fetch_again(db: Session, job_id: int, mark: datetime, why: str, *, cost: Optional[float] = None) -> str:
+    """A job claimed for download (`mark`: _claim_download) whose clip is made
+    and paid for but didn't reach us: its spend is recorded, once, and check()
+    fetches it again later. Failed only after FETCH_FOR, or when its shot has
+    a newer clip. "duplicate" when the claim is no longer this worker's."""
+    from ..providers.openrouter_errors import plain
+
+    why = plain(why, 200)  # no links: they can open the clip
+    job = db.get(models.VideoJob, job_id)
+    db.refresh(job)
+    now = _now()
+    was = (job.context_json or {}).get(_FETCH) or {}
+    since, tries = was.get("since") or now.isoformat(), int(was.get("tries") or 0) + 1
+    log.warning("video job %s: the finished clip didn't reach us (try %s): %s", job_id, tries, why)
+    # The try right after a failure comes soon: most are a dropped connection.
+    wait = min(FETCH_AGAIN_MAX, FETCH_AGAIN_SECONDS * 2 ** min(tries - 1, 10))
+    J = models.VideoJob
+    res = db.execute(
+        update(J).where(J.id == job_id, J.status == "completing", J.updated_at == mark)
+        .values(status="running", updated_at=now, next_check_at=now + timedelta(seconds=wait),
+                cost_usd=cost if cost is not None else job.cost_usd,
+                context_json={**(job.context_json or {}), _FETCH: {"since": since, "tries": tries}})
+        .execution_options(synchronize_session=False))
+    db.commit()
+    if res.rowcount != 1:
+        return "duplicate"  # another worker took it on, or finished it
+    db.refresh(job)
+    try:
+        _record_spend(db, job)  # now, or the ledger and the monthly cap don't see it meanwhile
+    except Exception:  # noqa: BLE001 — never in the way of the clip
+        db.rollback()
+        log.exception("video job %s: couldn't record the spend of a clip not downloaded yet", job_id)
+    if job.purpose in ("shot", "avatar"):
+        from .pipeline import _newer_job
+
+        if _newer_job(db, job):
+            return fail(db, job_id, "The clip was made, but downloading it was interrupted; a newer one is used.")
+    if now - datetime.fromisoformat(since) >= FETCH_FOR:
+        hours = int(FETCH_FOR.total_seconds() // 3600)
+        return fail(db, job_id, f"The clip was made and paid for, but it couldn't be downloaded for {hours} hours "
+                                f"({why}). Making it again is paid for again.")
+    _show_wait(db, job, FETCHING_AGAIN)
+    return "fetching again"
+
+
 def complete(db: Session, job_id: int, *, cost: Optional[float] = None,
              result_url: Optional[str] = None) -> str:
     from . import storage
 
-    if not _claim(db, job_id, "completing"):
+    mark = _claim_download(db, job_id)
+    if mark is None:
         return "duplicate"
-    job = db.get(models.VideoJob, job_id)
+    job, part = db.get(models.VideoJob, job_id), None
     try:
         data = provider_for(job).download(_submitted(job), result_url=result_url)
-        if not data:
-            raise RuntimeError("provider returned an empty video")
         out_dir = storage.render_subdir(job.project_id) if job.project_id else \
             (get_settings().data_path / "studio" / "clips")
         out_dir.mkdir(parents=True, exist_ok=True)
         path = out_dir / f"vjob_{job.id}.mp4"
-        path.write_bytes(data)
+        part = _write_part(path, data)
         if (job.context_json or {}).get("audio") is False:
-            _strip_unasked_audio(path, job)
-    except Exception as e:  # noqa: BLE001
-        # The provider finished (and billed) the clip; only our download
-        # failed. Record the spend before failing, or the ledger and the
-        # monthly cap never see it.
-        job.cost_usd = cost
-        job.status = "running"  # let fail() claim it
+            _strip_unasked_audio(part, job)
+        # Exactly one download completes the job, whichever worker's it is:
+        # the handler below may submit the next paid clip. The file is moved
+        # inside the same transaction, so it is there when the job says so.
+        J, now = models.VideoJob, _now()
+        won = db.execute(
+            update(J).where(J.id == job_id, J.status.in_((*ACTIVE, "completing")))
+            .values(status="completed", result_path=str(path), completed_at=now, updated_at=now,
+                    cost_usd=cost if cost is not None else job.cost_usd)
+            .execution_options(synchronize_session=False)).rowcount == 1
+        if won:
+            os.replace(part, path)
         db.commit()
-        try:
-            _record_spend(db, job)
-        except Exception:  # noqa: BLE001 — never block marking the job failed
-            db.rollback()
-            log.exception("video job %s: couldn't record the spend of a failed download", job_id)
-        return fail(db, job_id, f"download failed: {e}")
-    job.result_path = str(path)
-    job.cost_usd = cost
-    job.status = "completed"
-    job.completed_at = _now()
-    db.commit()
+    except Exception as e:  # noqa: BLE001
+        db.rollback()
+        if part is not None:
+            part.unlink(missing_ok=True)
+        return _fetch_again(db, job_id, mark, str(e) or type(e).__name__, cost=cost)
+    if not won:
+        part.unlink(missing_ok=True)
+        log.info("video job %s: a second download of the same clip arrived; dropped", job_id)
+        return "duplicate"
+    db.refresh(job)
     _record_spend(db, job)
+    if made(job):
+        _show_wait(db, job, "")
     try:
         dispatch_completed(db, job)
     except Exception:  # noqa: BLE001
@@ -1035,33 +1158,27 @@ def waiting_for(db: Session, *, project_id: int,
 
 
 def fail_stuck_completing(db: Session, limit: int = 50) -> int:
-    """Fail jobs left in "completing" by a worker that died mid-download
-    (deploy, out of memory, restart), so whatever waits on them moves on and
-    the shot can be made again. Returns how many were failed."""
+    """Jobs left in "completing" by a worker that died mid-download (deploy,
+    out of memory, restart): the clip is made and paid for, so it is fetched
+    again (_fetch_again). Returns how many were failed instead: given up, or
+    their shot has a newer clip."""
     cutoff = _now() - timedelta(seconds=COMPLETING_STALE_SECONDS)
     stuck = [j.id for j in db.query(models.VideoJob.id)
              .filter(models.VideoJob.status == "completing", models.VideoJob.updated_at <= cutoff)
              .order_by(models.VideoJob.id).limit(limit)]
     failed = 0
     for jid in stuck:
+        # Claimed by touching it, so only one sweeper takes it on, and a
+        # worker still at it can no longer say it failed.
+        mark = _now()
         res = db.execute(
             update(models.VideoJob)
             .where(models.VideoJob.id == jid, models.VideoJob.status == "completing",
                    models.VideoJob.updated_at <= cutoff)
-            .values(status="running", updated_at=_now())  # let fail() claim it
+            .values(updated_at=mark)
         )
         db.commit()
-        if res.rowcount != 1:
-            continue
-        job = db.get(models.VideoJob, jid)
-        db.refresh(job)
-        # The provider finished (and billed) the clip; only our download died.
-        try:
-            _record_spend(db, job)
-        except Exception:  # noqa: BLE001 — never block marking the job failed
-            db.rollback()
-            log.exception("video job %s: couldn't record the spend of a stuck download", jid)
-        if fail(db, jid, "the clip was ready but saving it was interrupted; make it again") == "failed":
+        if res.rowcount == 1 and _fetch_again(db, jid, mark, "downloading it was interrupted") == "failed":
             failed += 1
     return failed
 
