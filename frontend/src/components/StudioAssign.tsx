@@ -245,6 +245,7 @@ export function OldGuesses({
   /** Take these off whoever they are with; the answer says who each was with, null = it failed (and said so). */
   onTakeOff: (ids: number[]) => Promise<StudioAssigned[] | null>;
 }) {
+  const toast = useToast();
   const [ids, setIds] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -266,8 +267,15 @@ export function OldGuesses({
         disabled={busy}
         onClick={async () => {
           setBusy(true);
-          const done = new Set((await onTakeOff(ids))?.map((a) => a.id));
-          setIds((cur) => cur.filter((i) => !done.has(i)));
+          try {
+            // Asked again: one given to someone while this was on screen stays with them.
+            const still = new Set((await api.studioGuessed()).ids);
+            const now = ids.filter((i) => still.has(i));
+            const done = new Set(now.length > 0 ? (await onTakeOff(now))?.map((a) => a.id) : []);
+            setIds(now.filter((i) => !done.has(i)));
+          } catch (e) {
+            toast.error(errorText(e, "Couldn't take them off"));
+          }
           setBusy(false);
         }}
       >
