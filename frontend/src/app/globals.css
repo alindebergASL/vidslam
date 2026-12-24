@@ -133,14 +133,14 @@
   /* Switched off: plainly not a button to press, but still readable. */
   &:disabled {
     background-image: none;
-    @apply bg-ink-700 text-ink-300 shadow-none brightness-100 opacity-100;
+    @apply bg-ink-700 text-ink-300 shadow-none brightness-100 opacity-100!;
   }
 }
 
 @utility btn-ghost {
   @apply btn bg-ink-800/70 border border-ink-700 hover:border-ink-500 hover:bg-ink-700 text-ink-100;
   &:disabled {
-    @apply border-ink-800 bg-ink-900/70 text-ink-400 opacity-100;
+    @apply border-ink-800 bg-ink-900/70 text-ink-400 opacity-100!;
   }
 }
 
