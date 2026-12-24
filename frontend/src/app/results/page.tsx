@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
+import { PageHeader } from "@/components/PageHeader";
 import { fmtLocal, PublishStateBadge } from "@/components/PublishState";
 import { useToast } from "@/components/Toaster";
 import { errText, VideoThumb } from "@/components/VideoThumb";
@@ -146,34 +147,33 @@ function Inner() {
   const connected = !!data?.configured && !!data?.connected;
 
   return (
-    <div className="p-4 md:p-8 max-w-6xl">
-      <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-semibold tracking-tight">Results</h1>
-          <p className="text-sm text-ink-300 mt-1">
-            How your uploads are doing on YouTube, and what they cost to make.
-          </p>
-        </div>
-        <div className="flex flex-col items-start sm:items-end gap-1">
-          <button
-            type="button"
-            className="btn-primary text-sm disabled:opacity-50"
-            onClick={refresh}
-            disabled={!connected || refreshing}
-          >
-            {refreshing ? "Refreshing…" : "Refresh numbers"}
-          </button>
-          {data?.last_refreshed_at && (
-            <span className="text-xs text-ink-400">Last updated {fmtLocal(data.last_refreshed_at)}</span>
-          )}
-          {data?.last_attempt_failed && (
-            <span className="text-xs text-amber-200" title={data.last_attempt_error || undefined}>
-              Last try{data.last_attempt_at ? ` (${fmtLocal(data.last_attempt_at)})` : ""} failed
-              {data.last_attempt_error ? `: ${data.last_attempt_error}` : ""}
-            </span>
-          )}
-        </div>
-      </header>
+    <div className="p-4 sm:p-8 max-w-6xl">
+      <PageHeader
+        title="Results"
+        actions={
+          connected && (
+            <button
+              type="button"
+              className="btn-primary text-sm disabled:opacity-50"
+              onClick={refresh}
+              disabled={refreshing}
+            >
+              {refreshing ? "Refreshing…" : "Refresh numbers"}
+            </button>
+          )
+        }
+      >
+        How your videos are doing on YouTube, and what they cost to make.
+        {data?.last_refreshed_at && (
+          <span className="mt-1 block text-xs text-ink-400">Last updated {fmtLocal(data.last_refreshed_at)}</span>
+        )}
+        {data?.last_attempt_failed && (
+          <span className="mt-1 block text-xs text-amber-200 break-words">
+            Last try{data.last_attempt_at ? ` (${fmtLocal(data.last_attempt_at)})` : ""} failed
+            {data.last_attempt_error ? `: ${data.last_attempt_error}` : ""}
+          </span>
+        )}
+      </PageHeader>
 
       {error && <div className="card p-3 mb-4 text-sm text-red-300">{error}</div>}
 
@@ -193,14 +193,14 @@ function Inner() {
       ) : data.rows.length === 0 ? (
         <Empty
           title="No uploads yet"
-          body="Publish a finished render to YouTube and it will appear here."
+          body="Publish a finished video to YouTube and it will appear here."
           action={<Link href="/publishing" className="btn-ghost text-sm">See what's ready to post</Link>}
         />
       ) : (
         <>
           {!connected && (
             <div className="card p-3 mb-4 text-sm text-amber-200 flex flex-wrap items-center justify-between gap-2" role="status">
-              <span>YouTube isn&apos;t connected — numbers stop updating until you reconnect</span>
+              <span>YouTube isn&apos;t connected. Numbers stop updating until you reconnect.</span>
               <Link href="/settings#youtube" className="btn-ghost text-sm">Open Settings</Link>
             </div>
           )}
@@ -242,8 +242,8 @@ function Inner() {
           <section aria-labelledby="per-video">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h2 id="per-video" className="text-base font-medium">Every video</h2>
-              {/* Phones have no column headers to click, so sorting lives here. */}
-              <label className="md:hidden flex items-center gap-2 text-sm">
+              {/* Phones and tablets have no column headers to click, so sorting lives here. */}
+              <label className="lg:hidden flex items-center gap-2 text-sm">
                 <span className="text-ink-300">Sort</span>
                 <select
                   className="input py-1.5 w-auto"
@@ -269,8 +269,8 @@ function Inner() {
               is only what that opening cost. “~$” means some of it is an estimate.
             </p>
 
-            {/* Desktop table */}
-            <div className="hidden md:block card overflow-x-auto">
+            {/* Wide screens: a table */}
+            <div className="hidden lg:block card overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-ink-800 text-xs uppercase tracking-wider text-ink-400">
@@ -324,8 +324,8 @@ function Inner() {
               </table>
             </div>
 
-            {/* Phone: stacked rows */}
-            <ul className="md:hidden space-y-2" aria-label="Every video">
+            {/* Phones and tablets: stacked rows */}
+            <ul className="lg:hidden space-y-2" aria-label="Every video">
               {rows.map((r) => (
                 <li key={r.publish_job_id} className="card p-3">
                   <VideoCell r={r} />

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
+import { PageHeader } from "@/components/PageHeader";
 import { Dropzone } from "@/components/Dropzone";
 import { TrainPanel } from "@/components/TrainPanel";
 import { AssignDialog, ASSET_SLOTS, demoteOtherHeroes, slotLabel } from "@/components/AssignDialog";
@@ -94,36 +95,36 @@ function CastInner() {
     !q || haystack.some((s) => s && s.toLowerCase().includes(q));
 
   return (
-    <div className="p-8 max-w-6xl">
-      <header className="mb-6 flex items-end justify-between">
-        <div>
-          <h1 className="text-3xl font-semibold tracking-tight">Cast</h1>
-          <p className="text-ink-300 mt-1">
-            Reusable characters, scenes, styles, and props used across projects and the Studio.
-          </p>
-        </div>
-        <button className="btn-primary" onClick={() => setCreating(true)}>
-          + New {tab === "characters" ? "Character" : "Ingredient"}
-        </button>
-      </header>
+    <div className="p-4 sm:p-8 max-w-6xl">
+      <PageHeader
+        title="Cast"
+        actions={
+          <button className="btn-primary" onClick={() => setCreating(true)}>
+            + New {tab === "characters" ? "character" : tabIngKind}
+          </button>
+        }
+      >
+        Characters, scenes, styles and objects you can use again in any project and in the Studio.
+      </PageHeader>
 
       <div className="flex flex-wrap items-center gap-2 mb-6">
         {(["characters", "scenes", "styles", "objects"] as Tab[]).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
+            aria-pressed={tab === t}
             className={clsx("chip capitalize", tab === t && "chip-active")}
           >
             {t}
           </button>
         ))}
-        <div className="ml-auto relative">
+        <div className="relative w-full lg:ml-auto lg:w-56">
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search…"
             aria-label="Search cast"
-            className="input text-sm py-1.5 pl-8 pr-8 w-56"
+            className="input text-sm py-1.5 pl-8 pr-10"
           />
           <span aria-hidden className="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-400 text-xs">
             ⌕
@@ -133,7 +134,7 @@ function CastInner() {
               type="button"
               aria-label="Clear search"
               onClick={() => setQuery("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-400 hover:text-ink-100 text-xs"
+              className="absolute inset-y-0 right-0 w-10 text-ink-300 hover:text-ink-100 text-xs"
             >
               ✕
             </button>
@@ -220,7 +221,7 @@ function CastInner() {
 
 function GridSkeleton() {
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3" aria-hidden>
+    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3" aria-hidden>
       {Array.from({ length: 4 }).map((_, i) => (
         <div key={i} className="card overflow-hidden">
           <div className="aspect-9/16 skeleton" />
@@ -252,7 +253,7 @@ function Grid({
         <div className="card p-10 text-center">
           <div className="text-base font-medium mb-1">No matches for “{query}”</div>
           <div className="text-xs text-ink-300">
-            Try a different name, persona, or visual-identity keyword.
+            Try a different name, or a word from the description.
           </div>
         </div>
       );
@@ -262,18 +263,17 @@ function Grid({
         <div className="text-3xl mb-2">☺</div>
         <div className="text-base font-medium mb-1">Nothing here yet</div>
         <div className="text-xs text-ink-300 max-w-sm mx-auto">
-          A cast member is a reusable visual reference — a Character with a hero
-          portrait, or an Ingredient (scene, style, object, prop). Add one, then
-          you can pull it into any project.
+          Add a character, scene, style or object with its pictures once, then use it in
+          any project.
         </div>
         <div className="text-xs text-ink-400 mt-3">
-          Tip: click <em>+ New</em> at the top, or load the demo cast from the Dashboard.
+          Tap <em>+ New</em> at the top, or load the demo cast from the Dashboard.
         </div>
       </div>
     );
   }
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
       {items.map((it) => (
         <button
           key={`${it.kind}-${it.id}`}
@@ -285,7 +285,7 @@ function Grid({
               <img src={String(it.heroUrl)} alt={it.title} className="w-full h-full object-cover" />
             )}
             <div className="absolute top-2 right-2 chip text-xs py-0.5">
-              {it.count} asset{it.count === 1 ? "" : "s"}
+              {it.count} picture{it.count === 1 ? "" : "s"}
             </div>
           </div>
           <div className="p-3">
@@ -324,7 +324,7 @@ function CreateModal({
     <div className="fixed inset-0 z-30 bg-black/60 flex items-center justify-center p-4">
       <div className="card w-full max-w-md p-6 space-y-4">
         <div className="text-lg font-semibold">
-          New {kind === "avatar" ? "Character" : "Ingredient"}
+          New {kind === "avatar" ? "character" : iKind}
         </div>
         <div>
           <label className="label" htmlFor="cast-name">Name</label>
@@ -341,17 +341,19 @@ function CreateModal({
         {kind === "avatar" ? (
           <>
             <div>
-              <label className="label">Persona</label>
+              <label className="label" htmlFor="cast-persona">Persona</label>
               <input
+                id="cast-persona"
                 className="input"
                 value={persona}
                 onChange={(e) => setPersona(e.target.value)}
-                placeholder="Witty dating-app creator…"
+                placeholder="Cheerful cooking teacher…"
               />
             </div>
             <div>
-              <label className="label">Visual identity</label>
+              <label className="label" htmlFor="cast-look">Look</label>
               <textarea
+                id="cast-look"
                 className="input min-h-[80px]"
                 value={visual}
                 onChange={(e) => setVisual(e.target.value)}
@@ -362,8 +364,9 @@ function CreateModal({
         ) : (
           <>
             <div>
-              <label className="label">Kind</label>
+              <label className="label" htmlFor="cast-kind">Kind</label>
               <select
+                id="cast-kind"
                 className="input"
                 value={iKind}
                 onChange={(e) => setIKind(e.target.value as any)}
@@ -375,8 +378,9 @@ function CreateModal({
               </select>
             </div>
             <div>
-              <label className="label">Visual identity</label>
+              <label className="label" htmlFor="cast-look">Look</label>
               <textarea
+                id="cast-look"
                 className="input min-h-[80px]"
                 value={visual}
                 onChange={(e) => setVisual(e.target.value)}
@@ -667,8 +671,9 @@ function DetailDrawer({
             I own or have rights to use these {kind === "avatar" ? "avatar" : "ingredient"} assets.
           </label>
           <div>
-            <label className="label">Asset type</label>
+            <label className="label" htmlFor="cast-asset-type">Kind of picture</label>
             <select
+              id="cast-asset-type"
               className="input"
               value={assetType}
               onChange={(e) => setAssetType(e.target.value)}
@@ -721,6 +726,7 @@ function DetailDrawer({
             <div className="flex items-center gap-2">
               <select
                 className="input flex-1"
+                aria-label="Voice"
                 value={(entity as Avatar).elevenlabs_voice_id || ""}
                 onChange={async (e) => {
                   const next = e.target.value;

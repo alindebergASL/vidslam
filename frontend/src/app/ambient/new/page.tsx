@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
+import { PageHeader } from "@/components/PageHeader";
 import { useToast } from "@/components/Toaster";
 import { IMAGE_ACCEPT, isHeicFile } from "@/components/Dropzone";
 import { EnhanceButton } from "@/components/EnhanceButton";
@@ -302,19 +303,16 @@ function Inner() {
   };
 
   return (
-    <div className="p-8 max-w-6xl">
+    <div className="p-4 sm:p-8 max-w-6xl">
       <nav className="text-xs text-ink-400 mb-3" aria-label="Breadcrumb">
-        <Link href="/ambient" className="hover:text-ink-100">
+        <Link href="/ambient" className="tap hover:text-ink-100">
           Ambient
         </Link>{" "}
         / New scene
       </nav>
-      <header className="mb-6">
-        <h1 className="text-3xl font-semibold tracking-tight">New ambient scene</h1>
-        <p className="text-sm text-ink-300 mt-1">
-          Pick a place, a loop length and a mood. Everything past the loop is free.
-        </p>
-      </header>
+      <PageHeader title="New ambient scene">
+        Pick a place, a loop length and a mood. Everything past the loop is free.
+      </PageHeader>
 
       {error && (
         <div role="alert" className="mb-4 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">

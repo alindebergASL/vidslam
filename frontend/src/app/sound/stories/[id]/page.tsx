@@ -735,9 +735,11 @@ function CostBar({ est, story }: { est: StoryEstimate | null; story: SoundStory 
   const voices = est.generate.total;
   return (
     <div className="mb-4 flex flex-wrap gap-x-6 gap-y-1 rounded-lg border border-ink-700 bg-ink-900/60 px-3 py-2 text-xs text-ink-300">
-      <span>
-        {story.can_resume ? "Rest of the writing" : "Writing"}: <strong className="text-ink-100">{usd(est.write.cost)}</strong>
-      </span>
+      {(story.can_resume || !story.parsed.voiced_chars) && (
+        <span>
+          {story.can_resume ? "Rest of the writing" : "Writing"}: <strong className="text-ink-100">{usd(est.write.cost)}</strong>
+        </span>
+      )}
       <span>
         Voices and sounds still to make: <strong className="text-ink-100">{usd(voices)}</strong>
       </span>

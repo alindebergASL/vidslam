@@ -143,6 +143,7 @@ export function SecurityPanel() {
                   type="password"
                   className="input"
                   placeholder="Password"
+                  aria-label="Password"
                   autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -152,6 +153,7 @@ export function SecurityPanel() {
               <input
                 className="input tracking-widest"
                 placeholder="Code from the app"
+                aria-label="Code from the app"
                 autoComplete="one-time-code"
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
@@ -190,7 +192,7 @@ export function SecurityPanel() {
             src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(setup.qr_svg)}`}
           />
           <details className="text-xs text-ink-400">
-            <summary className="cursor-pointer">Can't scan? Enter this key instead</summary>
+            <summary className="cursor-pointer pointer-coarse:py-3">Can't scan? Enter this key instead</summary>
             <div className="font-mono text-ink-200 break-all mt-1 select-all">{setup.secret}</div>
           </details>
           <div className="text-sm text-ink-200">2. Enter the 6-digit code it shows.</div>
@@ -198,6 +200,7 @@ export function SecurityPanel() {
             <input
               className="input tracking-widest"
               placeholder="123456"
+              aria-label="6-digit code"
               inputMode="numeric"
               autoComplete="one-time-code"
               value={code}
@@ -206,10 +209,10 @@ export function SecurityPanel() {
               maxLength={8}
               autoFocus
             />
-            <button type="submit" className="btn-primary text-sm" disabled={busy}>
+            <button type="submit" className="btn-primary shrink-0 text-sm" disabled={busy}>
               Turn on
             </button>
-            <button type="button" className="btn-ghost text-sm" onClick={reset}>
+            <button type="button" className="btn-ghost shrink-0 text-sm" onClick={reset}>
               Cancel
             </button>
           </div>
@@ -243,7 +246,7 @@ export function SecurityPanel() {
 
       <div className="border-t border-ink-800 mt-5 pt-4 flex flex-wrap items-center gap-3">
         <div className="text-sm text-ink-300">
-          Signed-in sessions: {status?.active_sessions ?? "…"}
+          Active sign-ins: {status?.active_sessions ?? "…"}
         </div>
         <button
           className="btn-ghost text-sm"

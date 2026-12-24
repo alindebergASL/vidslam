@@ -77,7 +77,7 @@ export function SideNav() {
           aria-label="Open navigation menu"
           aria-expanded={mobileOpen}
           onClick={() => setMobileOpen(true)}
-          className="text-ink-100 text-xl px-1 -ml-1"
+          className="inline-flex size-11 -ml-3 items-center justify-center text-ink-100 text-xl"
         >
           ☰
         </button>
@@ -96,7 +96,7 @@ export function SideNav() {
         >
           <nav
             aria-label="Primary"
-            className="absolute inset-y-0 left-0 w-64 bg-ink-900 border-r border-ink-800 p-4 flex flex-col"
+            className="absolute inset-y-0 left-0 w-64 bg-ink-900 border-r border-ink-800 p-4 flex flex-col overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-4">
@@ -105,7 +105,7 @@ export function SideNav() {
                 type="button"
                 aria-label="Close navigation menu"
                 onClick={() => setMobileOpen(false)}
-                className="text-ink-300 hover:text-white text-lg"
+                className="inline-flex size-11 -mr-3 items-center justify-center text-ink-300 hover:text-white text-lg"
               >
                 ✕
               </button>
@@ -117,7 +117,7 @@ export function SideNav() {
                   href={it.href}
                   aria-current={isActive(path, it.href) ? "page" : undefined}
                   className={clsx(
-                    "flex items-center gap-3 px-3 py-2 rounded-md text-sm transition",
+                    "flex items-center gap-3 px-3 py-2 pointer-coarse:min-h-11 rounded-md text-sm transition",
                     isActive(path, it.href)
                       ? "bg-ink-700 text-white"
                       : "text-ink-200 hover:bg-ink-800"
@@ -132,7 +132,7 @@ export function SideNav() {
             <div className="mt-auto pt-3 border-t border-ink-800 space-y-2">
               <button
                 type="button"
-                className="w-full text-left px-3 py-2 text-sm rounded-md text-ink-200 hover:bg-ink-800"
+                className="w-full text-left px-3 py-2 pointer-coarse:min-h-11 text-sm rounded-md text-ink-200 hover:bg-ink-800"
                 onClick={() => doLogout(router)}
               >
                 Sign out
@@ -153,7 +153,7 @@ export function SideNav() {
             <div className="text-base font-bold tracking-tight text-grad whitespace-nowrap">
               AvatarVideoStudio
             </div>
-            <div className="text-xs text-ink-400 mt-0.5">Cast → Studio → Video</div>
+            <div className="text-xs text-ink-400 mt-0.5">Videos, stories, scenes</div>
           </div>
           <ActivityBell className="-mr-2 -mt-1.5 shrink-0" />
         </div>
@@ -166,7 +166,7 @@ export function SideNav() {
                 href={it.href}
                 aria-current={active ? "page" : undefined}
                 className={clsx(
-                  "relative flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition",
+                  "relative flex items-center gap-3 px-3 py-2 pointer-coarse:min-h-11 rounded-lg text-sm transition",
                   active
                     ? "bg-ink-800 text-white shadow-glow"
                     : "text-ink-200 hover:bg-ink-800/70 hover:text-ink-100"
@@ -194,7 +194,7 @@ export function SideNav() {
         <div className="mt-auto pt-3 border-t border-ink-800 space-y-2">
           <button
             type="button"
-            className="w-full text-left px-3 py-2 text-sm rounded-lg text-ink-300 hover:text-white hover:bg-ink-800/70 transition"
+            className="w-full text-left px-3 py-2 pointer-coarse:min-h-11 text-sm rounded-lg text-ink-300 hover:text-white hover:bg-ink-800/70 transition"
             onClick={() => doLogout(router)}
           >
             Sign out

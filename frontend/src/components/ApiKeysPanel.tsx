@@ -16,9 +16,9 @@ const KIND_LABEL: Record<string, string> = {
 
 const SOURCE_CHIP: Record<ApiKeyStatus["source"], { text: string; cls: string }> = {
   app: { text: "Saved in app", cls: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300" },
-  env: { text: "From server env", cls: "border-sky-500/40 bg-sky-500/10 text-sky-300" },
+  env: { text: "Set on the server", cls: "border-sky-500/40 bg-sky-500/10 text-sky-300" },
   none: { text: "Not set", cls: "border-ink-700 bg-ink-900 text-ink-300" },
-  unreadable: { text: "Unreadable — re-enter", cls: "border-red-500/40 bg-red-500/10 text-red-300" },
+  unreadable: { text: "Can't be read, enter it again", cls: "border-red-500/40 bg-red-500/10 text-red-300" },
 };
 
 /** Each provider's own content switch, shown on its row. Both only apply
@@ -79,16 +79,17 @@ export function ApiKeysPanel() {
   return (
     <section className="card p-4 mb-6" aria-labelledby="api-keys-heading">
       <h2 id="api-keys-heading" className="text-lg font-medium mb-2">
-        API keys &amp; providers
+        API keys and providers
       </h2>
       <p className="text-xs text-ink-400 mb-1">
-        Keys saved here override the server&apos;s <code>.env</code> and are stored encrypted on the
-        server. They are never shown again: only the last 4 characters are displayed. Clear an
-        app-saved key to fall back to the server environment.
+        An API key lets this app use your account with an AI provider. Keys saved here are used instead
+        of the ones in the server&apos;s <code>.env</code> file and are stored encrypted on the server. They
+        are never shown again, only their last 4 characters. Clear a key saved here to go back to the
+        server&apos;s own.
       </p>
       <p className="text-xs text-ink-400 mb-3">
-        Saved keys reach the background worker within about 15 seconds. Switch a provider off to hide
-        its models from every picker; new work that needs it is refused, and anything already running
+        A saved key reaches the part of the app that makes the videos within about 15 seconds. Switch a
+        provider off to hide its models from every list; new work that needs it is refused, and anything already running
         finishes.
       </p>
       {mock && (
@@ -219,7 +220,7 @@ function KeyRow({
 
   const toggle = async () => {
     const next = !(row.enabled ?? true);
-    if (!next && !window.confirm(`Turn ${row.label} off? Its models disappear from every picker, and new work that needs it is refused until you turn it back on.`)) return;
+    if (!next && !window.confirm(`Turn ${row.label} off? Its models disappear from every list, and new work that needs it is refused until you turn it back on.`)) return;
     setBusy("switch");
     setMessage(null);
     setTest(null);
@@ -278,13 +279,13 @@ function KeyRow({
           <div className="text-sm font-medium">{row.label}</div>
           <code className="text-xs text-ink-400">{row.env_var}</code>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             role="switch"
             aria-checked={on}
             aria-label={`${row.label} provider`}
-            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors pointer-coarse:before:absolute pointer-coarse:before:-inset-3.5 ${
               on ? "border-emerald-500/60 bg-emerald-500/40" : "border-ink-700 bg-ink-800"
             } disabled:opacity-50`}
             disabled={busy !== null}
@@ -342,8 +343,8 @@ function KeyRow({
         {row.docs_url && (
           <>
             {" "}
-            <a href={row.docs_url} target="_blank" rel="noopener noreferrer" className="underline hover:text-ink-200">
-              Get a {row.label} key
+            <a href={row.docs_url} target="_blank" rel="noopener noreferrer" className="tap underline hover:text-ink-200">
+              Get your {row.label} key
               <span className="sr-only"> (opens in a new tab)</span>
             </a>
           </>

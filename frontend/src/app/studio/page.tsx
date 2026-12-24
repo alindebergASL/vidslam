@@ -1161,14 +1161,14 @@ function Studio() {
     <div className="flex flex-col h-screen">
       {/* On a phone the subtitle wraps to its own line under the title and the button. */}
       <header className="border-b border-ink-800 px-6 py-4 flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h1 className="text-lg font-semibold shrink-0">Studio</h1>
+        <h1 className="text-xl sm:text-2xl leading-7 sm:leading-7 font-semibold tracking-tight shrink-0">Studio</h1>
         <span className="text-xs text-ink-400 min-w-0 order-last basis-full sm:order-none sm:basis-auto sm:flex-1 sm:ml-2">
-          Browse your cast, generate new images and clips, save them back.
+          Make pictures and clips, and save the good ones to your cast.
         </span>
         <div className="ml-auto flex shrink-0 flex-wrap gap-1">
           <button
             type="button"
-            className="btn-ghost text-xs"
+            className="btn-ghost text-xs whitespace-nowrap px-3 sm:px-4"
             onClick={() => setUploadingVideo(true)}
             title="Add a video from this device as a clip you can continue or join (its safety check costs a fraction of a cent)"
           >
@@ -1176,7 +1176,7 @@ function Studio() {
           </button>
           <button
             type="button"
-            className="btn-ghost text-xs"
+            className="btn-ghost text-xs whitespace-nowrap px-3 sm:px-4"
             onClick={() => setFraming(true)}
             title="Save a frame of a video from this device as a picture (its safety check costs a fraction of a cent)"
           >
@@ -2092,6 +2092,8 @@ function PromptBar({
   // Clips: ask the model for its own sound (shown for models that make sound).
   const [sound, setSound] = useState(true);
   const [sheetOpen, setSheetOpen] = useState(false);
+  // On a phone the bar stays small until there is a prompt or it is opened.
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
   // A model to select once the list for the (possibly new) output kind is
@@ -2283,6 +2285,9 @@ function PromptBar({
     return asset;
   };
 
+  const inUse = Boolean(prompt.trim() || avoid.trim()) || startsFromPicture || uploadOpen || moreOpen;
+  const small = !inUse && !optionsOpen;
+
   return (
     <div
       ref={barRef}
@@ -2398,6 +2403,18 @@ function PromptBar({
           >
             {outputKind === "image" ? "Image" : "Video"}
           </button>
+          {!inUse && (
+            <button
+              type="button"
+              onClick={() => setOptionsOpen((v) => !v)}
+              className="chip text-xs sm:hidden"
+              aria-expanded={optionsOpen}
+              aria-controls="studio-options"
+            >
+              Options
+            </button>
+          )}
+          <div id="studio-options" className={clsx("contents", small && "max-sm:hidden")}>
           {outputKind === "video_clip" && (
             <select
               value={clipSeconds}
@@ -2526,6 +2543,7 @@ function PromptBar({
           >
             📎
           </button>
+          </div>
           <AutoTextarea
             ref={promptRef}
             aria-label="Prompt"
@@ -2543,7 +2561,7 @@ function PromptBar({
             }}
           />
           <EnhanceButton
-            className="contents"
+            className={clsx("contents", small && "max-sm:hidden")}
             text={prompt}
             kind={isImage ? "image" : "video"}
             model={model || null}

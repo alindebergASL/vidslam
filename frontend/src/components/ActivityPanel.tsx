@@ -55,7 +55,7 @@ export function ActivityPanel() {
     <Dialog title="Activity" onClose={n.closePanel} className="max-w-xl">
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
         {n.notifySupported ? (
-          <label className="flex items-center gap-2 cursor-pointer select-none">
+          <label className="tap flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
               className="accent-iris"
@@ -93,7 +93,7 @@ export function ActivityPanel() {
                 <Link
                   href={it.url || "/"}
                   onClick={n.closePanel}
-                  className="flex items-start gap-2 rounded-md px-2 py-1.5 -mx-2 hover:bg-ink-800/70"
+                  className="flex items-start gap-2 rounded-md px-2 py-1.5 pointer-coarse:py-3 -mx-2 hover:bg-ink-800/70"
                 >
                   <span
                     aria-hidden
@@ -128,7 +128,7 @@ export function ActivityPanel() {
           </h3>
           <button
             type="button"
-            className="text-xs text-ink-300 hover:text-white disabled:opacity-50"
+            className="tap text-xs text-ink-300 hover:text-white disabled:opacity-50"
             onClick={n.markAllRead}
             disabled={n.unread === 0 && n.recent.every((e) => e.read)}
           >
@@ -167,7 +167,7 @@ export function ActivityPanel() {
                     <Link
                       href={ev.url}
                       onClick={n.closePanel}
-                      className="flex items-start gap-2 rounded-md px-2 py-1.5 -mx-2 hover:bg-ink-800/70"
+                      className="flex items-start gap-2 rounded-md px-2 py-1.5 pointer-coarse:py-3 -mx-2 hover:bg-ink-800/70"
                     >
                       {body}
                     </Link>
@@ -221,7 +221,7 @@ export function ActivityBell({ className }: { className?: string }) {
         aria-expanded={n.panelOpen}
         onClick={n.openPanel}
         className={clsx(
-          "relative inline-flex items-center justify-center w-9 h-9 rounded-lg text-ink-200 hover:text-white hover:bg-ink-800/70 transition",
+          "relative inline-flex items-center justify-center w-9 h-9 pointer-coarse:before:absolute pointer-coarse:before:-inset-1 rounded-lg text-ink-200 hover:text-white hover:bg-ink-800/70 transition",
           className
         )}
       >

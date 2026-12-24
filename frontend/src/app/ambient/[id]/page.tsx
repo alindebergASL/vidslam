@@ -200,7 +200,7 @@ function Inner() {
 
   if (notFound) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-8">
         <div className="card p-8 text-center text-sm">
           Scene not found.{" "}
           <Link href="/ambient" className="text-iris-soft underline-offset-2 hover:underline">
@@ -212,7 +212,7 @@ function Inner() {
   }
   if (!scene) {
     return (
-      <div className="p-8 max-w-6xl space-y-4" aria-busy="true">
+      <div className="p-4 sm:p-8 max-w-6xl space-y-4" aria-busy="true">
         <div className="h-8 skeleton w-72" />
         <div className="aspect-video skeleton max-w-3xl" />
       </div>
@@ -269,9 +269,9 @@ function Inner() {
         scene.config.music_mood;
 
   return (
-    <div className="p-8 max-w-6xl">
+    <div className="p-4 sm:p-8 max-w-6xl">
       <nav className="text-xs text-ink-400 mb-3" aria-label="Breadcrumb">
-        <Link href="/ambient" className="hover:text-ink-100">
+        <Link href="/ambient" className="tap hover:text-ink-100">
           Ambient
         </Link>{" "}
         / {scene.title || "Untitled"}
@@ -325,7 +325,7 @@ function Inner() {
             type="button"
             className="btn-ghost text-sm text-ink-300 hover:text-accent"
             onClick={async () => {
-              if (!window.confirm(`Delete “${scene.title}”? Renders are removed too.`)) return;
+              if (!window.confirm(`Delete “${scene.title}”? Its finished videos are removed too.`)) return;
               try {
                 await api.deleteProject(id);
                 toast.success("Scene deleted");
@@ -940,11 +940,11 @@ function TitleEditor({ title, onSave }: { title: string; onSave: (t: string) => 
   useEffect(() => setVal(title), [title]);
   if (!editing) {
     return (
-      <h1 className="text-3xl font-semibold tracking-tight flex items-center gap-2 min-w-0">
+      <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight flex items-center gap-2 min-w-0">
         <span className="truncate">{title || "Untitled scene"}</span>
         <button
           type="button"
-          className="text-ink-400 hover:text-ink-100 text-base"
+          className="tap px-2 -mx-1 text-ink-300 hover:text-ink-100 text-base"
           aria-label="Rename scene"
           onClick={() => setEditing(true)}
         >

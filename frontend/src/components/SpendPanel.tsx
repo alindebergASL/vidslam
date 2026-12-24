@@ -133,12 +133,12 @@ export function SpendPanel() {
           Spend
         </h2>
         <div className="flex items-center gap-1 text-xs">
-          <button className="btn-ghost text-xs px-2 py-1" onClick={() => setMonth(shiftMonth(month, -1))} aria-label="Previous month">
+          <button className="btn-ghost text-xs px-2 py-1 pointer-coarse:min-w-11" onClick={() => setMonth(shiftMonth(month, -1))} aria-label="Previous month">
             ←
           </button>
           <span className="text-ink-200 min-w-[8rem] text-center">{monthLabel(month)}</span>
           <button
-            className="btn-ghost text-xs px-2 py-1"
+            className="btn-ghost text-xs px-2 py-1 pointer-coarse:min-w-11"
             onClick={() => setMonth(shiftMonth(month, 1))}
             disabled={month >= current}
             aria-label="Next month"
@@ -150,7 +150,7 @@ export function SpendPanel() {
 
       {summary.mock_mode && (
         <p className="text-xs text-ink-400 mb-3">
-          Mock providers are on, so nothing is billed or recorded. Real provider calls are recorded here as they happen.
+          Mock providers are on, so nothing is billed or recorded. Once they&apos;re off, each charge is recorded here as it happens.
         </p>
       )}
       {summary.blocked && (
@@ -188,7 +188,7 @@ export function SpendPanel() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 mb-5">
         <div>
           <h3 className="text-xs uppercase tracking-wide text-ink-400 mb-2">By type</h3>
           <Bars rows={summary.by_kind} label={(k) => KIND_LABEL[k] || k} />
@@ -202,9 +202,9 @@ export function SpendPanel() {
           {summary.top_projects.length ? (
             <ul className="space-y-1 text-xs">
               {summary.top_projects.slice(0, 6).map((p) => (
-                <li key={p.project_id} className="flex justify-between gap-2">
-                  <Link href={projectHref(p.project_id, p.project_mode)} className="text-ink-200 hover:text-ink-100 truncate">
-                    {p.title || `Project ${p.project_id}`}
+                <li key={p.project_id} className="flex items-center justify-between gap-2">
+                  <Link href={projectHref(p.project_id, p.project_mode)} className="tap min-w-0 text-ink-200 hover:text-ink-100">
+                    <span className="truncate">{p.title || `Project ${p.project_id}`}</span>
                   </Link>
                   <span className="text-ink-300 tabular-nums">{usd(p.cost_usd)}</span>
                 </li>
@@ -234,17 +234,17 @@ export function SpendPanel() {
           />
         </label>
         <label className="text-xs text-ink-300">
-          Alert at (% of budget)
+          Warn me at (% of budget)
           <input className="input block mt-1 w-32" value={pcts} onChange={(e) => setPcts(e.target.value)} />
         </label>
-        <label className="flex items-center gap-2 text-xs text-ink-300 pb-2">
+        <label className="tap flex items-center gap-2 text-xs text-ink-300 pb-2 pointer-coarse:pb-0">
           <input
             type="checkbox"
             className="accent-accent"
             checked={hardStop}
             onChange={(e) => setHardStop(e.target.checked)}
           />
-          Block new paid generations at 100%
+          Block new paid work at 100% of the budget
         </label>
         <button className="btn-primary text-sm" disabled={saving}>
           {saving ? "Saving…" : "Save budget"}
@@ -267,7 +267,7 @@ export function SpendPanel() {
             <tbody>
               {entries.map((e) => (
                 <tr key={e.id} className="border-t border-ink-800">
-                  <td className="py-1 pr-3 text-ink-300 whitespace-nowrap">
+                  <td className="py-1 pr-3 min-w-20 text-ink-300 sm:whitespace-nowrap">
                     {new Date(e.created_at + "Z").toLocaleString([], {
                       month: "short",
                       day: "numeric",
@@ -276,19 +276,19 @@ export function SpendPanel() {
                     })}
                   </td>
                   <td className="py-1 pr-3 text-ink-200">{KIND_LABEL[e.kind] || e.kind}</td>
-                  <td className="py-1 pr-3 text-ink-300 max-w-[14rem] truncate" title={e.note || e.model}>
+                  <td className="py-1 pr-3 text-ink-300 max-w-20 sm:max-w-36 lg:max-w-56 truncate" title={e.note || e.model}>
                     {e.model || e.provider}
                   </td>
                   <td className="py-1 pr-3">
                     {e.project_id ? (
-                      <Link href={projectHref(e.project_id, e.project_mode)} className="text-ink-200 hover:text-ink-100">
+                      <Link href={projectHref(e.project_id, e.project_mode)} className="tap text-ink-200 hover:text-ink-100">
                         #{e.project_id}
                       </Link>
                     ) : (
                       <span className="text-ink-400">—</span>
                     )}
                   </td>
-                  <td className="py-1 text-right tabular-nums text-ink-200 whitespace-nowrap">
+                  <td className="py-1 text-right tabular-nums text-ink-200 sm:whitespace-nowrap">
                     {usd(e.cost_usd)}
                     {e.is_estimate && (
                       <span

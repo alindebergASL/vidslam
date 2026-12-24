@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
 import { AutoTextarea } from "@/components/AutoTextarea";
+import { PageHeader } from "@/components/PageHeader";
 import { useToast } from "@/components/Toaster";
 import {
   BED_PRESET_STYLES,
@@ -123,13 +124,15 @@ function Inner() {
 
   return (
     <div className="p-4 sm:p-8 max-w-3xl">
-      <nav className="text-sm text-ink-400 mb-4">
-        <Link href="/sound" className="hover:underline">
+      <nav className="text-sm text-ink-400 mb-3">
+        <Link href="/sound" className="tap hover:underline">
           Sound Studio
         </Link>{" "}
         / New story
       </nav>
-      <h1 className="text-2xl font-semibold tracking-tight mb-6">New audio story</h1>
+      <PageHeader title="New audio story">
+        Say what it is about and have it written for you, or paste a script you wrote.
+      </PageHeader>
 
       <div className="card p-5 flex flex-col gap-5">
         <label className="flex flex-col gap-1">

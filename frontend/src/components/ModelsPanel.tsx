@@ -6,12 +6,12 @@ import { adultFeatures, useContentMode } from "@/components/AdultModePanel";
 import { api, ActiveModel, CatalogEntry, ModelCatalog, ModelKind } from "@/lib/api";
 
 const KINDS: { id: ModelKind; label: string; hint: string }[] = [
-  { id: "video", label: "Video", hint: "Shot clips and ambient loops. OpenRouter models, or Sogni models (sogni/…, SOGNI_API_KEY — set it in Settings → API keys)." },
-  { id: "image", label: "Image", hint: "Studio images. Ambient scene stills use each scene's Picture model (default: AMBIENT_STILL_MODEL, GPT Image 2.6 Sunburst); this model is used for them only when AMBIENT_STILL_MODEL is empty. Sogni image models (sogni/…) need a Sogni key." },
+  { id: "video", label: "Video", hint: "Clips for storyboard shots, and ambient loops. OpenRouter models, or Sogni models (sogni/…), which need a Sogni key (SOGNI_API_KEY, in Settings → API keys)." },
+  { id: "image", label: "Image", hint: "Studio pictures. The picture of an ambient scene uses that scene's own Picture model (default: AMBIENT_STILL_MODEL, GPT Image 2.6 Sunburst); the model chosen here is used for it only when AMBIENT_STILL_MODEL is empty. Sogni image models (sogni/…) need a Sogni key." },
   { id: "chat", label: "Planner", hint: "Writes storyboards (script, shots, captions)." },
   { id: "tts", label: "Voice", hint: "Voiceovers. ElevenLabs, or an OpenRouter speech / gpt-audio model." },
-  { id: "music", label: "Music", hint: "Music beds. ElevenLabs, or Google Lyria — Lyria 3 Pro / Clip through OpenRouter (same key), Lyria 3.5 through Google (GEMINI_API_KEY)." },
-  { id: "lipsync", label: "Lip-sync", hint: "Talking-head shots from the avatar's photo + voiceover. Off = regular video model." },
+  { id: "music", label: "Music", hint: "Background music. ElevenLabs, or Google Lyria: Lyria 3 Pro / Clip through OpenRouter (same key), Lyria 3.5 through Google (GEMINI_API_KEY)." },
+  { id: "lipsync", label: "Lip-sync", hint: "Shots where the avatar talks, made from its photo and the voiceover. When off, the regular video model makes them." },
   { id: "bg_removal", label: "Remove background", hint: "Cuts the subject out of a Studio or Cast picture (transparent PNG). Runware models need a Runware key." },
   { id: "upscale", label: "Upscale", hint: "Makes a Studio or Cast picture ×2 or ×4 larger. Runware models need a Runware key; Basic upscale is free and runs here (no AI)." },
 ];
@@ -43,7 +43,7 @@ function priceChip(e: CatalogEntry): string | null {
   const p = e.pricing || {};
   if (p.prompt || p.completion) {
     const m = (x?: number) => (x ? `$${(x * 1e6).toFixed(x * 1e6 < 1 ? 2 : 1)}` : "—");
-    return `${m(p.prompt)} / ${m(p.completion)} per M tok`;
+    return `${m(p.prompt)} / ${m(p.completion)} per million tokens`;
   }
   const skus = e.pricing_skus || {};
   const perSec = Object.entries(skus)
@@ -61,9 +61,9 @@ function priceChip(e: CatalogEntry): string | null {
 function chips(e: CatalogEntry): string[] {
   const out: string[] = [];
   if (e.max_seconds) out.push(`up to ${e.max_seconds}s`);
-  if (e.frame_images?.includes("last_frame")) out.push("first+last frame");
-  else if (e.frame_images?.includes("first_frame")) out.push("first frame");
-  if (e.context_length) out.push(`${Math.round(e.context_length / 1000)}k ctx`);
+  if (e.frame_images?.includes("last_frame")) out.push("start and end picture");
+  else if (e.frame_images?.includes("first_frame")) out.push("start picture");
+  if (e.context_length) out.push(`reads ${Math.round(e.context_length / 1000)}k tokens`);
   if (e.kind === "chat" && e.supported_parameters?.length)
     out.push(e.supported_parameters.includes("response_format") ? "JSON mode" : "plain JSON");
   if (e.supported_voices?.length) out.push(`${e.supported_voices.length} voices`);
@@ -127,7 +127,7 @@ export function ModelsPanel() {
       setCat(c);
       // Only the new models you can see (not those of providers switched off).
       const fresh = (c.entries ?? []).filter((e) => e.new && e.enabled !== false).length;
-      toast.success(fresh ? `Catalog refreshed — ${fresh} new model${fresh === 1 ? "" : "s"}` : "Catalog refreshed");
+      toast.success(fresh ? `List refreshed: ${fresh} new model${fresh === 1 ? "" : "s"}` : "List refreshed");
     } catch (e: any) {
       toast.error(e.message || "Refresh failed");
     } finally {
@@ -163,7 +163,7 @@ export function ModelsPanel() {
   return (
     <section className="card p-4 mb-6" aria-labelledby="models-h">
       <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
-        <div>
+        <div className="min-w-0 flex-1 basis-60">
           <h2 id="models-h" className="text-lg font-medium flex items-center gap-2">
             Models
             {newVisible > 0 && (
@@ -173,24 +173,25 @@ export function ModelsPanel() {
             )}
           </h2>
           <p className="text-xs text-ink-400 mt-0.5">
-            Live from OpenRouter{cat?.entries.some((e) => e.provider === "gemini" && e.usable) ? " and Google" : ""} ·
-            polled {ago(cat?.fetched_at ?? null)} · refreshes every few hours. Switching applies to the next job.
+            The AI models that make your videos. The list comes from OpenRouter
+            {cat?.entries.some((e) => e.provider === "gemini" && e.usable) ? " and Google" : ""} (updated{" "}
+            {ago(cat?.fetched_at ?? null)}) and refreshes every few hours. A new choice applies to the next job.
           </p>
         </div>
         <button type="button" className="btn-ghost text-xs" disabled={busy !== null} onClick={refresh}>
-          {busy === "refresh" ? "Polling…" : "Refresh now"}
+          {busy === "refresh" ? "Refreshing…" : "Refresh now"}
         </button>
       </div>
 
       {error && <div role="alert" className="text-sm text-accent mb-3">{error}</div>}
       {cat && Object.keys(cat.errors || {}).length > 0 && (
         <div className="text-xs text-amber-200 border border-amber-500/30 bg-amber-500/10 rounded-md px-3 py-2 mb-3">
-          Some sources failed on the last poll (showing their previous models):{" "}
+          Some lists couldn&apos;t be refreshed last time (showing their previous models):{" "}
           {Object.entries(cat.errors).map(([k, v]) => `${k}: ${v.slice(0, 80)}`).join(" · ")}
         </div>
       )}
 
-      <div role="group" aria-label="Model kind" className="flex flex-wrap gap-2 mb-4">
+      <div role="group" aria-label="Kind of model" className="flex flex-wrap gap-2 mb-4">
         {KINDS.map((k) => (
           <button
             key={k.id}
@@ -222,7 +223,7 @@ export function ModelsPanel() {
                 </div>
                 <div className="text-xs text-ink-300">
                   served by {PROVIDER_LABEL[active?.provider ?? ""] ?? active?.provider}
-                  {active?.is_default ? " · .env default" : ` · default is ${active?.default || "off"}`}
+                  {active?.is_default ? " · this is the default" : ` · default is ${active?.default || "off"}`}
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -252,7 +253,11 @@ export function ModelsPanel() {
             </div>
             {active?.provider === "mock" && active.model && !active.model.startsWith("mock/") && (
               <p className="text-xs text-amber-200 mt-2">
-                Selected, but mocked: MOCK_PROVIDERS is on or this provider&apos;s key isn&apos;t set (see API keys below).
+                Chosen, but mocked: MOCK_PROVIDERS is on or this provider&apos;s key isn&apos;t set (see{" "}
+                <a href="#keys" className="tap underline">
+                  Settings → API keys
+                </a>
+                ).
               </p>
             )}
           </div>
@@ -266,9 +271,9 @@ export function ModelsPanel() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
-            <label className="text-xs text-ink-300 flex items-center gap-1.5">
+            <label className="tap text-xs text-ink-300 flex items-center gap-1.5">
               <input type="checkbox" checked={onlyUsable} onChange={(e) => setOnlyUsable(e.target.checked)} className="accent-iris" />
-              Only usable with my keys
+              Only models my keys can use
             </label>
           </div>
           {kind === "chat" && adultFeatures(contentMode) === true && contentMode?.adult && (
@@ -280,7 +285,11 @@ export function ModelsPanel() {
           {hiddenOff.count > 0 && (
             <p className="text-xs text-ink-400 mb-2">
               {hiddenOff.count} model{hiddenOff.count === 1 ? "" : "s"} hidden: {hiddenOff.providers.join(", ")}{" "}
-              {hiddenOff.providers.length === 1 ? "is" : "are"} switched off in Settings → API keys.
+              {hiddenOff.providers.length === 1 ? "is" : "are"} switched off in{" "}
+              <a href="#keys" className="tap underline">
+                Settings → API keys
+              </a>
+              .
             </p>
           )}
 
@@ -340,7 +349,7 @@ export function ModelsPanel() {
             <label htmlFor="custom-model" className="text-xs text-ink-300">Model id not listed?</label>
             <input
               id="custom-model"
-              className="input text-xs py-1 flex-1 min-w-48"
+              className="input py-1 flex-1 min-w-48"
               placeholder="provider/model-id"
               value={custom}
               onChange={(e) => setCustom(e.target.value)}

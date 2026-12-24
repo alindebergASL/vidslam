@@ -1,21 +1,20 @@
 "use client";
 import clsx from "clsx";
 import { useState } from "react";
+import { PictureInFrame } from "@/components/PictureInFrame";
 import { api } from "@/lib/api";
 
-/** Small 16:9 render thumbnail from a backend-relative URL; blank tile when missing. */
+/** Small wide thumbnail of a video from a backend-relative URL (an upright one
+ *  is shown whole); blank tile when missing. */
 export function VideoThumb({ url, className }: { url: string | null | undefined; className?: string }) {
   const [broken, setBroken] = useState(false);
   return (
-    <div className={clsx("aspect-video rounded-md bg-ink-800 overflow-hidden flex items-center justify-center", className)}>
+    <div
+      className={clsx("aspect-video rounded-md bg-ink-800 overflow-hidden flex items-center justify-center", className)}
+      onErrorCapture={() => setBroken(true)}
+    >
       {url && !broken ? (
-        <img
-          src={api.backendUrl(url)}
-          alt=""
-          loading="lazy"
-          className="w-full h-full object-cover"
-          onError={() => setBroken(true)}
-        />
+        <PictureInFrame url={api.backendUrl(url)} />
       ) : (
         <span className="text-ink-400 text-lg" aria-hidden>▷</span>
       )}

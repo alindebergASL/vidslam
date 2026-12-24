@@ -311,7 +311,7 @@ export function RenderPanel({
           </div>
           <audio ref={audio} key={done.id} controls preload="metadata" className="mt-2 w-full" src={api.renderFileUrl(m4a.url)} />
           {done.chapters.length > 0 && (
-            <ol className="mt-2 flex flex-col gap-1 text-sm">
+            <ol className="mt-2 flex flex-col gap-1 pointer-coarse:gap-0 text-sm">
               {done.chapters.map((c) => (
                 <li key={`${c.index}-${c.start}`} className="flex flex-wrap items-center gap-2">
                   <button type="button" className="tap underline text-ink-200 tabular-nums" aria-label={`Play from ${fmtClock(c.start)}, ${c.title}`} onClick={() => seek(c.start)}>
