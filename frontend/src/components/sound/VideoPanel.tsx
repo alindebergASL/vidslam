@@ -13,6 +13,23 @@ type Pick = { kind: "studio" | "asset"; id: number; url: string };
 
 const DARK_DEFAULT = 10;
 
+/** A picture as the video shows it: a wide one fills the frame, an upright one
+ *  is whole over a dim blurred copy (story_compose.fit_picture). */
+function InFrame({ url }: { url: string }) {
+  const [upright, setUpright] = useState(false);
+  return (
+    <span className="relative block h-full w-full overflow-hidden">
+      <img
+        src={url}
+        alt=""
+        className={`absolute inset-0 h-full w-full object-cover ${upright ? "scale-110 blur-sm brightness-50" : ""}`}
+        onLoad={(e) => setUpright(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight < 1.25)}
+      />
+      {upright && <img src={url} alt="" className="absolute inset-0 h-full w-full object-contain" />}
+    </span>
+  );
+}
+
 /**
  * The finished story as a video: a picture for the first chapter, and for any
  * other chapter that should look different, from pictures already made. Free,
@@ -202,11 +219,13 @@ export function VideoPanel({
                   <button
                     type="button"
                     onClick={() => setChoosing(c.index)}
-                    className="shrink-0 h-14 aspect-video rounded-md overflow-hidden bg-ink-800 border border-ink-700 hover:border-iris/60 text-[11px] text-ink-300"
+                    className="shrink-0 h-16 aspect-video rounded-md overflow-hidden bg-ink-800 border border-ink-700 hover:border-iris/60 text-[11px] text-ink-300"
                     aria-label={`${own ? "Change" : "Choose"} the picture for ${c.title}`}
                   >
                     {pic ? (
-                      <img src={pic.url} alt="" className={`h-full w-full object-cover ${own ? "" : "opacity-40"}`} />
+                      <span className={`block h-full w-full ${own ? "" : "opacity-40"}`}>
+                        <InFrame key={pic.url} url={pic.url} />
+                      </span>
                     ) : (
                       "Choose"
                     )}
@@ -219,14 +238,14 @@ export function VideoPanel({
                       <span className="tabular-nums">{fmtClock(c.start)}</span>
                       {!own && pic && " · same picture"}
                     </div>
-                    <div className="mt-0.5 flex gap-3">
-                      <button type="button" className="underline text-ink-300" onClick={() => setChoosing(c.index)}>
+                    <div className="-mb-1 flex gap-4">
+                      <button type="button" className="min-h-9 underline text-ink-200" onClick={() => setChoosing(c.index)}>
                         {own ? "Change" : "Choose"}
                       </button>
                       {own && (
                         <button
                           type="button"
-                          className="underline text-ink-400"
+                          className="min-h-9 underline text-ink-300"
                           onClick={() => setPicks(({ [c.index]: _gone, ...rest }) => rest)}
                         >
                           Remove
@@ -238,10 +257,10 @@ export function VideoPanel({
               );
             })}
           </ol>
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-ink-200">
-            <label className="inline-flex items-center gap-2">
+          <div className="mt-3 flex items-center gap-2 text-xs text-ink-200">
+            <label className="inline-flex items-center gap-2 min-h-9">
               <input type="checkbox" className="accent-iris" checked={dark} onChange={(e) => setDark(e.target.checked)} />
-              Fade to a black screen after
+              Go black after
             </label>
             <input
               className="input w-16 py-1 text-xs"
@@ -251,8 +270,9 @@ export function VideoPanel({
               disabled={!dark}
               onChange={(e) => setDarkAfter(e.target.value.replace(/\D/g, "").slice(0, 3))}
             />
-            <span>minutes (good for falling asleep; the story plays on)</span>
+            <span>minutes</span>
           </div>
+          <p className="text-xs text-ink-400">Good for falling asleep: the screen fades to black and the story plays on.</p>
           {data.flagged > 0 && (
             <p className="mt-2 text-xs text-amber-300">
               {data.flagged} clip{data.flagged === 1 ? "" : "s"} marked to check {data.flagged === 1 ? "is" : "are"} in
