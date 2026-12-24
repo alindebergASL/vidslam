@@ -447,7 +447,7 @@ function Inner() {
     <div className="p-4 sm:p-8 max-w-6xl w-full min-w-0">
       <header className="mb-6 flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
         <div className="min-w-0">
-          <Link href="/projects" className="text-xs text-ink-300 hover:text-ink-100">
+          <Link href="/projects" className="tap text-sm text-ink-300 hover:text-ink-100">
             ← Projects
           </Link>
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight mt-1 break-words">
@@ -863,13 +863,13 @@ function Inner() {
                 onDragEnd={() => setDragIndex(null)}
               />
               {s.shot_type !== "end_card" && canEditShots && project.generated_plan_json && (
-                <div className="group flex items-center gap-2 h-3 my-0.5">
+                <div className="group flex items-center gap-2 h-3 my-0.5 pointer-coarse:h-9">
                   <div className="flex-1 border-t border-transparent group-hover:border-ink-700 group-focus-within:border-ink-700" />
                   <button
                     type="button"
-                    className="text-xs text-ink-400 hover:text-ink-100 focus:text-ink-100 opacity-60 group-hover:opacity-100 focus:opacity-100 px-1"
+                    className="text-xs text-ink-400 hover:text-ink-100 focus:text-ink-100 px-1 pointer-coarse:min-h-9 pointer-coarse:px-3"
                     onClick={() => setAdding({ after: s })}
-                    aria-label={`Add a shot after shot ${s.shot_order}`}
+                    aria-label={`+ Add shot here, after shot ${s.shot_order}`}
                     title={`Add a shot after shot ${s.shot_order}. No clip is made until you generate; the dialog says if lip-synced clips after it go out of date.`}
                   >
                     + Add shot here

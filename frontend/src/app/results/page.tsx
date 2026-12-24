@@ -376,7 +376,7 @@ function HookTests({ tests }: { tests: HookTest[] }) {
           <div key={t.base_render_id} className="card p-4">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div className="min-w-0">
-                <Link href={t.project_url} className="text-sm font-medium hover:underline">
+                <Link href={t.project_url} className="tap text-sm font-medium hover:underline">
                   {t.project_title || "Untitled"}
                 </Link>
                 <span className="text-xs text-ink-400"> · {t.base_version_label}</span>
@@ -474,7 +474,7 @@ function VideoCell({ r }: { r: ResultRow }) {
           <div className="font-medium truncate" title={r.title}>{r.title}</div>
         )}
         <div className="text-xs text-ink-400 truncate">
-          <Link href={r.project_url} className="hover:underline">{r.project_title || "Untitled"}</Link>
+          <Link href={r.project_url} className="tap hover:underline">{r.project_title || "Untitled"}</Link>
           {r.render_version_label
             ? ` · ${r.render_version_label}`
             : r.render_version != null && ` · Version ${r.render_version}`}

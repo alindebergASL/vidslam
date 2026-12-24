@@ -229,7 +229,7 @@ function Inner() {
   if (error && !lab) {
     return (
       <div className="p-4 sm:p-8 max-w-3xl">
-        <Link href={`/projects/${projectId}`} className="text-xs text-ink-300 hover:text-ink-100">
+        <Link href={`/projects/${projectId}`} className="tap text-sm text-ink-300 hover:text-ink-100">
           ← Back to the project
         </Link>
         <div className="card p-4 mt-3 text-sm text-red-300">{error}</div>
@@ -240,7 +240,7 @@ function Inner() {
 
   return (
     <div className="p-4 sm:p-8 max-w-6xl min-w-0">
-      <Link href={`/projects/${projectId}`} className="text-xs text-ink-300 hover:text-ink-100">
+      <Link href={`/projects/${projectId}`} className="tap text-sm text-ink-300 hover:text-ink-100">
         ← {project.title || "Project"}
       </Link>
       <header className="mt-1 mb-5 flex flex-wrap items-end justify-between gap-3">
@@ -522,7 +522,7 @@ function Original({
                   className="btn-ghost text-xs"
                   onClick={() => nudge(-0.5)}
                   disabled={win <= 0.3}
-                  aria-label="End the opening half a second earlier"
+                  aria-label="− 0.5 s: end the opening half a second earlier"
                 >
                   − 0.5 s
                 </button>
@@ -531,7 +531,7 @@ function Original({
                   className="btn-ghost text-xs"
                   onClick={() => nudge(0.5)}
                   disabled={win >= max}
-                  aria-label="End the opening half a second later"
+                  aria-label="+ 0.5 s: end the opening half a second later"
                 >
                   + 0.5 s
                 </button>

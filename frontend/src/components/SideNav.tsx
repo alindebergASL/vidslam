@@ -71,7 +71,7 @@ export function SideNav() {
   return (
     <>
       {/* Mobile top bar (hidden on md+). Stays in-flow so content sits below. */}
-      <div className="md:hidden sticky top-0 z-20 flex items-center justify-between bg-ink-900/80 backdrop-blur-md border-b border-ink-800 px-4 h-12">
+      <header className="md:hidden sticky top-0 z-20 flex items-center justify-between bg-ink-900/80 backdrop-blur-md border-b border-ink-800 px-4 h-12">
         <button
           type="button"
           aria-label="Open navigation menu"
@@ -85,7 +85,7 @@ export function SideNav() {
         <div className="min-w-6 flex justify-end">
           <ActivityBell className="-mr-1.5" />
         </div>
-      </div>
+      </header>
 
       {/* Mobile drawer */}
       {mobileOpen && (

@@ -374,7 +374,7 @@ function UploadRow({
           <div className="text-xs text-ink-400 truncate">Asked for “{it.title}”</div>
         )}
         <div className="text-xs text-ink-300 mt-0.5 truncate">
-          <Link href={it.project_url} className="hover:underline text-ink-200">{it.project_title || "Untitled"}</Link>
+          <Link href={it.project_url} className="tap hover:underline text-ink-200">{it.project_title || "Untitled"}</Link>
           <span className="text-ink-400">
             {" · "}
             {kindLabel(it.project_kind)}
@@ -388,7 +388,7 @@ function UploadRow({
       <div className="min-w-0 space-y-1">
         <PublishStateBadge state={it.state} scheduledFor={it.youtube_publish_at || it.publish_at} />
         {it.state === "uploading" && it.bytes_total > 0 && (
-          <div className="h-1.5 rounded-full bg-ink-800 overflow-hidden max-w-[12rem]" aria-label={`${pct}% sent`}>
+          <div className="h-1.5 rounded-full bg-ink-800 overflow-hidden max-w-[12rem]" role="img" aria-label={`${pct}% sent`}>
             <div className="h-full grad" style={{ width: `${pct}%` }} />
           </div>
         )}
@@ -497,7 +497,7 @@ function NotPosted() {
           >
             <VideoThumb url={it.thumbnail_url} className="row-span-2 sm:row-span-1" />
             <div className="min-w-0">
-              <Link href={it.project_url} className="text-sm font-medium hover:underline truncate block">
+              <Link href={it.project_url} className="text-sm font-medium hover:underline truncate block pointer-coarse:py-2.5">
                 {it.project_title || "Untitled"}
               </Link>
               <div className="text-xs text-ink-400 mt-0.5">

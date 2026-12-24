@@ -401,6 +401,7 @@ function Inner() {
       </nav>
       <header className="flex flex-wrap items-start justify-between gap-3 mb-4">
         <div className="min-w-0">
+          <h1 className="sr-only">{story.title || "Untitled story"}</h1>
           <TitleEdit story={story} onSaved={setStory} busy={locked} />
           <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ink-400">
             <StoryStatus status={story.status} task={story.task} made={video?.made ? "video" : audio ? "audio" : ""} />
