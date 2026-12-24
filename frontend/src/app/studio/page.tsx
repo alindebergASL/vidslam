@@ -71,6 +71,7 @@ import {
   StudioMoved,
   VideoModelOption,
 } from "@/lib/api";
+import { byDay } from "@/lib/days";
 import { downloadFile } from "@/lib/download";
 import { usePoll } from "@/lib/usePoll";
 import { useActivity, useEvents } from "@/components/NotificationsProvider";
@@ -153,29 +154,28 @@ function forWhom(job: StudioJob, avatars: Avatar[], ingredients: Ingredient[]): 
   return name ? `For ${name}` : "Not assigned";
 }
 
-type Filter = "all" | "images" | "videos" | "characters" | "scenes" | "uploads";
+/** What the page lists: Studio results (all, or one kind; filtered on the server), or the pictures in Cast. */
+type View = "all" | "images" | "clips" | "failed" | "cast";
 
-const FILTERS: { id: Filter; label: string }[] = [
-  { id: "all", label: "All Media" },
+const VIEWS: { id: View; label: string }[] = [
+  { id: "all", label: "All" },
   { id: "images", label: "Images" },
-  { id: "videos", label: "Videos" },
+  { id: "clips", label: "Clips" },
+  { id: "failed", label: "Failed" },
+  { id: "cast", label: "Cast pictures" },
+];
+
+type CastKind = "all" | "characters" | "scenes" | "uploads";
+
+const CAST_KINDS: { id: CastKind; label: string }[] = [
+  { id: "all", label: "Everyone" },
   { id: "characters", label: "Characters" },
   { id: "scenes", label: "Scenes" },
   { id: "uploads", label: "Uploads" },
 ];
 
-/** Library chips: they filter the Studio results on the server. */
-type LibKind = "all" | "favorites" | "images" | "clips" | "failed";
-
-const LIB_KINDS: { id: LibKind; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "favorites", label: "★ Favorites" },
-  { id: "images", label: "Images" },
-  { id: "clips", label: "Clips" },
-  { id: "failed", label: "Failed" },
-];
-
 const PAGE_SIZE = 50;
+const LIST_MAX = 200;
 
 export default function StudioPage() {
   return (
@@ -203,7 +203,9 @@ type Tile = {
 
 function Studio() {
   const router = useRouter();
-  const [filter, setFilter] = useState<Filter>("all");
+  const [view, setView] = useState<View>("all");
+  const [castKind, setCastKind] = useState<CastKind>("all");
+  const showResults = view !== "cast";
   const [avatars, setAvatars] = useState<Avatar[]>([]);
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [jobs, setJobs] = useState<StudioJob[]>([]);
@@ -220,7 +222,7 @@ function Studio() {
   // Library: search, chips, owner filter and paging.
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
-  const [libKind, setLibKind] = useState<LibKind>("all");
+  const [favorites, setFavorites] = useState(false);
   const [ownerFilter, setOwnerFilter] = useState("");
   // The open folder: new work goes in it.
   const [place, setPlace] = useState<StudioPlace>("all");
@@ -291,13 +293,15 @@ function Studio() {
   const [lastSheet, setLastSheet] = useState<{ avatarId: number; ids: number[] } | null>(null);
   const toast = useToast();
 
+  // Looking at Cast pictures leaves the results as they were.
+  const kind = view === "cast" ? "all" : view;
   const query = useMemo<StudioJobsQuery>(() => {
     const out: StudioJobsQuery = {};
     if (q) out.q = q;
-    if (libKind === "favorites") out.favorite = true;
-    if (libKind === "images") out.output_kind = "image";
-    if (libKind === "clips") out.output_kind = "video_clip";
-    if (libKind === "failed") out.status = "failed";
+    if (favorites) out.favorite = true;
+    if (kind === "images") out.output_kind = "image";
+    if (kind === "clips") out.output_kind = "video_clip";
+    if (kind === "failed") out.status = "failed";
     const [ok, oid] = ownerFilter.split(":");
     if (ownerFilter === NOBODY) {
       out.owner_kind = "none";
@@ -309,18 +313,10 @@ function Studio() {
     if (place === "unsorted") out.unsorted = true;
     else if (place !== "all") out.folder_id = place;
     return out;
-  }, [q, libKind, ownerFilter, place]);
+  }, [q, favorites, kind, ownerFilter, place]);
   const filtersActive = Object.keys(query).length > 0;
-  // What the server is asked for: the library filters plus the top Images /
-  // Videos tab, so paging reaches older results of that kind.
-  const listQuery = useMemo<StudioJobsQuery>(() => {
-    if (query.output_kind) return query;
-    if (filter === "images") return { ...query, output_kind: "image" };
-    if (filter === "videos") return { ...query, output_kind: "video_clip" };
-    return query;
-  }, [query, filter]);
-  const queryRef = useRef(listQuery);
-  queryRef.current = listQuery;
+  const queryRef = useRef(query);
+  queryRef.current = query;
   // Only the newest list request may write the list (typing fires several).
   const listSeq = useRef(0);
 
@@ -356,13 +352,21 @@ function Studio() {
   const oldestListed = useRef<number | null>(null);
   const loadJobs = async (fresh = false) => {
     const seq = ++listSeq.current;
-    const limit = fresh ? PAGE_SIZE : Math.min(200, Math.max(PAGE_SIZE, jobsRef.current.length + 10));
-    const jb = await api.listStudioJobs({ ...queryRef.current, limit });
-    if (seq !== listSeq.current) return;
-    const rows = jb.map(newest);
+    const want = fresh ? PAGE_SIZE : Math.max(PAGE_SIZE, jobsRef.current.length + 10);
+    const rows: StudioJob[] = [];
+    let more = true;
+    // The server gives at most LIST_MAX at a time.
+    while (more && rows.length < want) {
+      const limit = Math.min(LIST_MAX, want - rows.length);
+      const before_id = rows.length > 0 ? Math.min(...rows.map((j) => j.id)) : undefined;
+      const page = await api.listStudioJobs({ ...queryRef.current, limit, before_id });
+      if (seq !== listSeq.current) return;
+      rows.push(...page.map(newest));
+      more = page.length === limit;
+    }
     oldestListed.current = rows.length > 0 ? Math.min(...rows.map((j) => j.id)) : null;
     setJobs(rows);
-    setHasMore(jb.length === limit);
+    setHasMore(more);
     trackRunning(rows);
   };
 
@@ -509,7 +513,7 @@ function Studio() {
     }
     setChecked([]);
     loadJobs(true).catch((e: any) => toast.error(errorText(e, "Couldn't load results")));
-  }, [listQuery]);
+  }, [query]);
 
   // Check every in-flight job in one request every few seconds while any
   // is running, paused while the tab is hidden (and once more on coming
@@ -558,10 +562,15 @@ function Studio() {
   // Show freshly created jobs as pending tiles at the top.
   const { refresh: refreshActivity } = useActivity();
   const addCreated = (rows: StudioJob[]) => {
+    // Made from a Cast picture: show it, unless the viewer is open on that picture.
+    if (!showResults && viewKey === null) setView("all");
     // The SideNav's "running" count has no "started" event for Studio jobs.
     if (rows.length > 0) refreshActivity();
     const ids = rows.map((r) => r.id);
-    setJobs((prev) => [...rows, ...prev.filter((p) => !ids.includes(p.id))]);
+    // Unsorted is only for work that is for nobody and in no folder.
+    const here = place === "unsorted" ? rows.filter((r) => r.owner_kind === "none" && !r.folder_id) : rows;
+    if (here.length < rows.length) toast.info("It isn't shown here: Unsorted is for work that is for nobody yet. It's under Everything.");
+    setJobs((prev) => [...here, ...prev.filter((p) => !ids.includes(p.id))]);
     setPendingJobIds((prev) => Array.from(new Set([...prev, ...ids])));
   };
 
@@ -703,15 +712,14 @@ function Studio() {
     }
   };
 
-  const showResults = filter === "all" || filter === "images" || filter === "videos";
-
   const jobTiles = useMemo<Tile[]>(() => {
     const out: Tile[] = [];
     if (!showResults) return out;
     // Studio jobs (newest first; already ordered by API).
     for (const j of jobs) {
-      if (filter === "images" && j.output_kind !== "image") continue;
-      if (filter === "videos" && j.output_kind !== "video_clip") continue;
+      // One made while another kind is listed.
+      if (view === "images" && j.output_kind !== "image") continue;
+      if (view === "clips" && j.output_kind !== "video_clip") continue;
       const isImage = j.output_kind === "image";
       const ready = FINISHED.includes(j.status);
       out.push({
@@ -730,21 +738,17 @@ function Studio() {
       });
     }
     return out;
-  }, [jobs, filter, showResults, avatars, ingredients]);
+  }, [jobs, view, showResults, avatars, ingredients]);
 
   const assetTiles = useMemo<Tile[]>(() => {
     const out: Tile[] = [];
-    // Library filters narrow Studio results; on those tabs cast pictures
-    // would only get in the way. The Characters / Scenes / Uploads tabs don't
-    // show Studio results (or their filters), so they always list the cast.
-    if (filtersActive && showResults) return out;
-    const showAvatarAssets = filter === "all" || filter === "characters" || filter === "uploads";
-    const showIngredientAssets =
-      filter === "all" || filter === "scenes" || filter === "uploads";
+    if (showResults) return out;
+    const showAvatarAssets = castKind !== "scenes";
+    const showIngredientAssets = castKind !== "characters";
     if (showAvatarAssets) {
       for (const av of avatars) {
         for (const a of av.assets) {
-          if (filter === "uploads" && a.source !== "upload") continue;
+          if (castKind === "uploads" && a.source !== "upload") continue;
           out.push({
             key: `av-${a.id}`,
             kind: "asset",
@@ -760,9 +764,9 @@ function Studio() {
     }
     if (showIngredientAssets) {
       for (const ing of ingredients) {
-        if (filter === "scenes" && ing.kind !== "scene") continue;
+        if (castKind === "scenes" && ing.kind !== "scene") continue;
         for (const a of ing.assets) {
-          if (filter === "uploads" && a.source !== "upload") continue;
+          if (castKind === "uploads" && a.source !== "upload") continue;
           out.push({
             key: `ing-${a.id}`,
             kind: "asset",
@@ -777,7 +781,7 @@ function Studio() {
       }
     }
     return out;
-  }, [avatars, ingredients, filter, filtersActive, showResults]);
+  }, [avatars, ingredients, castKind, showResults]);
 
   const tiles = useMemo(() => [...jobTiles, ...assetTiles], [jobTiles, assetTiles]);
 
@@ -791,16 +795,6 @@ function Studio() {
       cur.includes(assetId) ? cur.filter((x) => x !== assetId) : [...cur, assetId]
     );
   };
-
-  // Another media chip hides some results, so nothing stays selected.
-  const firstFilter = useRef(true);
-  useEffect(() => {
-    if (firstFilter.current) {
-      firstFilter.current = false;
-      return;
-    }
-    setChecked([]);
-  }, [filter]);
 
   const toggleChecked = (jobId: number) =>
     setChecked((cur) => (cur.includes(jobId) ? cur.filter((x) => x !== jobId) : [...cur, jobId]));
@@ -890,7 +884,7 @@ function Studio() {
       const n = res.updated.length;
       toast.success(`${favorite ? "Favorited" : "Unfavorited"} ${n === 1 ? "1 result" : `${n} results`}`);
       setChecked([]);
-      if (!favorite && libKind === "favorites") await loadJobs();
+      if (!favorite && favorites) await loadJobs();
     } catch (e: any) {
       toast.error(errorText(e, "Couldn't update favorites"));
       // Large selections go in several requests; show what did change.
@@ -1023,9 +1017,14 @@ function Studio() {
   // it isn't in the list right now).
   const openSource = async (job: StudioJob) => {
     if (job.source_asset_id) {
-      const key = [`av-${job.source_asset_id}`, `ing-${job.source_asset_id}`].find((k) => tiles.some((t) => t.key === k));
-      if (key) setViewKey(key);
-      else toast.info(assetById.has(job.source_asset_id) ? "Pick All Media to see the Cast picture" : "That Cast picture was deleted");
+      const asset = assetById.get(job.source_asset_id);
+      if (!asset) {
+        toast.info("That Cast picture was deleted");
+        return;
+      }
+      setView("cast");
+      setCastKind("all");
+      setViewKey(`${asset.owner_kind === "avatar" ? "av" : "ing"}-${asset.id}`);
       return;
     }
     // A saved frame's clip, an operation's picture, or the clip a continuation carries on from.
@@ -1052,7 +1051,8 @@ function Studio() {
   const clearFilters = () => {
     setSearch("");
     setQ("");
-    setLibKind("all");
+    setView("all");
+    setFavorites(false);
     setOwnerFilter("");
   };
 
@@ -1162,19 +1162,20 @@ function Studio() {
       </header>
 
       <div className="px-6 pt-4 flex flex-wrap gap-2">
-        {FILTERS.map((f) => (
+        {VIEWS.map((v) => (
           <button
-            key={f.id}
-            onClick={() => setFilter(f.id)}
-            className={clsx("chip", filter === f.id && "chip-active")}
+            key={v.id}
+            onClick={() => setView(v.id)}
+            aria-pressed={view === v.id}
+            className={clsx("chip", view === v.id && "chip-active")}
           >
-            {f.label}
+            {v.label}
           </button>
         ))}
       </div>
 
       {/* The bottom padding follows the prompt bar's real height (it grows with the prompt), so the last row of tiles stays visible above it. */}
-      <div className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 pb-[calc(var(--studio-bar-h,10rem)+1rem)]">
+      <div data-studio-results="" className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 pb-[calc(var(--studio-bar-h,10rem)+1rem)]">
         {showResults && (
           <div className="mb-3 flex flex-wrap items-center gap-2" role="toolbar" aria-label="Studio results">
             <input
@@ -1185,16 +1186,13 @@ function Studio() {
               aria-label="Search Studio results"
               className="input text-sm py-1.5 w-full sm:w-64"
             />
-            {LIB_KINDS.map((k) => (
-              <button
-                key={k.id}
-                onClick={() => setLibKind(k.id)}
-                aria-pressed={libKind === k.id}
-                className={clsx("chip text-xs", libKind === k.id && "chip-active")}
-              >
-                {k.label}
-              </button>
-            ))}
+            <button
+              onClick={() => setFavorites((on) => !on)}
+              aria-pressed={favorites}
+              className={clsx("chip text-xs", favorites && "chip-active")}
+            >
+              ★ Favorites
+            </button>
             <select
               value={ownerFilter}
               onChange={(e) => setOwnerFilter(e.target.value)}
@@ -1239,6 +1237,21 @@ function Studio() {
                 {selectMode ? "Done" : "Select"}
               </button>
             </div>
+          </div>
+        )}
+
+        {!showResults && (
+          <div className="mb-3 flex flex-wrap items-center gap-2" role="group" aria-label="Which Cast pictures">
+            {CAST_KINDS.map((k) => (
+              <button
+                key={k.id}
+                onClick={() => setCastKind(k.id)}
+                aria-pressed={castKind === k.id}
+                className={clsx("chip text-xs", castKind === k.id && "chip-active")}
+              >
+                {k.label}
+              </button>
+            ))}
           </div>
         )}
 
@@ -1342,6 +1355,10 @@ function Studio() {
                 clear filters
               </button>
             </div>
+          ) : !showResults ? (
+            <div className="text-ink-300 text-sm py-12 text-center">
+              No Cast pictures here. The pictures of your characters, scenes and objects show up in this list.
+            </div>
           ) : (
             <div className="text-ink-300 text-sm py-12 text-center">
               Nothing yet. Describe a picture or a clip in the prompt bar below to make one. You don&apos;t need a
@@ -1350,11 +1367,31 @@ function Studio() {
           )
         ) : (
           <>
-            {jobTiles.length > 0 && <div className={gridCls}>{jobTiles.map(renderTile)}</div>}
+            {byDay(jobTiles, (t) => t.job?.created_at, new Date()).map(({ day, items }) => {
+              const ids = items.map((t) => t.jobId!);
+              const all = ids.every((id) => checked.includes(id));
+              return (
+                <section key={items[0].key} className="mb-5">
+                  <div className="mb-2 flex items-center gap-3">
+                    <h2 className="text-sm font-medium text-ink-200">{day}</h2>
+                    {selectMode && (
+                      <button
+                        className="text-xs text-ink-300 underline"
+                        aria-label={`${all ? "Unselect" : "Select"} everything under ${day}`}
+                        onClick={() =>
+                          setChecked((cur) => (all ? cur.filter((id) => !ids.includes(id)) : Array.from(new Set([...cur, ...ids]))))
+                        }
+                      >
+                        {all ? "Unselect day" : "Select day"}
+                      </button>
+                    )}
+                  </div>
+                  <div className={gridCls}>{items.map(renderTile)}</div>
+                </section>
+              );
+            })}
             {moreButton}
-            {assetTiles.length > 0 && (
-              <div className={clsx(gridCls, jobTiles.length > 0 && "mt-3")}>{assetTiles.map(renderTile)}</div>
-            )}
+            {assetTiles.length > 0 && <div className={gridCls}>{assetTiles.map(renderTile)}</div>}
           </>
         )}
         {/* A page with nothing to show here can still have older results. */}
@@ -1371,7 +1408,7 @@ function Studio() {
             onFavorite: (job) => {
               // Un-starring under the Favorites filter drops it from the list:
               // step to the next result instead of closing.
-              if (job.favorite && libKind === "favorites") {
+              if (job.favorite && favorites) {
                 const i = viewItems.findIndex((x) => x.jobId === job.id);
                 const neighbour = viewItems[i + 1] || viewItems[i - 1];
                 setViewKey(neighbour ? neighbour.key : null);
@@ -1553,6 +1590,23 @@ function Studio() {
   );
 }
 
+/** Whether the element has come near the visible part of the results (stays true after that). */
+function useNear(ref: React.RefObject<HTMLElement | null>): boolean {
+  const [near, setNear] = useState(false);
+  // Every render: a running clip's video element only appears once it's finished.
+  useEffect(() => {
+    const el = ref.current;
+    if (near || !el) return;
+    const seen = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setNear(true), {
+      root: el.closest("[data-studio-results]"),
+      rootMargin: "600px 0px",
+    });
+    seen.observe(el);
+    return () => seen.disconnect();
+  });
+  return near;
+}
+
 /** The folder all of these are in (null = none); undefined when they differ or aren't loaded. */
 function commonFolder(jobs: StudioJob[], ids: number[]): number | null | undefined {
   const found = new Set(ids.map((id) => {
@@ -1630,6 +1684,7 @@ function TileCard({
 }) {
   const finished = tile.status === "completed" || tile.status === "saved";
   const videoRef = useRef<HTMLVideoElement>(null);
+  const near = useNear(videoRef);
   const viewable = Boolean(tile.imageUrl || tile.videoUrl);
   const failed = tile.status === "failed";
   const running = tile.kind === "job" && Boolean(tile.status) && !finished && !failed;
@@ -1786,6 +1841,8 @@ function TileCard({
         <img
           src={tile.imageUrl}
           alt={tile.label}
+          loading="lazy"
+          decoding="async"
           onLoad={(e) => {
             const im = e.currentTarget;
             if (im.naturalWidth && im.naturalHeight) setWide(im.naturalWidth / im.naturalHeight > 0.62);
@@ -1797,7 +1854,8 @@ function TileCard({
         <video
           ref={videoRef}
           // #t=0.1: iOS Safari shows the first frame instead of a blank tile.
-          src={`${tile.videoUrl}#t=0.1`}
+          // Nothing is fetched until the tile comes near the screen.
+          src={near ? `${tile.videoUrl}#t=0.1` : undefined}
           className="w-full h-full object-cover"
           muted
           loop
