@@ -42,9 +42,10 @@ STORY_REFUSED = "This is a story's video: change it from the story, in Sound Stu
 
 def refuse_ambient(project: Optional[models.VideoProject]) -> None:
     """409 for the storyboard tools (plan, render, re-roll, shot and take
-    edits) on a story video, which has no shots, and on an Ambient scene: its loop clip is a shot row too, and a
+    edits) on an Ambient scene: its loop clip is a shot row too, and a
     storyboard re-roll or recompose of it makes an unrelated clip and leaves
-    the scene stuck. The Ambient page has its own routes for all of this."""
+    the scene stuck. The Ambient page has its own routes for all of this.
+    And on a story's video, which has no shots at all."""
     if project is not None and project.mode == "ambient_loop":
         raise HTTPException(409, AMBIENT_REFUSED)
     if project is not None and project.mode == "story_video":
