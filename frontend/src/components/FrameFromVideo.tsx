@@ -28,6 +28,7 @@ export function FrameFromVideoDialog({
   avatars,
   ingredients,
   defaultOwner,
+  folderId,
   onClose,
   onSaved,
 }: {
@@ -35,6 +36,8 @@ export function FrameFromVideoDialog({
   ingredients: Ingredient[];
   /** "avatar:3" or "ingredient:5"; left out = nobody yet. */
   defaultOwner?: string;
+  /** The Studio folder it goes in. */
+  folderId?: number | null;
   onClose: () => void;
   onSaved: (job: StudioJob) => void;
 }) {
@@ -70,7 +73,7 @@ export function FrameFromVideoDialog({
     setBusy(true);
     setError(null);
     try {
-      const job = await api.frameFromVideo(file, parseOwner(owner), at);
+      const job = await api.frameFromVideo(file, parseOwner(owner), at, folderId);
       onSaved(job);
     } catch (e) {
       setError(errorText(e, "Couldn't save the frame"));
@@ -212,6 +215,7 @@ export function UploadVideoDialog({
   avatars,
   ingredients,
   defaultOwner,
+  folderId,
   onClose,
   onSaved,
 }: {
@@ -219,6 +223,8 @@ export function UploadVideoDialog({
   ingredients: Ingredient[];
   /** "avatar:3" or "ingredient:5"; left out = nobody yet. */
   defaultOwner?: string;
+  /** The Studio folder it goes in. */
+  folderId?: number | null;
   onClose: () => void;
   onSaved: (job: StudioJob) => void;
 }) {
@@ -237,7 +243,7 @@ export function UploadVideoDialog({
     setBusy(true);
     setError(null);
     try {
-      onSaved(await api.uploadVideo(file, parseOwner(owner)));
+      onSaved(await api.uploadVideo(file, parseOwner(owner), folderId));
     } catch (e) {
       setError(errorText(e, "Couldn't upload the video"));
       setBusy(false);

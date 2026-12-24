@@ -585,6 +585,8 @@ export type StudioJob = {
   source_job_id?: number | null;
   /** The Cast/ingredient picture an operation ran on. */
   source_asset_id?: number | null;
+  /** The Studio folder it is in; null = none. */
+  folder_id?: number | null;
   /** Operation options: {} for removal, {factor: 2|4} for upscale; for joined
    *  clips the clip ids in order, the transition and whether it has sound. */
   options?: {
@@ -710,7 +712,22 @@ export type ImageOpModel = {
 export type ImageOpSource = { jobId: number } | { assetId: number };
 
 /** Filters for the Studio library list. All optional and combinable; newest first. */
+/** A Studio folder: only for finding things, never who they are for. */
+export type StudioFolder = { id: number; name: string; count: number };
+
+export type StudioFolders = {
+  folders: StudioFolder[];
+  everything: number;
+  /** Made for nobody, in no folder, and not failed. */
+  unsorted: number;
+};
+
+export type StudioMoved = { id: number; from_folder_id: number | null };
+
 export type StudioJobsQuery = {
+  folder_id?: number;
+  /** Only results made for nobody and in no folder. */
+  unsorted?: boolean;
   /** Case-insensitive substring of the prompt or label. */
   q?: string;
   favorite?: boolean;
@@ -745,6 +762,7 @@ export type CharacterSheetView = { id: string; label: string; aspect_ratio: stri
 
 export type CharacterSheetBody = {
   avatar_id: number;
+  folder_id?: number | null;
   views?: string[];
   /** null = the avatar's own pictures. */
   reference_asset_ids?: number[] | null;
@@ -756,6 +774,8 @@ export type CharacterSheetBody = {
 export type StudioAspect = "" | "9:16" | "16:9" | "1:1";
 
 export type StudioGenerateBody = {
+  /** The Studio folder it goes in. */
+  folder_id?: number | null;
   owner_kind: StudioOwnerKind;
   owner_id: number;
   prompt: string;
@@ -1758,6 +1778,8 @@ export const FRAME_VIDEO_MAX_MB = 50;
 
 /** POST a video from this device with its owner (and any other fields) as a
  *  form; answers the new Studio job. */
+const inFolder = (id?: number | null): Record<string, string> => (id ? { folder_id: String(id) } : {});
+
 async function postVideo(
   path: string,
   file: File,
@@ -2857,6 +2879,25 @@ export const api = {
     }
     return out;
   },
+  /** Move results to a folder (null = out of theirs); each comes back with the folder it was in. */
+  bulkMoveStudioJobs: async (ids: number[], folder_id: number | null) => {
+    const out = { moved: [] as StudioMoved[], missing: [] as number[] };
+    for (const part of chunks(ids, STUDIO_BULK_MAX)) {
+      const r = await req<{ moved: StudioMoved[]; missing: number[] }>("/api/studio/jobs/bulk-move", {
+        method: "POST",
+        body: JSON.stringify({ ids: part, folder_id }),
+      });
+      out.moved.push(...r.moved);
+      out.missing.push(...r.missing);
+    }
+    return out;
+  },
+  studioFolders: () => req<StudioFolders>("/api/studio/folders"),
+  createStudioFolder: (name: string) =>
+    req<StudioFolder>("/api/studio/folders", { method: "POST", body: JSON.stringify({ name }) }),
+  renameStudioFolder: (id: number, name: string) =>
+    req<StudioFolder>(`/api/studio/folders/${id}`, { method: "PATCH", body: JSON.stringify({ name }) }),
+  deleteStudioFolder: (id: number) => req<void>(`/api/studio/folders/${id}`, { method: "DELETE" }),
   bulkFavoriteStudioJobs: async (ids: number[], favorite: boolean) => {
     const out = { updated: [] as number[], missing: [] as number[] };
     for (const part of chunks(ids, STUDIO_BULK_MAX)) {
@@ -2965,17 +3006,17 @@ export const api = {
     req<StudioJob>(`/api/studio/jobs/${jobId}/continue`, { method: "POST", body: JSON.stringify(body) }),
   /** A new finished Studio clip: a video from this device (the picture safety
    *  check looks at frames across it first). */
-  uploadVideo: (file: File, owner: { kind: StudioOwnerKind; id: number }) =>
-    postVideo("/api/studio/upload-video", file, owner, {}, "Couldn't upload the video. Please try again."),
+  uploadVideo: (file: File, owner: { kind: StudioOwnerKind; id: number }, folderId?: number | null) =>
+    postVideo("/api/studio/upload-video", file, owner, inFolder(folderId), "Couldn't upload the video. Please try again."),
   /** A new Studio picture: a frame of a video from this device (the video isn't kept;
    *  the picture safety check looks at the frame first). */
-  frameFromVideo: (file: File, owner: { kind: StudioOwnerKind; id: number }, at: FrameAt) =>
+  frameFromVideo: (file: File, owner: { kind: StudioOwnerKind; id: number }, at: FrameAt, folderId?: number | null) =>
     postVideo(
       "/api/studio/frame-from-video",
       file,
       owner,
       // To the microsecond (rounded down by the caller): never into the next frame.
-      { at: typeof at === "number" ? at.toFixed(6) : at },
+      { at: typeof at === "number" ? at.toFixed(6) : at, ...inFolder(folderId) },
       "Couldn't save the frame. Please try again.",
     ),
   /** What an operation would cost and make (nothing is queued or billed). */

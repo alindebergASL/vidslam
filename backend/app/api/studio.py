@@ -653,6 +653,16 @@ def bulk_favorite(body: StudioBulkFavorite, db: Session = Depends(get_db)) -> St
     return StudioBulkFavoriteOut(updated=updated, missing=missing)
 
 
+def _beside(db: Session, made: StudioJobOut, src: models.AssetGenerationJob) -> StudioJobOut:
+    """A retry goes in the folder of the result it runs again, which may
+    have been moved out of the folder of what that was made from."""
+    if made.folder_id != src.folder_id:
+        _move(db, models.AssetGenerationJob.id == made.id, src.folder_id)
+        db.commit()
+        made.folder_id = src.folder_id
+    return made
+
+
 @router.post("/jobs/{job_id}/retry", response_model=StudioJobOut, status_code=202,
              dependencies=[Depends(rate_limit("generation"))])
 def retry_job(job_id: int, response: Response, body: Optional[StudioRetryRequest] = Body(None),
@@ -671,7 +681,7 @@ def retry_job(job_id: int, response: Response, body: Optional[StudioRetryRequest
             raise HTTPException(409, "The uploaded video isn't kept; upload it again to save another frame")
         from ..services import video_ops
 
-        return _frame_from_clip(db, src.source_job_id, video_ops.at_of(src), response)
+        return _beside(db, _frame_from_clip(db, src.source_job_id, video_ops.at_of(src), response), src)
     if src.operation == "upload_video":
         raise HTTPException(409, "An uploaded video can't be made again; upload it again")
     if src.operation == "join_clips":
@@ -680,7 +690,7 @@ def retry_job(job_id: int, response: Response, body: Optional[StudioRetryRequest
 
         ids, transition, crossfade = video_ops.join_options(src)
         try:
-            return _join(db, ids, transition, crossfade, response, replaces=src)
+            return _beside(db, _join(db, ids, transition, crossfade, response, replaces=src), src)
         except HTTPException as e:
             if e.status_code == 404:
                 # A clip it joined was deleted since: it can't be made again.
@@ -693,9 +703,9 @@ def retry_job(job_id: int, response: Response, body: Optional[StudioRetryRequest
 
         if src.source_job_id is None and src.source_asset_id is None:
             raise HTTPException(404, "The original picture was deleted")
-        return _queue_operation(db, src.operation, body.model or src.provider_model or None,
-                                image_ops.factor_of(src), source_job_id=src.source_job_id,
-                                source_asset_id=src.source_asset_id, label=src.label or None)
+        return _beside(db, _queue_operation(db, src.operation, body.model or src.provider_model or None,
+                                            image_ops.factor_of(src), source_job_id=src.source_job_id,
+                                            source_asset_id=src.source_asset_id, label=src.label or None), src)
     from ..services import video_ops
 
     budget_guard()
