@@ -2396,6 +2396,9 @@ export const api = {
     ),
   publicAsset: (token: string) => `${API_BASE}/api/public-assets/${token}`,
   studioPreview: (jobId: number) => `${API_BASE}/api/studio/jobs/${jobId}/preview`,
+  /** A Studio or Cast picture converted to JPG or PNG. */
+  pictureAs: (of: { jobId?: number; assetId?: number }, ext: "jpg" | "png") =>
+    `${API_BASE}/api/${of.jobId ? `studio/jobs/${of.jobId}` : `assets/${of.assetId}`}/preview?as=${ext}`,
   renderDownload: (id: number) => `${API_BASE}/api/renders/${id}/download`,
   renderThumb: (id: number) => `${API_BASE}/api/renders/${id}/thumbnail`,
   exportRendersUrl: (projectId: number) =>

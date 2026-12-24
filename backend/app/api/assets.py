@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
@@ -12,6 +13,7 @@ from ..db import get_db
 from ..schemas import AssetOut
 from ..schemas.api import ASSET_TYPES, AssetUpdate
 from ..services import storage
+from ..services.pictures import picture_response
 from .auth import require_auth
 
 router = APIRouter()
@@ -214,11 +216,19 @@ def delete_asset(asset_id: int, db: Session = Depends(get_db)) -> None:
 
 
 @router.get("/assets/{asset_id}/preview", dependencies=[auth_dep])
-def asset_preview(asset_id: int, db: Session = Depends(get_db)) -> FileResponse:
+def asset_preview(asset_id: int, ext: Optional[Literal["jpg", "png"]] = Query(None, alias="as"),
+                  db: Session = Depends(get_db)) -> Response:
+    """The stored file; `?as=jpg` or `?as=png` converts a picture."""
     a = db.get(models.Asset, asset_id)
     if a is None:
         raise HTTPException(404, "asset not found")
-    return FileResponse(a.file_path, media_type=a.mime_type)
+    if ext is None:
+        return FileResponse(a.file_path, media_type=a.mime_type)
+    if not (a.mime_type or "").startswith("image/"):
+        raise HTTPException(400, "Only pictures can be converted")
+    if not Path(a.file_path).exists():
+        raise HTTPException(404, "asset file missing")
+    return picture_response(Path(a.file_path), a.mime_type, ext)
 
 
 @router.get("/public-assets/{token}")

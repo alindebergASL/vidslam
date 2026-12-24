@@ -22,10 +22,13 @@ export type TileMenuItem = {
 export function TileMenu({
   items,
   label = "Actions",
+  text,
   className,
 }: {
   items: TileMenuItem[];
   label?: string;
+  /** A button with this text (styled by className) instead of the round "⋯". */
+  text?: string;
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -133,7 +136,7 @@ export function TileMenu({
       <button
         ref={btnRef}
         type="button"
-        aria-label={label}
+        aria-label={text ? undefined : label}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -150,13 +153,13 @@ export function TileMenu({
             setOpen(true);
           }
         }}
-        className={clsx(
+        className={text ? className : clsx(
           "w-8 h-8 pointer-coarse:w-10 pointer-coarse:h-10 rounded-full bg-ink-900/85 border border-ink-700 text-ink-100 text-base leading-none flex items-center justify-center hover:text-white hover:border-ink-500",
           open && "opacity-100!",
           className
         )}
       >
-        <span aria-hidden="true">⋯</span>
+        {text || <span aria-hidden="true">⋯</span>}
       </button>
       {open &&
         createPortal(

@@ -10,7 +10,7 @@ import { useToast } from "@/components/Toaster";
 import { EnhanceButton } from "@/components/EnhanceButton";
 import { AutoTextarea } from "@/components/AutoTextarea";
 import { PresetsMenu } from "@/components/PresetsMenu";
-import { StudioViewer, ViewerItem, downloadName, mayBeTransparent } from "@/components/StudioViewer";
+import { StudioViewer, ViewerItem, downloadAsItems, downloadItem, downloadTitle, mayBeTransparent } from "@/components/StudioViewer";
 import {
   OpModels,
   UpscaleDialog,
@@ -73,7 +73,6 @@ import {
   VideoModelOption,
 } from "@/lib/api";
 import { byDay } from "@/lib/days";
-import { downloadFile } from "@/lib/download";
 import { usePoll } from "@/lib/usePoll";
 import { useActivity, useEvents } from "@/components/NotificationsProvider";
 
@@ -1134,15 +1133,7 @@ function Studio() {
       onUseInProject={() => t.job && setPlacing(t.job)}
       onAnimate={() => animate(t)}
       onCancel={() => t.job && cancelJob(t.job)}
-      onDownload={() => {
-        const url = t.imageUrl || t.videoUrl;
-        if (!url) return;
-        const n = downloadName(t as ViewerItem);
-        downloadFile(url, n.base, n.ext).then((ok) => {
-          if (!ok)
-            toast.error("Couldn't download the file", { action: { label: "Open", href: url }, key: "download" });
-        });
-      }}
+      onDownload={(as) => downloadItem(t as ViewerItem, toast, as)}
       onOpen={() => setViewKey(t.key)}
       opModels={opModels}
       onRemoveBackground={() => removeBackground(t)}
@@ -1686,7 +1677,8 @@ function TileCard({
   onUseInProject: () => void;
   onAnimate: () => void;
   onCancel: () => void;
-  onDownload: () => void;
+  /** The original file, or converted. */
+  onDownload: (as?: "jpg" | "png") => void;
   onRemix: (jobId: number) => void;
   onFavorite: () => void;
   onRetry: () => void;
@@ -1735,6 +1727,10 @@ function TileCard({
   ];
 
   // The same actions as before, per state, in the "⋯" menu. Delete is last.
+  const downloadMenu: TileMenuItem[] = [
+    { label: "Download", onSelect: () => onDownload(), title: downloadTitle(tile as ViewerItem) },
+    ...downloadAsItems(tile as ViewerItem, onDownload),
+  ];
   const menu: TileMenuItem[] = [];
   if (tile.kind === "job" && job) {
     if (running) {
@@ -1829,7 +1825,7 @@ function TileCard({
       });
     }
     menu.push({ label: "Move to a folder…", onSelect: onMove, title: "Folders are only for finding things" });
-    if (viewable) menu.push({ label: "Download", onSelect: onDownload, title: "Download the full-size file" });
+    if (viewable) menu.push(...downloadMenu);
     menu.push({ label: "Delete", onSelect: onDelete, danger: true, title: "Delete this Studio result" });
   } else if (tile.kind === "asset" && tile.assetId) {
     if (tile.selectable) {
@@ -1838,7 +1834,7 @@ function TileCard({
     if (viewable) {
       menu.push(...opMenu);
       menu.push({ label: "Animate this", onSelect: onAnimate, title: "Make a clip that starts from this picture" });
-      menu.push({ label: "Download", onSelect: onDownload, title: "Download the full-size file" });
+      menu.push(...downloadMenu);
     }
     menu.push({ label: "Delete", onSelect: onDelete, danger: true, title: "Delete this image from the cast" });
   }
