@@ -587,6 +587,9 @@ export type StudioJob = {
   source_asset_id?: number | null;
   /** The Studio folder it is in; null = none. */
   folder_id?: number | null;
+  /** Who it is kept with (at most one of the two); owner_kind and owner_id are who it was made under. */
+  for_avatar_id?: number | null;
+  for_ingredient_id?: number | null;
   /** Operation options: {} for removal, {factor: 2|4} for upscale; for joined
    *  clips the clip ids in order, the transition and whether it has sound. */
   options?: {
@@ -718,23 +721,24 @@ export type StudioFolder = { id: number; name: string; count: number };
 export type StudioFolders = {
   folders: StudioFolder[];
   everything: number;
-  /** Made for nobody, in no folder, and not failed. */
+  /** Kept with nobody, in no folder, and not failed. */
   unsorted: number;
 };
 
 export type StudioMoved = { id: number; from_folder_id: number | null };
+export type StudioAssigned = { id: number; from_kind: StudioOwnerKind; from_id: number };
 
 export type StudioJobsQuery = {
   folder_id?: number;
-  /** Only results made for nobody and in no folder. */
+  /** Only results kept with nobody and in no folder. */
   unsorted?: boolean;
+  /** Kept with them, or saved as one of their Cast pictures ("none", 0 = with nobody). */
+  for_kind?: StudioOwnerKind;
+  for_id?: number;
   /** Case-insensitive substring of the prompt or label. */
   q?: string;
   favorite?: boolean;
   output_kind?: "image" | "video_clip";
-  /** Both or neither. */
-  owner_kind?: StudioOwnerKind;
-  owner_id?: number;
   /** "active" = still pending/running; "completed" includes saved ones. */
   status?: "completed" | "failed" | "active";
   /** 1..200, default 50. */
@@ -1708,6 +1712,20 @@ function chunks<T>(xs: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < xs.length; i += size) out.push(xs.slice(i, i + size));
   return out;
+}
+
+/** Changes results STUDIO_BULK_MAX at a time. When a later part fails, `failed` says why and `moved` has what changed before it. */
+async function inParts<T>(ids: number[], change: (part: number[]) => Promise<T[]>): Promise<{ moved: T[]; failed: unknown }> {
+  const moved: T[] = [];
+  for (const part of chunks(ids, STUDIO_BULK_MAX)) {
+    try {
+      moved.push(...(await change(part)));
+    } catch (failed) {
+      if (moved.length === 0) throw failed;
+      return { moved, failed };
+    }
+  }
+  return { moved, failed: null };
 }
 
 // ---------- live progress (events + activity) ----------
@@ -2881,24 +2899,25 @@ export const api = {
   },
   /** Move results to a folder (null = out of theirs); each comes back with the folder it was in.
    *  When a later request fails, `failed` says why and `moved` still has what moved before it. */
-  bulkMoveStudioJobs: async (ids: number[], folder_id: number | null) => {
-    const out = { moved: [] as StudioMoved[], missing: [] as number[], failed: null as unknown };
-    for (const part of chunks(ids, STUDIO_BULK_MAX)) {
-      try {
-        const r = await req<{ moved: StudioMoved[]; missing: number[] }>("/api/studio/jobs/bulk-move", {
-          method: "POST",
-          body: JSON.stringify({ ids: part, folder_id }),
-        });
-        out.moved.push(...r.moved);
-        out.missing.push(...r.missing);
-      } catch (e) {
-        if (out.moved.length === 0) throw e;
-        out.failed = e;
-        break;
-      }
-    }
-    return out;
-  },
+  bulkMoveStudioJobs: (ids: number[], folder_id: number | null) =>
+    inParts(ids, async (part) => {
+      const r = await req<{ moved: StudioMoved[] }>("/api/studio/jobs/bulk-move", {
+        method: "POST",
+        body: JSON.stringify({ ids: part, folder_id }),
+      });
+      return r.moved;
+    }),
+  /** Keep results with a character or scene ("none", 0 = with nobody): only a label. As bulkMoveStudioJobs. */
+  bulkAssignStudioJobs: (ids: number[], to: { kind: StudioOwnerKind; id: number }) =>
+    inParts(ids, async (part) => {
+      const r = await req<{ assigned: StudioAssigned[] }>("/api/studio/jobs/bulk-assign", {
+        method: "POST",
+        body: JSON.stringify({ ids: part, for_kind: to.kind, for_id: to.id }),
+      });
+      return r.assigned;
+    }),
+  /** Results Studio once filed under someone nobody had picked. */
+  studioGuessed: () => req<{ ids: number[] }>("/api/studio/guessed"),
   studioFolders: () => req<StudioFolders>("/api/studio/folders"),
   createStudioFolder: (name: string) =>
     req<StudioFolder>("/api/studio/folders", { method: "POST", body: JSON.stringify({ name }) }),

@@ -19,6 +19,9 @@ from ..schemas.api import (
     CharacterSheetView,
     ImageOpEstimateOut,
     ImageOpModelOut,
+    StudioAssigned,
+    StudioBulkAssign,
+    StudioBulkAssignOut,
     StudioBulkDeleteOut,
     StudioBulkFavorite,
     StudioBulkFavoriteOut,
@@ -33,6 +36,7 @@ from ..schemas.api import (
     StudioFolderOut,
     StudioFoldersOut,
     StudioFrameRequest,
+    StudioGuessedOut,
     StudioJobUpdate,
     StudioJoinRequest,
     StudioMoved,
@@ -43,7 +47,7 @@ from ..schemas.api import (
     StudioUpscaleRequest,
 )
 from ..services import provider_gate
-from ..services.image_ops import NOBODY, live_folder, owner_exists
+from ..services.image_ops import NOBODY, beside, kept_with, live_folder, owner_exists
 from ..services.model_registry import LOCAL_PREFIX
 from ..services.pipeline import (
     PICK_AN_OWNER,
@@ -146,11 +150,12 @@ def _check_safety(prompt: str, negative: str, output_kind: str) -> None:
 
 
 def _create_jobs(db: Session, body: StudioRequest, output_kind: str, count: int, *,
-                 options: Optional[dict] = None) -> StudioJobOut:
+                 options: Optional[dict] = None, place: Optional[dict] = None) -> StudioJobOut:
     """`count` separate jobs for one request (same prompt, refs, model and
     aspect), each enqueued on its own. Answers with the first job plus the
     ids of all of them. `options`: each job's options_json (a continuation's
-    intent)."""
+    intent). `place`: where they go (image_ops.beside), else the folder asked
+    for, kept with the owner."""
     if not owner_exists(db, body.owner_kind, body.owner_id):
         raise HTTPException(404, "owner not found")
     _check_folder(db, body.folder_id)
@@ -158,6 +163,7 @@ def _create_jobs(db: Session, body: StudioRequest, output_kind: str, count: int,
     provider_gate.require_model("image" if output_kind == "image" else "video", body.model or None, db)
     _check_first_frame(db, output_kind, body.model or None, body.first_frame_job_id, body.first_frame_asset_id)
     _check_safety(body.prompt, body.negative_prompt, output_kind)
+    place = place or {"folder_id": body.folder_id, **kept_with(body.owner_kind, body.owner_id)}
     jobs = _enqueue_jobs(db, [
         models.AssetGenerationJob(
             owner_kind=body.owner_kind,
@@ -171,7 +177,7 @@ def _create_jobs(db: Session, body: StudioRequest, output_kind: str, count: int,
             provider_model=body.model or "",
             first_frame_job_id=body.first_frame_job_id,
             first_frame_asset_id=body.first_frame_asset_id,
-            folder_id=body.folder_id,
+            **place,
             # A clip keeps its sound choice (Retry and Try another model reuse
             # it), beside `options` (a continuation's intent).
             options_json=(options_with_audio(options, body.audio) if output_kind == "video_clip"
@@ -289,6 +295,8 @@ def list_jobs(
     status: Optional[Literal["completed", "failed", "active"]] = None,
     folder_id: Optional[int] = None,
     unsorted: bool = False,
+    for_kind: Optional[Literal["avatar", "ingredient", "none"]] = None,
+    for_id: int = 0,
     limit: int = Query(50, ge=1, le=200),
     before_id: Optional[int] = None,
     ids: Optional[str] = Query(None, description="comma-separated job ids (max 200); ignores other filters"),
@@ -298,7 +306,8 @@ def list_jobs(
     `before_id` pages back from the last id the caller has. `ids` fetches
     just those jobs (the page's batched poll), whatever the other filters."""
     Job = models.AssetGenerationJob
-    # `unsorted`: made for nobody and in no folder (_unsorted).
+    # `unsorted`: kept with nobody and in no folder (_unsorted). `for_kind`
+    # and `for_id`: kept with them, or saved as one of their Cast pictures.
     if ids is not None:
         wanted: list[int] = []
         for part in ids.split(","):
@@ -329,6 +338,14 @@ def list_jobs(
         query = query.filter(Job.output_kind == output_kind)
     if folder_id is not None:
         query = query.filter(Job.folder_id == folder_id)
+    if for_kind == NOBODY:
+        query = query.filter(*_with_nobody())
+    elif for_kind:
+        Asset = models.Asset
+        theirs = Asset.avatar_id if for_kind == "avatar" else Asset.ingredient_id
+        label = Job.for_avatar_id if for_kind == "avatar" else Job.for_ingredient_id
+        saved = db.query(Asset.generation_job_id).filter(theirs == for_id, Asset.generation_job_id.is_not(None))
+        query = query.filter(or_(label == for_id, Job.id.in_(saved)))
     if unsorted:
         query = query.filter(*_unsorted())
     if owner_kind is not None:
@@ -556,11 +573,16 @@ def bulk_delete(body: StudioBulkIds, db: Session = Depends(get_db)) -> StudioBul
 # ---------- folders ----------
 
 
-def _unsorted() -> tuple:
-    """Results waiting to be sorted: for nobody and in no folder. A failed
-    one has nothing to sort."""
+def _with_nobody() -> tuple:
     Job = models.AssetGenerationJob
-    return Job.folder_id.is_(None), Job.owner_kind == NOBODY, Job.status != "failed"
+    return Job.for_avatar_id.is_(None), Job.for_ingredient_id.is_(None)
+
+
+def _unsorted() -> tuple:
+    """Results waiting to be sorted: kept with nobody and in no folder. A
+    failed one has nothing to sort."""
+    Job = models.AssetGenerationJob
+    return Job.folder_id.is_(None), *_with_nobody(), Job.status != "failed"
 
 
 def _folder_name(db: Session, name: str, but: Optional[int] = None) -> str:
@@ -608,11 +630,11 @@ def rename_folder(folder_id: int, body: StudioFolderIn, db: Session = Depends(ge
     return StudioFolderOut(id=folder.id, name=folder.name, count=count or 0)
 
 
-def _move(db: Session, which, folder_id: Optional[int]) -> None:  # noqa: ANN001 — a filter
-    """`updated_at` is kept: the sweepers read it as activity."""
+def _move(db: Session, which, **place) -> None:  # noqa: ANN001 — a filter
+    """Set where results are (folder_id, for_avatar_id, for_ingredient_id).
+    `updated_at` is kept: the sweepers read it as activity."""
     Job = models.AssetGenerationJob
-    db.query(Job).filter(which).update(
-        {Job.folder_id: folder_id, Job.updated_at: Job.updated_at}, synchronize_session=False)
+    db.query(Job).filter(which).update({**place, "updated_at": Job.updated_at}, synchronize_session=False)
 
 
 @router.delete("/folders/{folder_id}", status_code=204)
@@ -620,7 +642,7 @@ def delete_folder(folder_id: int, db: Session = Depends(get_db)) -> None:
     """The folder only: its results stay in Studio, in no folder."""
     folder = _folder(db, folder_id)
     Job = models.AssetGenerationJob
-    _move(db, Job.folder_id == folder_id, None)
+    _move(db, Job.folder_id == folder_id, folder_id=None)
     db.delete(folder)
     db.commit()
 
@@ -632,10 +654,41 @@ def bulk_move(body: StudioBulkMove, db: Session = Depends(get_db)) -> StudioBulk
     _check_folder(db, body.folder_id)
     Job = models.AssetGenerationJob
     was = dict(db.query(Job.id, Job.folder_id).filter(Job.id.in_(body.ids), Job.status != STUDIO_DELETED).all())
-    _move(db, Job.id.in_(list(was)), body.folder_id)
+    _move(db, Job.id.in_(list(was)), folder_id=body.folder_id)
     db.commit()
     return StudioBulkMoveOut(moved=[StudioMoved(id=i, from_folder_id=was[i]) for i in body.ids if i in was],
                              missing=[i for i in body.ids if i not in was])
+
+
+@router.post("/jobs/bulk-assign", response_model=StudioBulkAssignOut)
+def bulk_assign(body: StudioBulkAssign, db: Session = Depends(get_db)) -> StudioBulkAssignOut:
+    """Keep results with a character or scene, or with nobody. Only a label:
+    it adds no picture to Cast, and who a result was made under (what the
+    content filter reads) stays. Answers who each was kept with."""
+    if not owner_exists(db, body.for_kind, body.for_id):
+        raise HTTPException(404, "They were deleted from Cast")
+    Job = models.AssetGenerationJob
+    was = {i: (a, g) for i, a, g in db.query(Job.id, Job.for_avatar_id, Job.for_ingredient_id)
+           .filter(Job.id.in_(body.ids), Job.status != STUDIO_DELETED)}
+    _move(db, Job.id.in_(list(was)), **kept_with(body.for_kind, body.for_id))
+    db.commit()
+
+    def out(i: int) -> StudioAssigned:
+        avatar, ingredient = was[i]
+        kind = "avatar" if avatar else "ingredient" if ingredient else NOBODY
+        return StudioAssigned(id=i, from_kind=kind, from_id=avatar or ingredient or 0)
+
+    return StudioBulkAssignOut(assigned=[out(i) for i in body.ids if i in was],
+                               missing=[i for i in body.ids if i not in was])
+
+
+@router.get("/guessed", response_model=StudioGuessedOut)
+def list_guessed(db: Session = Depends(get_db)) -> StudioGuessedOut:
+    """The results Studio once filed under a character or scene on its own
+    (services/studio_guesses.py), newest first, to offer to take them off."""
+    from ..services.studio_guesses import guessed_ids
+
+    return StudioGuessedOut(ids=guessed_ids(db))
 
 
 @router.post("/jobs/bulk-favorite", response_model=StudioBulkFavoriteOut)
@@ -654,12 +707,14 @@ def bulk_favorite(body: StudioBulkFavorite, db: Session = Depends(get_db)) -> St
 
 
 def _beside(db: Session, made: StudioJobOut, src: models.AssetGenerationJob) -> StudioJobOut:
-    """A retry goes in the folder of the result it runs again, which may
-    have been moved out of the folder of what that was made from."""
-    if made.folder_id != src.folder_id:
-        _move(db, models.AssetGenerationJob.id == made.id, src.folder_id)
+    """A retry goes where the result it runs again is (folder, and who it
+    is kept with), which may have moved since from what that was made from."""
+    place = beside(src)
+    if any(getattr(made, k) != v for k, v in place.items()):
+        _move(db, models.AssetGenerationJob.id == made.id, **place)
         db.commit()
-        made.folder_id = src.folder_id
+        for k, v in place.items():
+            setattr(made, k, v)
     return made
 
 
@@ -725,7 +780,7 @@ def retry_job(job_id: int, response: Response, body: Optional[StudioRetryRequest
         provider_model=model,
         first_frame_job_id=src.first_frame_job_id,
         first_frame_asset_id=src.first_frame_asset_id,
-        folder_id=src.folder_id,
+        **beside(src),
         # A clip asks for sound as the one it remakes did, unless the body
         # says. A continuation run again stays one (and joins with its
         # original once finished, when it was asked to).
@@ -833,6 +888,7 @@ def character_sheet(body: CharacterSheetRequest, db: Session = Depends(get_db)) 
             label=CHARACTER_SHEET_VIEWS[view][0],
             provider_model=body.model or "",
             folder_id=body.folder_id,
+            **kept_with("avatar", avatar.id),
             status="pending",
         )
         for view in body.views
@@ -1207,10 +1263,9 @@ def continue_clip(job_id: int, body: StudioContinueRequest, db: Session = Depend
             negative_prompt=body.negative_prompt, model=model, duration_seconds=body.duration_seconds,
             aspect_ratio=video_ops.continue_aspect(src) or None, first_frame_job_id=frame.id,
             audio=video_ops.continue_audio(db, src) if body.audio is None else body.audio,
-            folder_id=live_folder(db, src.folder_id),
         )
         return _create_jobs(db, request, "video_clip", 1,
-                            options=video_ops.continue_options(src.id, body.auto_join))
+                            options=video_ops.continue_options(src.id, body.auto_join), place=beside(src))
     except Exception:
         # Nothing was started (a check refused it, the queue is down): the
         # frame saved for it, and a continuation stored but never queued,

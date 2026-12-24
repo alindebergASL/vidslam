@@ -562,6 +562,9 @@ class StudioJobOut(BaseModel):
     source_asset_id: Optional[int] = None
     options: dict = Field(default_factory=dict, validation_alias=AliasChoices("options", "options_json"))
     folder_id: Optional[int] = None  # the Studio folder it is in
+    # Who it is kept with (at most one); owner_kind/owner_id is who it was made under.
+    for_avatar_id: Optional[int] = None
+    for_ingredient_id: Optional[int] = None
     # A Sogni picture made from reference pictures runs on one of Sogni's
     # editors, not the picked model: the editor that really ran (its name
     # and id, from options["ran_on"]); null when the picked model ran.
@@ -645,6 +648,27 @@ class StudioMoved(BaseModel):
 class StudioBulkMoveOut(BaseModel):
     moved: list[StudioMoved]  # with the folder each was in, for Undo
     missing: list[int]
+
+
+class StudioBulkAssign(StudioBulkIds):
+    """Keep results with a character or scene ("none", 0 = with nobody)."""
+    for_kind: Literal["avatar", "ingredient", "none"]
+    for_id: int = 0
+
+
+class StudioAssigned(BaseModel):
+    id: int
+    from_kind: str
+    from_id: int
+
+
+class StudioBulkAssignOut(BaseModel):
+    assigned: list[StudioAssigned]  # with who each was kept with, for Undo
+    missing: list[int]
+
+
+class StudioGuessedOut(BaseModel):
+    ids: list[int]
 
 
 class StudioFolderIn(BaseModel):

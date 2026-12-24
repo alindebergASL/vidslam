@@ -4,7 +4,8 @@ import { useRouter } from "next/navigation";
 import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
 import { Dropzone } from "@/components/Dropzone";
-import { AssignDialog, slotLabel } from "@/components/AssignDialog";
+import { slotLabel } from "@/components/AssignDialog";
+import { AssignResultsDialog, OldGuesses } from "@/components/StudioAssign";
 import { useToast } from "@/components/Toaster";
 import { EnhanceButton } from "@/components/EnhanceButton";
 import { AutoTextarea } from "@/components/AutoTextarea";
@@ -29,7 +30,7 @@ import {
   OwnerOptions,
   assetOwner,
   assetsOwner,
-  jobOwner,
+  jobFor,
   ownerName,
   parseOwner,
 } from "@/components/StudioOwner";
@@ -37,7 +38,6 @@ import { FolderBar, MoveDialog, useStudioFolders, type StudioPlace } from "@/com
 import { ContinueClipDialog, clipPriceText, soundPriced } from "@/components/ContinueClipDialog";
 import { JoinClipsDialog } from "@/components/JoinClipsDialog";
 import {
-  BulkSaveDialog,
   CharacterSheetDialog,
   ModelOption,
   ModelOptions,
@@ -68,6 +68,7 @@ import {
   StudioFolder,
   StudioJob,
   StudioJobsQuery,
+  StudioAssigned,
   StudioMoved,
   VideoModelOption,
 } from "@/lib/api";
@@ -150,7 +151,7 @@ function missingRefsText(n: number): string {
 
 /** Who a result is for, for its tile. */
 function forWhom(job: StudioJob, avatars: Avatar[], ingredients: Ingredient[]): string {
-  const name = ownerName(jobOwner(job), avatars, ingredients);
+  const name = ownerName(jobFor(job), avatars, ingredients);
   return name ? `For ${name}` : "Not assigned";
 }
 
@@ -197,7 +198,8 @@ type Tile = {
   assetId?: number;
   jobId?: number;
   job?: StudioJob;
-  ownerKind?: StudioJob["owner_kind"];
+  /** A result that is kept with someone. */
+  assigned?: boolean;
   asset?: Asset;
 };
 
@@ -211,7 +213,7 @@ function Studio() {
   const [jobs, setJobs] = useState<StudioJob[]>([]);
   const [selectedRefs, setSelectedRefs] = useState<number[]>([]);
   const [pendingJobIds, setPendingJobIds] = useState<number[]>([]);
-  const [assigning, setAssigning] = useState<StudioJob | null>(null);
+  const [assigning, setAssigning] = useState<{ jobs: StudioJob[]; preset?: { owner: string; slot: string } } | null>(null);
   const [load, setLoad] = useState<PromptLoad | null>(null);
   const [imageModels, setImageModels] = useState<ModelOption[]>([]);
   const [videoModels, setVideoModels] = useState<VideoModelOption[]>([]);
@@ -233,7 +235,6 @@ function Studio() {
   // Multi-select.
   const [selectMode, setSelectMode] = useState(false);
   const [checked, setChecked] = useState<number[]>([]);
-  const [bulkSave, setBulkSave] = useState<{ owner?: string; slot?: string } | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [retrying, setRetrying] = useState<StudioJob | null>(null);
   // Join clips: the dialog's clips (in the order picked), and the new clip to
@@ -304,11 +305,10 @@ function Studio() {
     if (kind === "failed") out.status = "failed";
     const [ok, oid] = ownerFilter.split(":");
     if (ownerFilter === NOBODY) {
-      out.owner_kind = "none";
-      out.owner_id = 0;
+      out.for_kind = "none";
     } else if ((ok === "avatar" || ok === "ingredient") && Number(oid)) {
-      out.owner_kind = ok;
-      out.owner_id = Number(oid);
+      out.for_kind = ok;
+      out.for_id = Number(oid);
     }
     if (place === "unsorted") out.unsorted = true;
     else if (place !== "all") out.folder_id = place;
@@ -321,7 +321,7 @@ function Studio() {
   const listSeq = useRef(0);
 
   const { data: folders, refresh: refreshFolders } = useStudioFolders(
-    useMemo(() => jobs.map((j) => `${j.id}:${j.folder_id ?? ""}:${j.owner_kind}:${j.status === "failed"}`).join(), [jobs])
+    useMemo(() => jobs.map((j) => `${j.id}:${j.folder_id ?? ""}:${jobFor(j)}:${j.status === "failed"}`).join(), [jobs])
   );
   // The open folder was deleted (elsewhere).
   useEffect(() => {
@@ -401,7 +401,7 @@ function Studio() {
         id: job.first_frame_job_id,
         thumbUrl: api.studioPreview(job.first_frame_job_id),
         label: `Studio #${job.first_frame_job_id}`,
-        owner: jobOwner(job),
+        owner: jobFor(job),
       });
     } else if (job.output_kind === "video_clip" && job.first_frame_asset_id) {
       const a = assetById.get(job.first_frame_asset_id);
@@ -429,7 +429,7 @@ function Studio() {
       aspect_ratio: asAspect(job.aspect_ratio),
       duration_seconds: job.output_kind === "video_clip" ? job.duration_seconds : undefined,
       audio: job.output_kind === "video_clip" ? job.audio !== false : undefined,
-      owner: jobOwner(job),
+      owner: jobFor(job),
     });
   };
 
@@ -443,7 +443,7 @@ function Studio() {
         id: j.id,
         thumbUrl: api.studioPreview(j.id),
         label: `Studio #${j.id}`,
-        owner: jobOwner(j),
+        owner: jobFor(j),
       });
     } else if (item.asset || item.assetId) {
       const a = item.asset || assetById.get(item.assetId!);
@@ -563,12 +563,12 @@ function Studio() {
   const { refresh: refreshActivity } = useActivity();
   const addCreated = (rows: StudioJob[]) => {
     // Made from a Cast picture: show it, unless the viewer is open on that picture.
-    if (!showResults && viewKey === null) setView("all");
+    if (!showResults && viewKeyRef.current === null) setView("all");
     // The SideNav's "running" count has no "started" event for Studio jobs.
     if (rows.length > 0) refreshActivity();
     const ids = rows.map((r) => r.id);
     // Unsorted is only for work that is for nobody and in no folder.
-    const here = place === "unsorted" ? rows.filter((r) => r.owner_kind === "none" && !r.folder_id) : rows;
+    const here = place === "unsorted" ? rows.filter((r) => jobFor(r) === NOBODY && !r.folder_id) : rows;
     if (here.length < rows.length) toast.info("It isn't shown here: Unsorted is for work that is for nobody yet. It's under Everything.");
     setJobs((prev) => [...here, ...prev.filter((p) => !ids.includes(p.id))]);
     setPendingJobIds((prev) => Array.from(new Set([...prev, ...ids])));
@@ -734,7 +734,7 @@ function Studio() {
         status: j.status,
         jobId: j.id,
         job: j,
-        ownerKind: j.owner_kind,
+        assigned: jobFor(j) !== NOBODY,
       });
     }
     return out;
@@ -788,6 +788,9 @@ function Studio() {
   // The full-screen viewer: the tile key it shows, null = closed. It steps
   // through every tile that has a picture or clip, in grid order.
   const [viewKey, setViewKey] = useState<string | null>(null);
+  // For handlers that finish after the viewer closed.
+  const viewKeyRef = useRef(viewKey);
+  viewKeyRef.current = viewKey;
   const viewItems = useMemo(() => tiles.filter((t) => t.imageUrl || t.videoUrl), [tiles]);
 
   const toggleRef = (assetId: number) => {
@@ -868,7 +871,6 @@ function Studio() {
     if (!lastSheet) return;
     setSelectMode(true);
     setChecked(sheetJobs.filter((j) => FINISHED.includes(j.status)).map((j) => j.id));
-    setBulkSave(null);
   };
   const sheetSelected =
     lastSheet !== null &&
@@ -944,6 +946,44 @@ function Studio() {
     }
   };
 
+  // Keep results with a character or scene, or with nobody (only a label).
+  // Answers who each was kept with, null when it failed.
+  const keepWith = async (ids: number[], owner: string, name: string | null): Promise<StudioAssigned[] | null> => {
+    try {
+      const { moved, failed } = await api.bulkAssignStudioJobs(ids, parseOwner(owner));
+      setAssigning(null);
+      const done = new Set(moved.map((m) => m.id));
+      setChecked((cur) => (failed ? cur.filter((id) => !done.has(id)) : []));
+      const undo = moved.length > 0 ? { label: "Undo", onClick: () => undoKeepRef.current(moved) } : undefined;
+      const what = moved.length === 1 ? "1 result" : `${moved.length} results`;
+      if (failed) {
+        toast.error(`Assigned ${moved.length} of ${ids.length}. ${errorText(failed, "The rest couldn't be assigned")}`, { action: undo });
+      } else {
+        toast.success(name ? `Kept ${what} with ${name}` : `${what} ${moved.length === 1 ? "is" : "are"} for nobody now`, { action: undo });
+      }
+      await reload().catch(() => undefined);
+      return moved;
+    } catch (e) {
+      toast.error(errorText(e, "Couldn't assign them"));
+      return null;
+    }
+  };
+  const undoKeep = async (moved: StudioAssigned[]) => {
+    try {
+      for (const from of new Set(moved.map((m) => `${m.from_kind}:${m.from_id}`))) {
+        const back = moved.filter((m) => `${m.from_kind}:${m.from_id}` === from).map((m) => m.id);
+        const { failed } = await api.bulkAssignStudioJobs(back, parseOwner(from));
+        if (failed) throw failed;
+      }
+      toast.success("Changed back");
+    } catch (e) {
+      toast.error(errorText(e, "Couldn't change everything back"));
+    }
+    await reload().catch(() => undefined);
+  };
+  const undoKeepRef = useRef(undoKeep);
+  undoKeepRef.current = undoKeep;
+
   const bulkDelete = async () => {
     const ids = [...checked];
     if (!window.confirm(`Delete ${ids.length === 1 ? "1 result" : `${ids.length} results`}? This can't be undone.`)) return;
@@ -986,17 +1026,6 @@ function Studio() {
       toast.success("Deleted");
     } catch (e: any) {
       toast.error(errorText(e, "Delete failed"));
-    }
-    await reload();
-  };
-
-  const quickSave = async (jobId: number) => {
-    try {
-      // The backend picks the slot from the job's owner, so report what it chose.
-      const asset = await api.saveStudioJob(jobId);
-      toast.success(`Saved to the cast as ${slotLabel(asset.owner_kind, asset.asset_type)}`);
-    } catch (e: any) {
-      toast.error(errorText(e, "Save failed"));
     }
     await reload();
   };
@@ -1057,19 +1086,21 @@ function Studio() {
   };
 
   const startProject = async (job: StudioJob) => {
+    const owner = parseOwner(jobFor(job));
+    if (owner.kind === "none") return;
     // Save image results back to the cast first so the project
     // can pick them up as a reference; clip results stay in /studio.
     if (job.output_kind === "image" && job.status === "completed") {
       try {
-        await api.saveStudioJob(job.id);
+        await api.saveStudioJob(job.id, { owner_kind: owner.kind, owner_id: owner.id });
         await reload();
       } catch {
         /* already saved */
       }
     }
     const params = new URLSearchParams({
-      owner_kind: job.owner_kind,
-      owner_id: String(job.owner_id),
+      owner_kind: owner.kind,
+      owner_id: String(owner.id),
     });
     router.push(`/projects/new?${params.toString()}`);
   };
@@ -1083,8 +1114,7 @@ function Studio() {
       checked={t.jobId ? checked.includes(t.jobId) : false}
       onToggleChecked={() => t.jobId && toggleChecked(t.jobId)}
       onSelect={() => t.assetId && toggleRef(t.assetId)}
-      onQuickSave={quickSave}
-      onAssign={(jobId) => setAssigning(jobs.find((j) => j.id === jobId) || null)}
+      onAssign={() => t.job && setAssigning({ jobs: [t.job] })}
       onMove={() => t.jobId && setMoving([t.jobId])}
       onDelete={() => deleteTile(t)}
       onFavorite={() => t.job && toggleFavorite(t.job)}
@@ -1232,7 +1262,7 @@ function Studio() {
                 onClick={() => (selectMode ? leaveSelect() : setSelectMode(true))}
                 aria-pressed={selectMode}
                 className={clsx("chip text-xs", selectMode && "chip-active")}
-                title="Select several results to favorite, save or delete them together (Esc to leave)"
+                title="Select several results to favorite, assign or delete them together (Esc to leave)"
               >
                 {selectMode ? "Done" : "Select"}
               </button>
@@ -1253,6 +1283,10 @@ function Studio() {
               </button>
             ))}
           </div>
+        )}
+
+        {showResults && (
+          <OldGuesses onTakeOff={(ids) => keepWith(ids, NOBODY, null)} />
         )}
 
         {showResults && folders && (
@@ -1298,17 +1332,19 @@ function Studio() {
             </button>
             <button
               className="chip text-xs disabled:opacity-50"
-              disabled={bulkBusy || !checkedJobs.some((j) => j.output_kind === "image")}
-              title="Images only; clips are skipped"
+              disabled={bulkBusy || checkedJobs.length === 0}
+              title="Keep them with a character or scene, or use the pictures there"
               onClick={() =>
-                setBulkSave(
-                  sheetSelected && lastSheet
-                    ? { owner: `avatar:${lastSheet.avatarId}`, slot: sheetSlot("avatar") }
-                    : {}
-                )
+                setAssigning({
+                  jobs: checkedJobs,
+                  preset:
+                    sheetSelected && lastSheet
+                      ? { owner: `avatar:${lastSheet.avatarId}`, slot: sheetSlot("avatar") }
+                      : undefined,
+                })
               }
             >
-              Save to Cast…
+              Assign to…
             </button>
             <button
               className="chip text-xs disabled:opacity-50"
@@ -1415,8 +1451,7 @@ function Studio() {
               }
               toggleFavorite(job);
             },
-            onQuickSave: (job) => quickSave(job.id),
-            onAssign: setAssigning,
+            onAssign: (job) => setAssigning({ jobs: [job] }),
             onRemix: remix,
             onTryModel: setRetrying,
             onNewProject: startProject,
@@ -1444,11 +1479,16 @@ function Studio() {
       )}
 
       {assigning && (
-        <AssignDialog
-          job={assigning}
+        <AssignResultsDialog
+          jobs={assigning.jobs}
+          avatars={avatars}
+          ingredients={ingredients}
+          preset={assigning.preset}
           onClose={() => setAssigning(null)}
+          onKept={async (ids, owner, name) => (await keepWith(ids, owner, name)) !== null}
           onSaved={async () => {
             setAssigning(null);
+            setChecked([]);
             await reload();
           }}
         />
@@ -1549,22 +1589,6 @@ function Studio() {
         />
       )}
 
-      {bulkSave && (
-        <BulkSaveDialog
-          jobs={checkedJobs}
-          avatars={avatars}
-          ingredients={ingredients}
-          defaultOwner={bulkSave.owner}
-          defaultSlot={bulkSave.slot}
-          onClose={() => setBulkSave(null)}
-          onDone={async () => {
-            setBulkSave(null);
-            setChecked([]);
-            await reload();
-          }}
-        />
-      )}
-
       <PromptBar
         avatars={avatars}
         ingredients={ingredients}
@@ -1623,7 +1647,6 @@ function TileCard({
   checked,
   onToggleChecked,
   onSelect,
-  onQuickSave,
   onAssign,
   onMove,
   onDelete,
@@ -1653,8 +1676,7 @@ function TileCard({
   checked: boolean;
   onToggleChecked: () => void;
   onSelect: () => void;
-  onQuickSave: (jobId: number) => void;
-  onAssign: (jobId: number) => void;
+  onAssign: () => void;
   onMove: () => void;
   onDelete: () => void;
   onNewProject: (jobId: number) => void;
@@ -1761,21 +1783,13 @@ function TileCard({
         title: "Pick other clips to play after this one, as one new clip",
       });
     }
-    // A result for nobody has no one to save it to: "Assign to…" asks.
-    if (tile.status === "completed" && tile.imageUrl && tile.ownerKind !== "none") {
-      menu.push({
-        label: "Save",
-        onSelect: () => onQuickSave(job.id),
-        title: `Save to this job's ${
-          tile.ownerKind === "ingredient" ? "scene as a reference" : "character as a lifestyle shot"
-        }`,
-      });
-    }
-    if (finished && tile.imageUrl) {
+    if (finished) {
       menu.push({
         label: "Assign to…",
-        onSelect: () => onAssign(job.id),
-        title: "Save this image to a character or scene, as its main picture or another slot",
+        onSelect: onAssign,
+        title: tile.imageUrl
+          ? "Keep it with a character or scene, or use it as one of their pictures"
+          : "Keep it with a character or scene",
       });
     }
     if (finished && !job.operation) {
@@ -1797,11 +1811,11 @@ function TileCard({
         title: "Make it again with a different model; the original stays",
       });
     }
-    if (finished && tile.ownerKind !== "none") {
+    if (finished && tile.assigned) {
       menu.push({
         label: "New project →",
         onSelect: () => onNewProject(job.id),
-        title: "Start a new project with this result's character or scene",
+        title: `Start a new project with whoever this is for${tile.imageUrl ? "; the picture is added to their Cast pictures" : ""}`,
       });
     }
     if (finished && tile.imageUrl) {
