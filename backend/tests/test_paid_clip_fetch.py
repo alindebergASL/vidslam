@@ -10,6 +10,7 @@ import pytest
 
 from app.providers.base import JobStatus, SubmittedJob
 from app.providers.openrouter_errors import OpenRouterError
+from app.providers.sogni import SogniError
 
 
 class Provider:
@@ -134,6 +135,91 @@ def test_an_interrupted_downloads_estimate_becomes_the_real_cost(world):
     assert world.spent(job) == [4.5] and entry.is_estimate is False
 
 
+def _slow_first_download(world, monkeypatch, first, second):
+    """The first download is still going after ten minutes, so the sweeper
+    starts a second one, which gets `second`; then the first ends with
+    `first`. Answers the job and what the first worker was told."""
+    from app import models
+    from app.db import SessionLocal
+    from app.services import video_jobs
+
+    job = world.job()
+    job_id = job.id
+
+    class Slow(Provider):
+        def download(self, submitted, result_url=None):
+            world.provider = Provider([second])
+            other = SessionLocal()
+            try:
+                world.now += timedelta(seconds=video_jobs.COMPLETING_STALE_SECONDS + 5)
+                video_jobs.fail_stuck_completing(other)
+                assert other.get(models.VideoJob, job_id).status == "running"
+                world.now += timedelta(seconds=20)
+                video_jobs.check(other, job_id)
+            finally:
+                other.close()
+            if isinstance(first, Exception):
+                raise first
+            return first
+
+    world.provider = Slow([b""])
+    said = video_jobs.check(world.db, job_id)
+    world.db.refresh(job)
+    return job, said
+
+
+@pytest.mark.parametrize("first", [DROPPED, b"clip"])
+def test_a_slow_first_download_never_finishes_the_job_a_second_time(world, monkeypatch, first):
+    job, said = _slow_first_download(world, monkeypatch, first, b"clip")
+    assert said == "duplicate" and job.status == "completed"
+    assert world.told == ["ready"], "its handler may buy the next clip: once per job"
+    assert world.spent(job) == [4.5] and Path(job.result_path).read_bytes() == b"clip"
+    assert not list(Path(job.result_path).parent.glob(f"vjob_{job.id}.*part*"))
+
+
+def test_a_slow_download_that_does_arrive_is_used(world, monkeypatch):
+    """Else a clip that always takes over ten minutes would never arrive."""
+    job, said = _slow_first_download(world, monkeypatch, b"clip", DROPPED)
+    assert said == "completed" == job.status and world.told == ["ready"]
+    assert Path(job.result_path).read_bytes() == b"clip" and world.spent(job) == [4.5]
+
+
+def test_a_slow_download_that_fails_leaves_the_second_ones_wait_alone(world, monkeypatch):
+    job, said = _slow_first_download(world, monkeypatch, DROPPED, DROPPED)
+    assert said == "duplicate" and job.status == "running" and world.told == []
+    assert job.context_json["fetch_again"]["tries"] == 2  # the sweeper's and the second worker's
+
+
+def test_a_finished_clip_that_cant_be_moved_into_place_is_fetched_again(world, monkeypatch):
+    from app.services import video_jobs
+
+    def full(a, b):
+        raise OSError(28, "No space left on device")
+
+    job = world.job()
+    with monkeypatch.context() as m:
+        m.setattr(video_jobs.os, "replace", full)
+        assert video_jobs.check(world.db, job.id) == "fetching again"
+    world.db.refresh(job)
+    assert job.status == "running" and not job.result_path and world.told == []
+    assert world.run(job, hours=1) == "completed" and world.told == ["ready"]
+
+
+@pytest.mark.parametrize("then", [JobStatus(state="failed", error="expired", kind="expired"), DROPPED])
+def test_a_late_check_that_loses_the_clip_says_it_was_billed(world, then):
+    from app.services import video_jobs
+
+    ready = JobStatus(state="succeeded", cost=4.5, result_url="https://x.test/v")
+    world.provider = Provider([DROPPED], [ready, then])
+    job = world.job(status="failed", completed_at=world.now, error="timed out.",
+                    context_json={"late_until": (world.now + timedelta(hours=6)).isoformat()})
+    assert video_jobs.late_check(world.db, job.id) == "waiting"
+    world.now += timedelta(hours=7)
+    assert video_jobs.late_check(world.db, job.id) == "finished"
+    world.db.refresh(job)
+    assert "billed it (recorded)" in job.error and "nothing was recorded" not in job.error
+
+
 def test_the_message_shows_no_link_to_the_clip(world):
     world.provider = Provider([RuntimeError("403 for url 'https://x.test/v?signature=abc'")])
     job = world.job()
@@ -159,7 +245,8 @@ def test_a_key_or_credit_problem_meanwhile_doesnt_lose_it(world):
 
 
 @pytest.mark.parametrize("gone", [JobStatus(state="failed", error="expired", kind="expired"),
-                                  OpenRouterError("no such job", kind="unknown", status_code=404)])
+                                  OpenRouterError("no such job", kind="unknown", status_code=404),
+                                  SogniError("no such workflow", status=404)])
 def test_a_clip_the_provider_no_longer_has_is_given_up_at_once(world, gone):
     ready = JobStatus(state="succeeded", cost=4.5, result_url="https://x.test/v")
     world.provider = Provider([DROPPED], [ready, gone])
