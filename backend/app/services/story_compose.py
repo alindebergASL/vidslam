@@ -140,7 +140,7 @@ def _source(image: str, pictures: dict[str, Path]) -> list[str]:
 
 
 class _Pieces:
-    """The encoded pieces of one video, each made once."""
+    """The encoded pieces of one video, each made once, with one keyframe."""
 
     def __init__(self, scratch: Path, pictures: dict[str, Path]):
         self.scratch, self.pictures, self.made = scratch, pictures, {}
@@ -150,24 +150,30 @@ class _Pieces:
             return self.made[key]
         out = self.scratch / f"piece_{len(self.made):04d}.mp4"
         rc, log = renderer._run(["ffmpeg", "-nostdin", "-y", *inputs, "-filter_complex", graph, "-map", "[v]", "-an",
-                                 *renderer._video_args(HEIGHT, grain=False, gop=UNIT),
+                                 *renderer._video_args(HEIGHT, grain=False, gop=frames),
                                  "-frames:v", str(frames), "-r", str(renderer.FPS), str(out)], timeout=900)
         if rc != 0:
             raise RuntimeError(f"ffmpeg story picture failed: {log[-1500:]}")
         self.made[key] = out
         return out
 
-    def hold(self, image: str, units: int) -> list[Path]:
-        if not units:
-            return []
-        return [self._encode((image,), _source(image, self.pictures), f"[0:v]{_HELD}[v]", UNIT)] * units
+    def hold(self, image: str, frames: int) -> list[Path]:
+        """`frames` pictures of a held `image`. The part that isn't whole
+        units goes into the first piece, so that every piece but a very short
+        hold's is at least a unit long: the encoder then draws them all the
+        same, and the picture's texture doesn't change where they meet."""
+        def piece(n: int) -> Path:
+            return self._encode((image, n), _source(image, self.pictures), f"[0:v]{_HELD}[v]", n)
 
-    def dissolve(self, a: str, b: str, over: int, frames: int) -> Path:
-        """From `a` to `b` in `over` pictures, `b` held for the rest of
-        `frames`."""
-        return self._encode((a, b, over, frames), [*_source(a, self.pictures), *_source(b, self.pictures)],
+        units, rest = divmod(frames, UNIT)
+        if not rest:
+            return [piece(UNIT)] * units
+        return [piece(UNIT + rest), *[piece(UNIT)] * (units - 1)] if units else [piece(rest)]
+
+    def dissolve(self, a: str, b: str, frames: int) -> Path:
+        return self._encode((a, b, frames), [*_source(a, self.pictures), *_source(b, self.pictures)],
                             f"[0:v]{_HELD}[a];[1:v]{_HELD}[b];"
-                            f"[a][b]xfade=transition=fade:duration={over / renderer.FPS:.4f}:offset=0[v]", frames)
+                            f"[a][b]xfade=transition=fade:duration={frames / renderer.FPS:.4f}:offset=0[v]", frames)
 
 
 def compose(*, audio: Path, total: float, states: list[State], pictures: dict[str, Path], scratch: Path,
@@ -184,10 +190,8 @@ def compose(*, audio: Path, total: float, states: list[State], pictures: dict[st
         showing = BLACK
         for i, s in enumerate(states):
             until = states[i + 1].at if i + 1 < len(states) else end
-            # The part of the hold that isn't whole units goes with the dissolve.
-            units, rest = divmod(until - s.at - s.dissolve, UNIT)
-            pieces.append(made.dissolve(showing, s.image, s.dissolve, s.dissolve + rest))
-            pieces += made.hold(s.image, units)
+            pieces.append(made.dissolve(showing, s.image, s.dissolve))
+            pieces += made.hold(s.image, until - s.at - s.dissolve)
             showing = s.image
         video_check.same_headers(pieces)
         listing = scratch / "pieces.txt"

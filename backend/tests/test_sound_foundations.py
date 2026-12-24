@@ -56,7 +56,7 @@ def test_migration_0012_sound_tables(tmp_path, monkeypatch):
     (rfk,) = insp.get_foreign_keys("sound_renders")
     assert rfk["referred_table"] == "sound_stories" and rfk["options"].get("ondelete") == "CASCADE"
     with dbmod.engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0014"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0015"
         diff = compare_metadata(MigrationContext.configure(conn), dbmod.Base.metadata)
     assert diff == [], diff  # same as `alembic check`
     command.downgrade(dbmod._alembic_config(), "0011")

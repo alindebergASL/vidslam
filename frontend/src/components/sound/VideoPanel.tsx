@@ -194,7 +194,10 @@ export function VideoPanel({ story }: { story: SoundStory }) {
                     <div className="truncate text-ink-200" title={c.title}>
                       {c.title}
                     </div>
-                    <div className="text-ink-400 tabular-nums">{fmtClock(c.start)}</div>
+                    <div className="text-ink-400 truncate">
+                      <span className="tabular-nums">{fmtClock(c.start)}</span>
+                      {!own && pic && " · same picture"}
+                    </div>
                     <div className="mt-0.5 flex gap-3">
                       <button type="button" className="underline text-ink-300" onClick={() => setChoosing(c.index)}>
                         {own ? "Change" : "Choose"}
@@ -208,7 +211,6 @@ export function VideoPanel({ story }: { story: SoundStory }) {
                           Remove
                         </button>
                       )}
-                      {!own && pic && <span className="text-ink-500">Same picture</span>}
                     </div>
                   </div>
                 </li>

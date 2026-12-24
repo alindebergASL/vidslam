@@ -101,9 +101,9 @@ def test_a_held_picture_never_moves_or_flickers(tmp_path):
     n, _keys = vc.key_pictures(final)
     assert 0 <= n / FPS - total < 1 / FPS + 0.001
     steps = vc._steps(["-i", str(final)], n, "x")
+    # (In grey levels of 255: a step anywhere else would show as a tick.)
     still = [s for i, s in enumerate(steps) if not any(x.at <= i <= x.at + x.dissolve + 1 for x in st)]
-    # (Grey levels of 255. The first pictures after a dissolve still sharpen.)
-    assert len(still) > 700 and max(still) < 0.8 and sorted(still)[-5] < 0.05
+    assert len(still) > 700 and max(still) < 0.05
     # Its sound is the story's own, not made again.
     def packets(p: Path) -> str:
         return subprocess.run(["ffmpeg", "-v", "error", "-i", str(p), "-map", "0:a", "-c", "copy", "-f", "md5", "-"],
@@ -413,7 +413,7 @@ def test_the_storyboard_tools_refuse_it(auth_client, calls):  # noqa: F811
     rid = _video_rows()[0][0]
     for method, path, body in (("post", "generate-plan", {}), ("post", "generate-video", {}), ("post", "recompose", {}), ("post", "retry", None),
                                ("post", "music/generate", {"prompt": "calm"}), ("patch", "", {"title": "x"}),
-                               ("patch", "", {"mode": "reel_montage"})):
+                               ("patch", "", {"mode": "reel_montage"}), ("patch", "cast", [])):
         r = getattr(auth_client, method)(f"/api/projects/{pid}" + (f"/{path}" if path else ""), json=body)
         assert r.status_code == 409 and "Sound Studio" in r.json()["detail"], (path, r.status_code, r.text)
     assert auth_client.get(f"/api/projects/{pid}/hook-lab?base={rid}").status_code in (404, 409)

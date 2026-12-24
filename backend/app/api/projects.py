@@ -247,6 +247,8 @@ def update_cast(
     p = db.get(models.VideoProject, project_id)
     if p is None:
         raise HTTPException(404, "project not found")
+    if p.mode == "story_video":
+        raise HTTPException(409, STORY_REFUSED)
     if _cast_key(p.cast_members) != _cast_key(cast):
         # Shots without their own references are made from the cast's pictures.
         refuse_while_busy(db, p, "The cast")
