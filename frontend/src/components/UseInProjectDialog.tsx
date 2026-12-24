@@ -23,7 +23,7 @@ function shotBlocked(shot: Shot): string {
 /**
  * "Use in project…" for a finished Studio clip: pick a storyboard project,
  * then a shot. The clip is copied into the project as that shot's current
- * take (free); Re-compose puts it in the video.
+ * take (free); putting the video together again (free) shows it there.
  */
 export function UseInProjectDialog({ job, onClose }: { job: StudioJob; onClose: () => void }) {
   const [projects, setProjects] = useState<Project[] | null>(null);
@@ -93,7 +93,7 @@ export function UseInProjectDialog({ job, onClose }: { job: StudioJob; onClose: 
               {done.take.warning}
             </p>
           )}
-          <p className="text-xs text-ink-300">Free. Re-compose the project to put it in the video.</p>
+          <p className="text-xs text-ink-300">Free. To see it in the video, open the project and tap &ldquo;Put together again (free)&rdquo;.</p>
           <div className="flex justify-end gap-2 pt-1">
             <button className="btn-ghost" onClick={onClose}>
               Done
@@ -106,8 +106,8 @@ export function UseInProjectDialog({ job, onClose }: { job: StudioJob; onClose: 
       ) : !project ? (
         <div className="space-y-3">
           <p className="text-xs text-ink-300">
-            Pick a storyboard project, then the shot this clip should replace. Free. Re-compose to put it in the
-            video.
+            Pick a storyboard project, then the shot this clip should replace. Free. The video changes
+            when you tap &ldquo;Put together again (free)&rdquo; in the project.
           </p>
           <input
             type="search"
@@ -154,7 +154,8 @@ export function UseInProjectDialog({ job, onClose }: { job: StudioJob; onClose: 
           <p className="text-xs text-ink-300">
             This clip is {seconds(clipLen)}
             {job.result_width && job.result_height ? ` (${job.result_width}×${job.result_height})` : ""}; the
-            project is {project.aspect_ratio}. Pick the shot it replaces. Free. Re-compose to put it in the video.
+            project is {project.aspect_ratio}. Pick the shot it replaces. Free. The video changes when you
+            tap &ldquo;Put together again (free)&rdquo; in the project.
           </p>
           {shots.length === 0 ? (
             <p className="text-sm text-ink-400">This project has no shots yet. Plan its storyboard first.</p>

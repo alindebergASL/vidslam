@@ -94,7 +94,7 @@ export function AddShotDialog({
         duration_seconds: duration,
       });
       toast.success(
-        `Shot ${r.shot?.shot_order ?? ""} added${r.captions_resynced ? " · captions resynced to the new length" : ""}`
+        `Shot ${r.shot?.shot_order ?? ""} added${r.captions_resynced ? " · captions fitted to the new length" : ""}`
       );
       onDone(r);
     } catch (e: any) {
@@ -156,7 +156,7 @@ export function AddShotDialog({
         <li>
           Adding it is free: the shot starts without a clip. Its clip is made (and paid for
           {impact && impact.new_clip_cost > 0 ? `, about ${usd(impact.new_clip_cost)}` : ""}) when you generate the
-          video or regenerate the shot.
+          video or tap a “New clip” button on the shot.
         </li>
         <EditImpactNote impact={impact} verb="Adding it" />
         <li>The video gets longer, so captions are spread over the new length.</li>
@@ -203,7 +203,7 @@ export function DeleteShotDialog({
       const r = await api.deleteShot(project.id, shot.id);
       toast.success(
         `Shot deleted${r.clips_discarded > 0 ? ` · ${r.clips_discarded} clip${r.clips_discarded === 1 ? "" : "s"} removed` : ""}${
-          r.captions_resynced ? " · captions resynced to the new length" : ""
+          r.captions_resynced ? " · captions fitted to the new length" : ""
         }`
       );
       onDone(r);
@@ -228,7 +228,7 @@ export function DeleteShotDialog({
         )}
         {!endCard && <EditImpactNote impact={impact} verb="Deleting it" />}
         {!endCard && <li>The video gets shorter, so captions are spread over the new length.</li>}
-        <li>Finished videos in the render history stay as they are.</li>
+        <li>Finished videos under Versions stay as they are.</li>
       </ul>
       <div className="flex justify-end gap-2">
         <button className="btn-ghost text-xs" onClick={onClose}>
@@ -304,7 +304,7 @@ export function TakesDialog({
   onClose: () => void;
   /** The shot's clip or its takes changed: reload the project. */
   onChanged: () => void;
-  /** Free re-compose; offered when a finished video exists. */
+  /** Puts the video together again (free); offered when a finished video exists. */
   onRecompose?: () => void;
 }) {
   const toast = useToast();
@@ -339,7 +339,7 @@ export function TakesDialog({
       await api.useTake(project.id, shot.id, t.id);
       toast.success(
         `Shot ${shot.shot_order} now uses this take. ${
-          project.status === "completed" ? "Re-compose (free) builds the video with it." : "Nothing was paid for."
+          project.status === "completed" ? "Tap “Put together again (free)” to see it in the video." : "Nothing was paid for."
         }`
       );
       setSwitched(true);
@@ -389,7 +389,7 @@ export function TakesDialog({
   return (
     <Dialog title={`Takes of shot ${shot.shot_order}`} onClose={onClose} className="max-w-3xl">
       <p className="text-xs text-ink-400">
-        Every clip made for this shot is kept, so a re-roll never loses a good one. Switching takes is free.
+        Every clip made for this shot is kept, so making a new clip never loses a good one. Switching takes is free.
         The newest {keep} are kept per shot; older ones are deleted, never the one in use. The clip check&apos;s
         verdict on each take helps you pick; it&apos;s advice only.
       </p>
@@ -400,7 +400,7 @@ export function TakesDialog({
       )}
       {switched && project.status === "completed" && onRecompose && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 p-2 text-xs text-emerald-200">
-          <span>The finished video still has the old clip. Re-compose (free) builds it with this take.</span>
+          <span>The finished video still has the old clip.</span>
           <button
             className="btn-ghost text-xs"
             onClick={() => {
@@ -408,7 +408,7 @@ export function TakesDialog({
               onClose();
             }}
           >
-            Re-compose (free)
+            Put together again (free)
           </button>
         </div>
       )}

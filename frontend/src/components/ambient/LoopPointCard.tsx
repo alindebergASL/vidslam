@@ -1,19 +1,18 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useToast } from "@/components/Toaster";
+import { secondsText } from "@/components/ambient/shared";
 import { api, AmbientScene, errorText } from "@/lib/api";
 
-const sec = (n: number) => `${n.toFixed(1)} s`;
-const blendSec = (n: number) => `${n % 1 ? n.toFixed(1) : n.toFixed(0)} s`;
 const VERDICT = {
-  seamless: "seamless",
-  slight_jump: "slight jump",
-  visible_jump: "visible jump",
-  snap: "jumps at the very end",
+  seamless: "Repeats smoothly",
+  slight_jump: "A slight jump where it starts again",
+  visible_jump: "A visible jump where it starts again",
+  snap: "Jumps at the very end",
 } as const;
 
 /**
- * "Find a better loop point": a free, local search for the stretch of the
+ * "Find a smoother repeat": a free, local search for the stretch of the
  * loop clip whose end matches its start best. The render then loops that
  * stretch (opening on the clip's own first frames); "Use the whole clip"
  * goes back.
@@ -53,7 +52,7 @@ export function LoopPointCard({
       await api.findLoopPoint(scene.id);
       await onChanged();
     } catch (e: any) {
-      toast.error(errorText(e, "Couldn't look for a loop point"));
+      toast.error(errorText(e, "Couldn't look for a smoother repeat"));
     } finally {
       setBusy(false);
     }
@@ -65,7 +64,7 @@ export function LoopPointCard({
     try {
       await api.useWholeClip(scene.id);
       await onChanged();
-      toast.success("Looping the whole clip");
+      toast.success("Using the whole clip");
     } catch (e: any) {
       toast.error(errorText(e, "Couldn't switch back to the whole clip"));
     } finally {
@@ -85,9 +84,9 @@ export function LoopPointCard({
     <div className="px-4 py-3 border-t border-ink-800 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-sm font-medium">Loop point</h3>
+          <h3 className="text-sm font-medium">Smoother repeat</h3>
           <div className="text-xs text-ink-400">
-            Loops the stretch of the clip whose end matches its start best. Looked for on this server, free.
+            Finds the part of the clip whose end fits its start best, and repeats only that part. Free.
           </div>
         </div>
         {applies && (
@@ -96,32 +95,35 @@ export function LoopPointCard({
             className="btn-ghost text-xs disabled:opacity-50"
             onClick={find}
             disabled={busy || running || disabled}
-            title={disabled ? "Look once the loop is ready." : "Searches the loop clip for a better join. Free."}
+            title={disabled ? "Look once the loop is ready." : "Looks for the part of the clip that repeats best. Free."}
           >
-            {running ? "Looking…" : "Find a better loop point"}
-            <span className="text-ink-400"> · free</span>
+            <span>
+              {running ? "Looking…" : "Find a smoother repeat"}
+              <span className="text-ink-300"> · free</span>
+            </span>
           </button>
         )}
       </div>
 
       {!applies && (
-        <p className="text-xs text-ink-400">Loop points apply to single-clip scenes for now; variations loop their whole clips.</p>
+        <p className="text-xs text-ink-400">This works for single-clip scenes for now; variations play their whole clips.</p>
       )}
 
       {lp && applies && (
         <div className="space-y-1.5">
           <p className="text-sm" aria-live="polite">
-            {inUse ? "Loops" : "Found"} {sec(lp.in_seconds)} → {sec(lp.out_seconds)} of the clip (
-            {slowed ? `${sec(lp.loop_seconds)} in the video, slowed` : sec(lp.loop_seconds)}
-            {perHour ? `, repeats ~${perHour}×/h` : ""}) · seam: {VERDICT[lp.verdict]}
-            {inUse && t?.loop_point ? `, blended ${blendSec(t.blend_seconds)}` : ""}
-            {inUse && lp.intro ? " · opens on the clip's first frames" : ""}
+            {inUse ? "Repeats" : "Found"} the part from {secondsText(lp.in_seconds)} to {secondsText(lp.out_seconds)} of
+            the clip
+            {slowed ? ` (${secondsText(lp.loop_seconds)} in the video, slowed down)` : ""}
+            {perHour ? `, about ${perHour} times an hour` : ""}. {VERDICT[lp.verdict]}
+            {inUse && t?.loop_point && t.blend_seconds > 0 ? `, smoothed over ${secondsText(t.blend_seconds)}` : ""}.
+            {inUse && lp.intro ? " The video opens on the start of the clip." : ""}
           </p>
           {!lp.mismatch_ok && (
-            <p className="text-xs text-amber-300">The two stretches it blends differ, so the blend may show a faint double image.</p>
+            <p className="text-xs text-amber-300">The end and the start look different, so smoothing them may show a faint double picture.</p>
           )}
           {lp.snap && (
-            <p className="text-xs text-ink-300">The clip jumps to its last frame at the very end; that tail is left out.</p>
+            <p className="text-xs text-ink-300">The clip jumps to its last frame at the very end; that part is left out.</p>
           )}
           <label className="inline-flex items-center gap-2 text-xs text-ink-300">
             <input

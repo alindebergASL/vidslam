@@ -106,7 +106,7 @@ MEDIA_TYPES = {"m4a": "audio/mp4", "mp3": "audio/mpeg", "wav": "audio/wav"}
 # M4A + MP3 at 192k, one more 24-bit WAV, the per-chapter M4A + MP3.
 DISK_BLOCKS, DISK_MASTER, DISK_EXPORTS, DISK_WAV, DISK_PARTS = 384000, 288000, 48000, 288000, 48000
 DISK_MARGIN = 1.2
-BEDS_OFF = "Background beds are switched off for this story: its @bed cues are left out of the mix."
+BEDS_OFF = "Background sounds are switched off for this story, so the ones in the script aren't played."
 # The bus: ducked this many dB from DUCK_BEFORE before each line to
 # DUCK_AFTER after it, with DUCK_RAMP ramps; its envelope is a control
 # track at ENV_RATE Hz.
@@ -123,8 +123,8 @@ BED_XFADE = 3.0
 BED_LOOP_CROSSFADE = {"ambience": 2.0, "music": 4.0}
 CLEAN_FIRST = ("Generate on this server first: the clips of this version of the script haven't been "
                "checked here.")
-SWEPT = "Stopped unexpectedly; render again"
-CANCELLED = "Cancelled; render again when you're ready (free)."
+SWEPT = "Stopped unexpectedly; make the audio again (free)."
+CANCELLED = "Cancelled; make the audio again when you're ready (free)."
 # How far a published file's duration may be from the timeline (seconds).
 TOLERANCE = {"wav": 0.001, "m4a": 0.06, "mp3": 0.06}
 
@@ -1261,7 +1261,7 @@ def blocked_message(bad: list[dict]) -> str:
         shown.append(f"{where}{who}: {b['reason']}")
     more = f"; and {len(bad) - 5} more" if len(bad) > 5 else ""
     n = len(bad)
-    return f"Can't render yet: {n} clip{'s' if n != 1 else ''} not ready. " + "; ".join(shown) + more + "."
+    return f"The audio can't be made yet: {n} clip{'s' if n != 1 else ''} not ready. " + "; ".join(shown) + more + "."
 
 
 CLEAN_PREFIX = 16
@@ -1350,7 +1350,7 @@ def in_flight_message(story: models.SoundStory) -> str:
     progress = story.progress_json or {}
     claim = (progress.get(RENDER_KEY) or {}).get("claim")
     if progress.get(TASK_KEY) == RENDER_KEY and (not claim or claim == (story.claim_token or "")):
-        return "The cancelled render is still stopping; try again in a moment."
+        return "The cancelled audio is still stopping; try again in a moment."
     return "The last clip of the cancelled run is still being made; try again in a moment."
 
 
@@ -1363,7 +1363,7 @@ def estimate(db: Session, story: models.SoundStory, *, wav: bool = False, per_ch
     style = sound_studio.style_of(story)
     reasons: list[str] = []
     if not clips:
-        reasons.append("There is nothing to render: the script has no lines or sound effects.")
+        reasons.append("The script is empty. Write it first, then make the audio.")
     elif bad:
         reasons.append(blocked_message(bad))
     elif not clean_ok(story, clips):
@@ -1396,7 +1396,7 @@ def estimate(db: Session, story: models.SoundStory, *, wav: bool = False, per_ch
             "sizes": {"m4a": int(d * 24000), "mp3": int(d * 24000), "wav": int(d * DISK_WAV) if wav else 0,
                       "per_chapter": int(d * DISK_PARTS) if per_chapter else 0},
             "disk": {"free": free, "needed": need, "ok": free >= need},
-            "note": "Rendering mixes the clips already made: it costs nothing and makes no paid call."}
+            "note": "This mixes the clips already made: it costs nothing."}
 
 
 # ---------- folders ----------
@@ -1526,7 +1526,7 @@ def render_story(db: Session, story_id: int, gen: str, *, wav: bool = False, per
         db.commit()
         doc, clips, rows, bad = plan_render(db, story)
         if not clips:
-            raise RenderBlocked("There is nothing to render: the script has no lines or sound effects.")
+            raise RenderBlocked("The script is empty. Write it first, then make the audio.")
         if bad:
             raise RenderBlocked(blocked_message(bad), bad)
         if not clean_ok(story, clips):
@@ -1588,12 +1588,12 @@ def render_story(db: Session, story_id: int, gen: str, *, wav: bool = False, per
         error = str(e)
     except StepFailed as e:
         db.rollback()
-        error = f"Rendering stopped: {e}. Nothing was charged; render again."
+        error = f"Making the audio stopped: {e}. Nothing was charged; make it again."
         log.warning("sound story %s: render %s failed: %s", story_id, rid, e)
     except Exception as e:  # noqa: BLE001
         db.rollback()
         log.exception("sound story %s: render %s failed", story_id, rid)
-        error = f"Rendering stopped: {' '.join(str(e).split())[:300]}. Nothing was charged; render again."
+        error = f"Making the audio stopped: {' '.join(str(e).split())[:300]}. Nothing was charged; make it again."
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
         try:

@@ -1406,7 +1406,7 @@ function Studio() {
                     <h2 className="text-sm font-medium text-ink-200">{day}</h2>
                     {selectMode && (
                       <button
-                        className="text-xs text-ink-300 underline"
+                        className="tap text-xs text-ink-300 underline"
                         aria-label={`${all ? "Unselect" : "Select"} everything under ${day}`}
                         onClick={() =>
                           setChecked((cur) => (all ? cur.filter((id) => !ids.includes(id)) : Array.from(new Set([...cur, ...ids]))))
@@ -1931,7 +1931,7 @@ function TileCard({
             aria-label={job.favorite ? "Unfavorite" : "Favorite"}
             title={job.favorite ? "Unfavorite" : "Favorite"}
             className={clsx(
-              "pointer-events-auto shrink-0 w-6 h-6 rounded-full text-sm leading-none flex items-center justify-center",
+              "pointer-events-auto shrink-0 w-6 h-6 pointer-coarse:size-11 pointer-coarse:-m-2 rounded-full text-sm leading-none flex items-center justify-center",
               job.favorite ? "text-yellow-300" : "text-ink-200 hover:text-white"
             )}
           >

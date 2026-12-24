@@ -295,7 +295,7 @@ def test_ambient_makes_a_starting_still_for_picture_only_models():
     assert plan.first_frame_still and not plan.anchored and plan.provider_calls == 2
     assert any("needs a starting picture" in n for n in plan.notes)
     items = [line["item"] for line in ambient.estimate_ambient_cost(cfg, plan)["lines"]]
-    assert "Starting still (image)" in items
+    assert "Scene picture (to start from)" in items
     # A model that also works from text needs no still.
     assert not _plan("sogni/ltx23")[1].first_frame_still
 
@@ -303,7 +303,7 @@ def test_ambient_makes_a_starting_still_for_picture_only_models():
 def test_ambient_gives_reference_models_a_reference_still():
     cfg, plan = _plan("sogni/minimax-h3-r2v-turbo")
     assert plan.first_frame_still and not plan.anchored and plan.strategy == "single"
-    assert any("reference picture" in n for n in plan.notes)
+    assert any("only guides this video model" in n for n in plan.notes)
     own = _plan("sogni/minimax-h3-r2v-turbo", picture_origin="upload")[1]
     assert own.first_frame_still and not any("isn't used" in n for n in own.notes)
 
@@ -311,7 +311,7 @@ def test_ambient_gives_reference_models_a_reference_still():
 def test_first_and_last_frame_models_never_chain_open_clips():
     plan = _plan("sogni/minimax-h3-fasth3-flf2v-turbo", loop_seconds=30)[1]
     assert plan.segments == [15] and plan.anchored and plan.closed
-    assert any("can't be chained" in n for n in plan.notes)
+    assert any("can't carry on from another clip" in n for n in plan.notes)
     assert len(_plan("sogni/ltx25", loop_seconds=30)[1].segments) == 2  # LTX still chains
 
 

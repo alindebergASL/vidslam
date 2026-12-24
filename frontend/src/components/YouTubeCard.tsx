@@ -12,6 +12,12 @@ export function YouTubeCard() {
     api.youtubeStatus().then(setSt).catch(() => {});
     // Back from Google's consent screen?
     const q = new URLSearchParams(window.location.search);
+    if (q.has("youtube")) {
+      // Said once: without this, coming back to the page says it again.
+      const { hash } = window.location;
+      window.history.replaceState(null, "", `/settings${hash}`);
+      if (!hash) window.location.replace("#youtube");
+    }
     if (q.get("youtube") === "connected") toast.success("YouTube channel connected");
     if (q.get("youtube") === "error") toast.error(`YouTube: ${q.get("reason") || "connection failed"}`);
   }, []);

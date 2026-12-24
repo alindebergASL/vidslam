@@ -33,6 +33,7 @@ export function VideoPanel({
 }) {
   const toast = useToast();
   const [data, setData] = useState<StoryVideo | null>(null);
+  const [failed, setFailed] = useState(false);
   const [picks, setPicks] = useState<Record<number, Pick>>({});
   const [dark, setDark] = useState(false);
   const [darkAfter, setDarkAfter] = useState(String(DARK_DEFAULT));
@@ -65,8 +66,9 @@ export function VideoPanel({
         setDark(v.dark_after_minutes != null);
         setDarkAfter(String(v.dark_after_minutes ?? DARK_DEFAULT));
       }
+      setFailed(false);
     } catch {
-      /* the editor shows its own errors */
+      setFailed(true);
     }
   }, [story.id]);
 
@@ -86,7 +88,17 @@ export function VideoPanel({
     if (made !== undefined) onMade({ made, href });
   }, [made, href, onMade]);
 
-  if (!data) return null;
+  if (!data)
+    return (
+      <section className="card p-3 text-sm text-ink-300" aria-live="polite">
+        {failed ? "The video part couldn't be loaded. " : "Loading…"}
+        {failed && (
+          <button type="button" className="tap underline" onClick={() => load()}>
+            Try again
+          </button>
+        )}
+      </section>
+    );
 
   const chapters = data.chapters;
   const chosen = chapters.filter((c) => picks[c.index]);

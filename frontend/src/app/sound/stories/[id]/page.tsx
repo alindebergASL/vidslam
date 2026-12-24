@@ -139,9 +139,31 @@ function Inner() {
   }, [loaded]);
   const step = asked ?? opened;
   const go = (s: StoryStep) => {
-    window.history.replaceState(null, "", `?step=${s}`);
-    if (top.current && top.current.getBoundingClientRect().top < 0) top.current.scrollIntoView({ block: "start" });
+    // Each step is its own stop for the back button; nothing on it is lost.
+    if (s !== step) window.history.pushState(null, "", `?step=${s}`);
+    const el = top.current;
+    if (el && el.getBoundingClientRect().top < parseFloat(getComputedStyle(el).scrollMarginTop)) el.scrollIntoView({ block: "start" });
   };
+
+  // Leaving the page with unsaved text asks first: closing or reloading it,
+  // and links to other pages (the browser's own back button can't be held).
+  useEffect(() => {
+    if (!dirty) return;
+    const unload = (e: BeforeUnloadEvent) => e.preventDefault();
+    const click = (e: MouseEvent) => {
+      const a = e.target instanceof Element ? e.target.closest<HTMLAnchorElement>("a[href]") : null;
+      if (!a || a.target || a.hasAttribute("download") || a.pathname === window.location.pathname) return;
+      if (window.confirm("Your changes to the script aren't saved. Leave without saving them?")) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("beforeunload", unload);
+    document.addEventListener("click", click, true);
+    return () => {
+      window.removeEventListener("beforeunload", unload);
+      document.removeEventListener("click", click, true);
+    };
+  }, [dirty]);
 
   // The price bar: what writing (or resuming) and generating would cost.
   const version = story?.script_version;
@@ -209,6 +231,15 @@ function Inner() {
   const w = story.writer;
   const writing = scripting && story.task === "writer";
   const enhancing = scripting && story.task === "enhance";
+  // Work, or its Resume button, that sits on another step.
+  const elsewhere: { step: StoryStep; text: string } | null =
+    story.status === "rendering"
+      ? { step: "audio", text: "The audio is being made." }
+      : story.status === "generating"
+        ? { step: "voices", text: "The voices are being made." }
+        : story.clips.can_resume
+          ? { step: "voices", text: "The voices aren't all made yet. You can carry on where they stopped." }
+          : null;
 
   const save = (next = text, msg = "Saved") =>
     run(
@@ -404,7 +435,7 @@ function Inner() {
           <h1 className="sr-only">{story.title || "Untitled story"}</h1>
           <TitleEdit story={story} onSaved={setStory} busy={locked} />
           <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ink-400">
-            <StoryStatus status={story.status} task={story.task} made={video?.made ? "video" : audio ? "audio" : ""} />
+            <StoryStatus status={story.status} task={story.task} made={video?.href ? "video" : audio ? "audio" : ""} />
             <span>
               About {fmtMinutes(parsed.est_seconds)} (goal: {story.target_minutes} min) · {parsed.words.toLocaleString()} words ·{" "}
               {parsed.sfx} sound cue{parsed.sfx === 1 ? "" : "s"}
@@ -460,7 +491,7 @@ function Inner() {
 
       <CostBar est={est} story={story} />
 
-      <div ref={top} />
+      <div ref={top} className="scroll-mt-12 md:scroll-mt-0" />
       <StepBar
         step={step}
         made={made}
@@ -474,6 +505,14 @@ function Inner() {
           <span>{dirty ? "The script has unsaved changes." : "A suggested rewrite is ready to look at."}</span>
           <button type="button" className="btn-ghost" onClick={() => go("write")}>
             Open the script
+          </button>
+        </div>
+      )}
+      {step !== null && elsewhere && step !== elsewhere.step && (
+        <div className="mb-4 rounded-lg border border-ink-700 bg-ink-900/70 px-3 py-2 text-sm text-ink-200 flex flex-wrap items-center justify-between gap-2">
+          <span>{elsewhere.text}</span>
+          <button type="button" className="btn-ghost" onClick={() => go(elsewhere.step)}>
+            {elsewhere.step === "voices" ? "Go to Voices" : "Go to Audio"}
           </button>
         </div>
       )}
@@ -716,7 +755,7 @@ function TitleEdit({ story, onSaved, busy }: { story: SoundStory; onSaved: (s: S
   };
   return (
     <input
-      className="min-h-10 bg-transparent text-2xl sm:text-3xl font-semibold tracking-tight w-full focus:outline-none focus:ring-1 focus:ring-violet-500 rounded"
+      className="min-h-10 bg-transparent max-sm:text-2xl! sm:text-3xl font-semibold tracking-tight w-full focus:outline-none focus:ring-1 focus:ring-violet-500 rounded"
       value={title}
       placeholder="Untitled story"
       aria-label="Story title"
@@ -823,8 +862,8 @@ function EnhanceMenu({
       )}
       <p className="text-xs text-ink-400">
         {scope === "selection"
-          ? `Select the words in Edit first. You see the before and after, and choose.`
-          : "Runs in the background. You see the before and after, and choose."}
+          ? "Select the words in Edit first. Usually costs a cent or less. You see the before and after, and choose."
+          : `Runs in the background. ${scope === "story" ? "You see the price first" : "Usually costs a cent or less"}. You see the before and after, and choose.`}
       </p>
       <button
         type="button"

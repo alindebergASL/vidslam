@@ -57,7 +57,7 @@ function Inner() {
   useEvents({ kind: "sound_story" }, () => poke());
 
   const remove = async (s: SoundStorySummary) => {
-    if (!window.confirm(`Delete “${s.title || "Untitled story"}”?`)) return;
+    if (!window.confirm(`Delete “${s.title || "Untitled story"}”? Its script, the voices you paid for and its finished audio are deleted for good. A video already made from it stays in Projects.`)) return;
     try {
       await api.deleteStory(s.id);
       reload();

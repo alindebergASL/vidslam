@@ -31,6 +31,9 @@ import {
   previewSrc,
   SeamBadge,
   seamBlendHint,
+  secondsText,
+  shapeText,
+  durationText,
   SceneArt,
   fmtDuration,
   presetFor,
@@ -145,7 +148,7 @@ function Inner() {
       // settings form a new scene object and wipe its unsaved edits.
       if (done === null) return;
       if (okMsg) toast.success(okMsg);
-      // A regenerated bed keeps the same URL and "ready" flag, so reload()
+      // New music keeps the same URL and "ready" flag, so reload()
       // sees no change: bump the version or the player keeps the old audio.
       if (key === "music" || key === "sound") setCacheBust(Date.now());
       await reload();
@@ -190,12 +193,12 @@ function Inner() {
         }
         return api.renderAmbient(id, true);
       },
-      `Render started with a ${blend} s blend`
+      `Making the full video, smoothed over ${blend} seconds`
     );
   };
   const renderAnyway = () => {
     setSeamAsk(null);
-    run("render", () => api.renderAmbient(id, true), "Render started");
+    run("render", () => api.renderAmbient(id, true), "Making the full video");
   };
 
   if (notFound) {
@@ -233,15 +236,15 @@ function Inner() {
   // The scene's own picture stands in for the preset art wherever no video is shown yet.
   const pictureSrc = scene.picture_ready ? api.ambientPictureUrl(id, scene.picture_version || scene.updated_at) : null;
   const placeholderSrc = pictureSrc ?? previewSrc(preset);
-  const priceTag = (n: number | undefined) => (n && n >= 0.005 ? ` · ~$${n.toFixed(2)}` : n === 0 ? " · free" : "");
-  // How long the full render takes: a timer re-encodes the whole video; 4K
+  const priceTag = (n: number | undefined) => (n && n >= 0.005 ? ` · about $${n.toFixed(2)}` : n === 0 ? " · free" : "");
+  // How long the full video takes: a timer re-encodes the whole video; 4K
   // upscales the loop first; otherwise the loops are stream-copied.
   const renderPace =
     scene.config.timer !== "none"
-      ? "The timer is drawn on every frame, so the whole video is re-encoded once: expect several minutes per hour of video."
+      ? "The timer is drawn on the whole video, so expect several minutes for each hour of video."
       : scene.config.output_resolution === "4k"
-      ? "The loop is upscaled to 4K once, then copied end to end: a minute or two, even for three hours."
-      : "Stream-copy assembly — this is seconds, not minutes, even for three hours.";
+      ? "The loop is enlarged to 4K once, then repeated: a minute or two, even for three hours."
+      : "This usually takes seconds, not minutes, even for three hours.";
   // The picture is there and no video has been made from it: the step where
   // the creator checks it before paying for the loop.
   const checkPicture =
@@ -252,16 +255,16 @@ function Inner() {
     if (
       scene.loop_at_stake &&
       !window.confirm(
-        `${loopReady ? "Regenerating" : "Starting over"} discards ${loopAtStakeText(scene)} and buys a new loop for ${loopCost}. Continue?`
+        `${loopReady ? "Making the loop again" : "Starting over"} discards ${loopAtStakeText(scene)}. The new loop costs ${loopCost}. Continue?`
       )
     ) {
       return Promise.resolve(null);
     }
-    // Regenerating the clip keeps an existing music bed; a first
-    // generation (or a missing bed) produces one too.
+    // Making the loop again keeps the music that is there; a first
+    // loop (or missing music) makes the music too.
     return api.generateAmbientLoop(id, !scene.music_ready);
   };
-  const startMsg = loopReady ? "Regenerating the loop clip" : "Generating loop and music";
+  const startMsg = loopReady ? "Making the loop again" : "Making the loop and the music";
   const moodLabel =
     scene.config.music_mood === "none"
       ? "No music"
@@ -308,9 +311,9 @@ function Inner() {
               </span>
             )}
             <span className="chip text-xs py-0.5">{fmtDuration(scene.total_seconds)}</span>
-            <span className="chip text-xs py-0.5">{scene.aspect_ratio}</span>
+            <span className="chip text-xs py-0.5">{shapeText(scene.aspect_ratio)}</span>
             <span className="chip text-xs py-0.5">
-              {scene.config.source === "image_drift" ? "Still + drift" : "Video clip"}
+              {scene.config.source === "image_drift" ? "Slow-moving picture" : "Video clip"}
             </span>
             <span className="chip text-xs py-0.5">{moodLabel}</span>
           </div>
@@ -346,7 +349,7 @@ function Inner() {
           className="mb-6 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200 flex flex-wrap items-center justify-between gap-3"
         >
           <span>
-            This scene looks stuck: it says it is generating, but nothing is making it. Reset it to edit and generate
+            This scene looks stuck: it says it is being made, but nothing is making it. Reset it to change it and try
             again; nothing that is already made is lost.
           </span>
           <button
@@ -364,18 +367,18 @@ function Inner() {
       <ol className="grid grid-cols-3 gap-2 mb-6" aria-label="Progress">
         <Step
           n={1}
-          label="Loop clip"
+          label="Loop"
           state={loopReady ? "done" : loopGenerating ? "active" : scene.loop_status === "failed" ? "failed" : "todo"}
           badge={loopReady ? <SeamBadge treatment={scene.seam_treatment} /> : null}
         />
         <Step
           n={2}
-          label="Music bed"
+          label="Music"
           state={scene.config.music_mood === "none" ? "skipped" : scene.music_ready ? "done" : loopGenerating ? "active" : "todo"}
         />
         <Step
           n={3}
-          label={`Render ${fmtDuration(scene.total_seconds)}`}
+          label={`${fmtDuration(scene.total_seconds)} video`}
           state={rendered ? "done" : rendering ? "active" : render?.status === "failed" ? "failed" : "todo"}
         />
       </ol>
@@ -385,11 +388,11 @@ function Inner() {
           {/* ---- Result (when rendered) sits on top: it's what the user came for ---- */}
           {render && (rendered || rendering || render.status === "failed" || render.status === "cancelled") && (
             <section className="card overflow-hidden">
-              <div className="p-4 flex items-center justify-between gap-3 border-b border-ink-800">
-                <div>
-                  <h2 className="text-base font-medium">Full-length render</h2>
+              <div className="p-4 flex flex-wrap items-center justify-between gap-3 border-b border-ink-800">
+                <div className="min-w-0 flex-1 basis-56">
+                  <h2 className="text-base font-medium">Full video</h2>
                   <div className="text-xs text-ink-400 mt-0.5">
-                    {renderSummary(render.render_log, `${fmtDuration(scene.total_seconds)} · ${scene.aspect_ratio}`)}
+                    {renderSummary(render.render_log, `${durationText(scene.total_seconds)} · ${shapeText(scene.aspect_ratio)}`)}
                   </div>
                 </div>
                 {rendered && (
@@ -402,7 +405,7 @@ function Inner() {
                     type="button"
                     className="btn-ghost text-sm"
                     disabled={busy !== null}
-                    onClick={() => run("cancel", () => api.cancelRender(id), "Cancel signalled")}
+                    onClick={() => run("cancel", () => api.cancelRender(id), "Cancelling")}
                   >
                     Cancel
                   </button>
@@ -424,7 +427,7 @@ function Inner() {
                 <div className="p-6">
                   <div className="flex items-center gap-3 text-sm">
                     <span className="w-2 h-2 rounded-full grad animate-pulse" />
-                    Tiling {plan.repeats} loops into {fmtDuration(scene.total_seconds)} and mixing the music bed…
+                    Making the {durationText(scene.total_seconds)} video from the loop and the sound…
                   </div>
                   <div className="h-1.5 rounded-full bg-ink-800 overflow-hidden mt-4">
                     <div className="h-full w-1/2 grad animate-shimmer" style={{ backgroundSize: "200% 100%" }} />
@@ -442,14 +445,14 @@ function Inner() {
                     </div>
                   ) : (
                     <div className="text-red-300">
-                      {render.status === "cancelled" ? "Render cancelled." : `Render failed: ${render.error || "unknown error"}`}
+                      {render.status === "cancelled" ? "Cancelled." : `The full video failed: ${render.error || "unknown error"}`}
                     </div>
                   )}
                   <button
                     type="button"
                     className="btn-ghost text-sm mt-3"
                     disabled={!loopReady || busy !== null}
-                    onClick={() => run("render", startRender, "Render started")}
+                    onClick={() => run("render", startRender, "Making the full video")}
                   >
                     Try again
                   </button>
@@ -470,10 +473,10 @@ function Inner() {
 
           {/* ---- 1. Loop ---- */}
           <section className="card overflow-hidden">
-            <div className="p-4 flex items-center justify-between gap-3 border-b border-ink-800">
-              <div>
+            <div className="p-4 flex flex-wrap items-center justify-between gap-3 border-b border-ink-800">
+              <div className="min-w-0 flex-1 basis-56">
                 <h2 className="text-base font-medium flex flex-wrap items-center gap-2">
-                  Loop clip
+                  Loop
                   {loopReady && <SeamBadge treatment={scene.seam_treatment} />}
                 </h2>
                 <div className="mt-1.5">
@@ -486,17 +489,20 @@ function Inner() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  className="btn-ghost text-sm"
+                  className="btn-ghost text-sm shrink-0 max-w-full"
                   disabled={inFlight || busy !== null || nothingToMake}
                   title={
                     nothingToMake
-                      ? "Describe the scene in Settings, pick a preset or add a picture first"
-                      : `Buys the whole loop: ${loopCost}`
+                      ? "Describe the scene in Settings, pick a ready-made scene or add a picture first"
+                      : `Makes the whole loop: ${loopCost}`
                   }
                   onClick={() => run("loop", startLoop, startMsg)}
                 >
-                  {loopReady ? "Regenerate loop" : resume ? "Start over" : "Generate loop"}
-                  <span className="text-ink-400"> · {scene.generate_cost ? loopCost : "free"}</span>
+                  {/* One item, so the price stays on the line of the label. */}
+                  <span>
+                    {loopReady ? "Make the loop again" : resume ? "Start over" : "Make the loop"}
+                    <span className="text-ink-300"> · {scene.generate_cost ? loopCost : "free"}</span>
+                  </span>
                 </button>
               </div>
             </div>
@@ -512,7 +518,7 @@ function Inner() {
                   controls
                   preload="metadata"
                   className={clsx("mx-auto max-h-[60vh]", scene.aspect_ratio === "9:16" ? "h-[60vh]" : "w-full")}
-                  aria-label="Loop clip preview (muted, looping)"
+                  aria-label="The loop, playing without sound"
                 />
               </div>
             ) : loopGenerating ? (
@@ -522,10 +528,10 @@ function Inner() {
                   <span className="inline-flex items-center gap-2">
                     <span className="w-2 h-2 rounded-full grad animate-pulse" />
                     {scene.loop_status === "polling"
-                      ? "Waiting on the video model…"
+                      ? "Making the video clip…"
                       : scene.config.source === "image_drift"
-                      ? "Generating the still and drifting it…"
-                      : "Generating the loop clip…"}
+                      ? "Making the picture and moving it slowly…"
+                      : "Making the loop…"}
                   </span>
                 </div>
               </div>
@@ -544,10 +550,10 @@ function Inner() {
                         : {resume.error || scene.loop_error || "unknown error"}
                       </div>
                       <div className="text-ink-200">
-                        {keptText(resume)} Resuming makes only what is missing, for {aboutUsd(resume.cost)}. Starting
-                        over buys the whole loop again, for {loopCost}.
+                        {keptText(resume)} Carrying on makes only what is missing, for {aboutUsd(resume.cost)}. Starting
+                        over makes the whole loop again, for {loopCost}.
                         {resume.model
-                          ? ` Resuming keeps the video model the finished clips were made with (${resume.model})${
+                          ? ` Carrying on keeps the video model the finished clips were made with (${resume.model})${
                               resume.model_changed
                                 ? "; the model set now is different and is only used if you start over."
                                 : "."
@@ -559,9 +565,9 @@ function Inner() {
                           type="button"
                           className="btn-primary text-sm disabled:opacity-50"
                           disabled={busy !== null}
-                          onClick={() => run("resume", () => api.resumeAmbientLoop(id), "Resuming the loop")}
+                          onClick={() => run("resume", () => api.resumeAmbientLoop(id), "Carrying on with the loop")}
                         >
-                          {resume.clip > resume.clips ? "Finish the loop" : `Resume from clip ${resume.clip}`}
+                          {resume.clip > resume.clips ? "Finish the loop" : `Carry on from clip ${resume.clip}`}
                         </button>
                         <button
                           type="button"
@@ -579,7 +585,7 @@ function Inner() {
                     <div className="space-y-2">
                       <div className="text-ink-200">
                         Check the picture above: the video is built from it. Making the loop costs {loopCost}. Not
-                        right? Regenerate or replace the picture first.
+                        right? Make a new picture or replace it first.
                       </div>
                       <button
                         type="button"
@@ -591,13 +597,18 @@ function Inner() {
                       </button>
                     </div>
                   ) : (
-                    <span className="text-ink-200">No loop yet — generate one to preview it here.</span>
+                    <span className="text-ink-200">No loop yet. Make one to watch it here.</span>
                   )}
                 </div>
               </div>
             )}
             <div className="px-4 py-3 border-t border-ink-800">
-              <PlanSummary plan={plan} total={scene.total_seconds} treatment={loopReady ? scene.seam_treatment : null} />
+              <PlanSummary
+                plan={plan}
+                total={scene.total_seconds}
+                detailsOnly
+                treatment={loopReady ? scene.seam_treatment : null}
+              />
             </div>
             {loopReady && (
               <LoopHealthCard
@@ -607,7 +618,7 @@ function Inner() {
                   setScene((prev) =>
                     prev ? { ...prev, loop_health: r.loop_health, variant_loop_health: r.variant_loop_health } : prev
                   );
-                  // The blend, the verdict and the plan follow the new reading.
+                  // The smoothing, the verdict and the plan follow the new reading.
                   reload();
                 }}
               />
@@ -615,10 +626,10 @@ function Inner() {
             {loopReady && <LoopPointCard scene={scene} disabled={inFlight} onChanged={reload} />}
             {scene.loop_shot?.prompt && (
               <details className="px-4 py-3 text-xs text-ink-300 border-t border-ink-800">
-                <summary className="cursor-pointer text-ink-200">Prompt sent to the model</summary>
+                <summary className="cursor-pointer text-ink-200">What the video model was told</summary>
                 <p className="mt-2 leading-relaxed">{scene.loop_shot.prompt}</p>
                 {scene.loop_shot.provider_model && (
-                  <p className="mt-1 text-ink-400">model: {scene.loop_shot.provider_model}</p>
+                  <p className="mt-1 text-ink-400">Video model: {scene.loop_shot.provider_model}</p>
                 )}
               </details>
             )}
@@ -626,30 +637,34 @@ function Inner() {
 
           {/* ---- 2. Music ---- */}
           <section className="card p-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-base font-medium">Music bed</h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1 basis-56">
+                <h2 className="text-base font-medium">Music</h2>
                 <div className="text-xs text-ink-400 mt-0.5">
                   {scene.config.music_mood === "none"
-                    ? "This scene renders silent."
-                    : `${moodLabel} · ${Math.round(scene.config.music_volume * 100)}% · crossfaded into a seamless loop at render`}
+                    ? scene.config.sound === "none"
+                      ? "No music: this video will be silent."
+                      : "No music, only the nature sound."
+                    : `${moodLabel} · ${Math.round(scene.config.music_volume * 100)}% volume · repeats smoothly`}
                 </div>
               </div>
               {scene.config.music_mood !== "none" && (
                 <button
                   type="button"
-                  className="btn-ghost text-sm"
+                  className="btn-ghost text-sm shrink-0 max-w-full"
                   disabled={inFlight || busy !== null}
                   onClick={() =>
                     run(
                       "music",
                       () => api.regenerateAmbientMusic(id),
-                      "Music regenerated"
+                      "New music is ready"
                     )
                   }
                 >
-                  {busy === "music" ? "Generating…" : scene.music_ready ? "Regenerate music" : "Generate music"}
-                  {busy !== "music" && <span className="text-ink-400">{priceTag(scene.music_cost)}</span>}
+                  <span>
+                    {busy === "music" ? "Making the music…" : scene.music_ready ? "Make new music" : "Make the music"}
+                    {busy !== "music" && <span className="text-ink-300">{priceTag(scene.music_cost)}</span>}
+                  </span>
                 </button>
               )}
             </div>
@@ -661,7 +676,7 @@ function Inner() {
                 preload="none"
                 src={`${api.musicUrl(id)}?v=${cacheBust}`}
                 className="w-full mt-3"
-                aria-label="Music bed preview"
+                aria-label="Listen to the music"
               />
             )}
           </section>
@@ -669,32 +684,34 @@ function Inner() {
           {/* ---- 2b. Nature sound ---- */}
           {scene.config.sound !== "none" && (
             <section className="card p-4">
-              <div className="flex items-center justify-between gap-3">
-                <div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1 basis-56">
                   <h2 className="text-base font-medium">Nature sound</h2>
                   <div className="text-xs text-ink-400 mt-0.5">
                     {(scene.config.sound === "auto"
                       ? "Matches the scene"
                       : presets?.sounds?.find((x) => x.id === scene.config.sound)?.label ?? "Custom")}
-                    {` · ${Math.round(scene.config.sound_volume * 100)}% · 30 s seamless loop`}
+                    {` · ${Math.round(scene.config.sound_volume * 100)}% volume · 30 seconds, repeats smoothly`}
                     {scene.config.music_mood === "none" ? " · no music" : " · under the music"}
                   </div>
                 </div>
                 <button
                   type="button"
-                  className="btn-ghost text-sm"
+                  className="btn-ghost text-sm shrink-0 max-w-full"
                   disabled={inFlight || busy !== null || scene.sound_resolved === false}
                   title={
                     scene.sound_resolved === false
                       ? "\"Match the scene\" has nothing to match here: pick a sound in Settings"
                       : undefined
                   }
-                  onClick={() => run("sound", () => api.regenerateAmbientSound(id), "Nature sound regenerated")}
+                  onClick={() => run("sound", () => api.regenerateAmbientSound(id), "New nature sound is ready")}
                 >
-                  {busy === "sound" ? "Generating…" : scene.sound_ready ? "Regenerate sound" : "Generate sound"}
-                  {busy !== "sound" && scene.sound_resolved !== false && (
-                    <span className="text-ink-400">{priceTag(scene.sound_cost)}</span>
-                  )}
+                  <span>
+                    {busy === "sound" ? "Making the sound…" : scene.sound_ready ? "Make a new sound" : "Make the sound"}
+                    {busy !== "sound" && scene.sound_resolved !== false && (
+                      <span className="text-ink-300">{priceTag(scene.sound_cost)}</span>
+                    )}
+                  </span>
                 </button>
               </div>
               {scene.sound_resolved === false && (
@@ -710,30 +727,30 @@ function Inner() {
                   preload="none"
                   src={api.ambientSoundUrl(id, String(cacheBust))}
                   className="w-full mt-3"
-                  aria-label="Nature sound preview"
+                  aria-label="Listen to the nature sound"
                 />
               )}
             </section>
           )}
 
-          {/* ---- 3. Render CTA (when nothing rendered yet) ---- */}
+          {/* ---- 3. Make the full video (when there is none yet) ---- */}
           {!render && (
             <section className="card p-5 flex flex-wrap items-center justify-between gap-4">
               <div>
-                <h2 className="text-base font-medium">Render the full video</h2>
+                <h2 className="text-base font-medium">Make the full video</h2>
                 <p className="text-xs text-ink-400 mt-0.5">
                   {loopReady
-                    ? `Tiles the loop ${plan.repeats}× into ${fmtDuration(scene.total_seconds)} with fades and music. Nothing is billed.`
-                    : "Generate the loop clip first."}
+                    ? `Repeats the loop for ${durationText(scene.total_seconds)} and adds the sound you chose. Free.`
+                    : "Make the loop first."}
                 </p>
               </div>
               <button
                 type="button"
                 className="btn-primary disabled:opacity-50"
                 disabled={!loopReady || inFlight || busy !== null}
-                onClick={() => run("render", startRender, "Render started")}
+                onClick={() => run("render", startRender, "Making the full video")}
               >
-                Render {fmtDuration(scene.total_seconds)}
+                Make the {fmtDuration(scene.total_seconds)} video (free)
               </button>
             </section>
           )}
@@ -743,9 +760,9 @@ function Inner() {
                 type="button"
                 className="btn-ghost text-sm"
                 disabled={!loopReady || inFlight || busy !== null}
-                onClick={() => run("render", startRender, "Render started")}
+                onClick={() => run("render", startRender, "Making the full video")}
               >
-                Re-render {fmtDuration(scene.total_seconds)}
+                Make the {fmtDuration(scene.total_seconds)} video again (free)
               </button>
             </div>
           )}
@@ -754,13 +771,13 @@ function Inner() {
             <div className="space-y-2">
               {publishRender.id !== render?.id && (
                 <p className="text-xs text-ink-400">
-                  Publishing the render finished {new Date(publishRender.created_at).toLocaleString()}
+                  You are publishing the version from {new Date(publishRender.created_at).toLocaleString()}
                   {render?.status === "completed" ? ", not the newest one." : "."}
                   {askedRender != null && (
                     <>
                       {" "}
                       <Link href={`/ambient/${id}`} className="text-iris-soft hover:underline">
-                        Use the newest finished render
+                        Use the newest finished version
                       </Link>
                     </>
                   )}
@@ -774,32 +791,36 @@ function Inner() {
         </div>
 
         {seamAsk && seamAsk.code === "seam_unmeasured" && (
-          <Dialog title="The join couldn't be measured" onClose={() => setSeamAsk(null)}>
+          <Dialog title="We couldn't check how the loop repeats" onClose={() => setSeamAsk(null)}>
             <p className="text-sm text-ink-200">
-              The loop clip&apos;s join couldn&apos;t be measured just now, so the render can&apos;t tell whether the
-              loop jumps. It would blend {fmtSeconds(seamAsk.blend_seconds)} at the join. Watch the seam under Loop
-              health to judge, or measure it again there.
+              The loop may jump each time it starts again, and we couldn&apos;t check it just now.{" "}
+              {seamAsk.blend_seconds > 0
+                ? `The full video would smooth that place over ${secondsText(seamAsk.blend_seconds)}. `
+                : ""}
+              Watch the join under Loop check to see for yourself, or check it again there.
             </p>
             <div className="flex flex-wrap gap-2">
               <button type="button" className="btn-ghost text-sm" onClick={() => setSeamAsk(null)}>
                 Not now
               </button>
               <button type="button" className="btn-primary text-sm ml-auto" disabled={busy !== null} onClick={renderAnyway}>
-                Render anyway
+                Make the video anyway
               </button>
             </div>
           </Dialog>
         )}
         {seamAsk && seamAsk.code === "seam_jump" && (
-          <Dialog title="The loop jumps at the join" onClose={() => setSeamAsk(null)}>
+          <Dialog title="The loop jumps when it starts again" onClose={() => setSeamAsk(null)}>
             <p className="text-sm text-ink-200">
-              {seamAsk.message.replace(/, and the blend won't hide it\.$/, "")}, every{" "}
-              {fmtSeconds(seamAsk.repeat_every_seconds)}: a {fmtSeconds(seamAsk.blend_seconds)} blend won&apos;t
-              hide it.
+              {seamAsk.message.replace(/, and smoothing won't hide it\.$/, "")}. This comes back every{" "}
+              {secondsText(seamAsk.repeat_every_seconds)}
+              {seamAsk.blend_seconds > 0
+                ? `, and smoothing it over ${secondsText(seamAsk.blend_seconds)} won't hide it.`
+                : ", and nothing hides it."}
               {longerBlends(seamAsk.blend_seconds).length > 0
-                ? " A longer blend turns the jump into a slow dissolve."
-                : " That is already the longest blend."}{" "}
-              Watch the seam under Loop health to judge.
+                ? " Longer smoothing turns the jump into a slow fade."
+                : " That is already the longest smoothing."}{" "}
+              Watch the join under Loop check to see for yourself.
             </p>
             <div className="flex flex-wrap gap-2">
               {longerBlends(seamAsk.blend_seconds).map((s) => (
@@ -810,14 +831,14 @@ function Inner() {
                   disabled={busy !== null}
                   onClick={() => renderWithBlend(s)}
                 >
-                  Blend {s} s
+                  Smooth over {s} seconds
                 </button>
               ))}
               {longerBlends(seamAsk.blend_seconds).length > 0 && (
                 <span className="self-center text-xs text-ink-400">free</span>
               )}
               <button type="button" className="btn-ghost text-sm ml-auto" disabled={busy !== null} onClick={renderAnyway}>
-                Render anyway
+                Make the video anyway
               </button>
             </div>
           </Dialog>
@@ -846,19 +867,14 @@ function Inner() {
   );
 }
 
-/** "12.5 s", "2 s". */
-// The seam blends the jump dialog can offer (the setting's maximum is 6 s):
+// The smoothing the jump dialog can offer (the setting's maximum is 6 s):
 // only those longer than the blend the render would already use.
 const SEAM_DIALOG_BLENDS = [4, 6];
 function longerBlends(current: number): number[] {
   return SEAM_DIALOG_BLENDS.filter((s) => s > current);
 }
 
-function fmtSeconds(n: number): string {
-  return `${Number.isInteger(n) ? n : n.toFixed(1)} s`;
-}
-
-/** "1 h · 1080p · seamless loop · 3 clips" from the render log's summary line
+/** "1 hour · 1080p · repeats smoothly · 3 clips" from the render log's summary line
  *  (`ambient: clips=3 unit=28.50s repeats=127 total=3600s res=1080p seam=slight_jump blend=1.5s`;
  *  older renders logged seam=closed / seam=crossfade). */
 function renderSummary(log: string | undefined, fallback: string): string {
@@ -868,19 +884,18 @@ function renderSummary(log: string | undefined, fallback: string): string {
     line.replace("ambient:", "").trim().split(/\s+/).map((p) => p.split("=") as [string, string])
   );
   const parts = [fallback];
-  if (kv.res) parts.push(kv.res);
-  const blend = kv.blend ? ` over ${kv.blend.replace(/s$/, " s")}` : "";
-  if (kv.seam === "seamless" || kv.seam === "closed" || kv.seam === "drift") parts.push("seamless loop");
-  else if (kv.seam === "slight_jump") parts.push(`slight jump, blended${blend}`);
-  else if (kv.seam === "visible_jump") parts.push(`visible jump, blended${blend}`);
-  else if (kv.seam === "snap") parts.push(`jumps at the end, blended${blend}`);
-  else if (kv.seam) parts.push(`crossfaded loop${blend}`);
+  if (kv.res) parts.push(kv.res === "4k" ? "4K" : kv.res);
+  const blend = !kv.blend ? ", smoothed" : parseFloat(kv.blend) > 0 ? `, smoothed over ${secondsText(parseFloat(kv.blend))}` : "";
+  if (kv.seam === "seamless" || kv.seam === "closed" || kv.seam === "drift") parts.push("repeats smoothly");
+  else if (kv.seam === "slight_jump") parts.push(`slight jump${blend}`);
+  else if (kv.seam === "visible_jump") parts.push(`visible jump${blend}`);
+  else if (kv.seam === "snap") parts.push(`jumps at the end${blend}`);
+  else if (kv.seam) parts.push(`loop${blend || ", not smoothed"}`);
   if (kv.clips && Number(kv.clips) > 1) parts.push(`${kv.clips} clips`);
   // D2: the sound was left under the loudness target (a quiet bed is
   // raised by at most +12 dB, to keep its character), or outside it.
-  const lufs = kv.audio ? ` (${kv.audio.replace(/LUFS$/, " LUFS")})` : "";
-  if (kv.audio_note === "quiet") parts.push(`sound quieter than the usual level${lufs}`);
-  else if (kv.audio_note) parts.push(`sound level outside the usual range${lufs}`);
+  if (kv.audio_note === "quiet") parts.push("the sound is quieter than usual");
+  else if (kv.audio_note) parts.push("the sound is louder or quieter than usual");
   return parts.join(" · ");
 }
 
@@ -1077,7 +1092,7 @@ function SettingsPanel({
         {dirty && (
           <span className={clsx("text-xs text-right", invalidates && scene.loop_at_stake ? "text-amber-300" : "text-ink-400")}>
             {!invalidates
-              ? "re-render to apply"
+              ? "free: make the full video again to use this"
               : scene.loop_at_stake
               ? `saving discards ${loopAtStakeText(scene)}`
               : "needs a new loop"}
@@ -1090,7 +1105,7 @@ function SettingsPanel({
       <VarietyControls cfg={cfg} set={set} labels={scene.plan.variant_labels} />
 
       <div>
-        <div className="label">Total length</div>
+        <div className="label">Length of the full video</div>
         <ChipRow
           label="Total length"
           options={presets?.total_options ?? [600, 1800, 3600, 7200, 10800]}
@@ -1114,7 +1129,7 @@ function SettingsPanel({
         {cfg.music_mood !== "none" && (
           <>
             <label className="label mt-3" htmlFor="set-music-prompt">
-              Music prompt <span className="text-ink-400 normal-case tracking-normal">(optional)</span>
+              Describe the music <span className="text-ink-400 normal-case tracking-normal">(optional)</span>
             </label>
             <AutoTextarea
               id="set-music-prompt"
@@ -1125,7 +1140,7 @@ function SettingsPanel({
               onChange={(e) => set("music_prompt", e.target.value)}
             />
             {cfg.music_prompt !== scene.config.music_prompt && (
-              <p className="text-xs text-ink-400 mt-1">Save, then Regenerate music to apply.</p>
+              <p className="text-xs text-ink-400 mt-1">Save, then make new music to use this.</p>
             )}
             <label className="label mt-3" htmlFor="set-volume">
               Volume · {Math.round(cfg.music_volume * 100)}%
@@ -1146,7 +1161,7 @@ function SettingsPanel({
 
       <SoundControls cfg={cfg} set={set} presets={presets} idPrefix="set-sound">
         {(cfg.sound !== scene.config.sound || cfg.sound_prompt !== scene.config.sound_prompt) && cfg.sound !== "none" && (
-          <p className="text-xs text-ink-400 mt-1">Save, then Generate sound to apply.</p>
+          <p className="text-xs text-ink-400 mt-1">Save, then make the sound to use this.</p>
         )}
       </SoundControls>
 
@@ -1155,7 +1170,7 @@ function SettingsPanel({
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label className="label" htmlFor="set-crossfade">
-            Crossfade · {cfg.crossfade_seconds.toFixed(1)}s
+            Smooth the join · {secondsText(cfg.crossfade_seconds)}
           </label>
           <input
             id="set-crossfade"
@@ -1177,13 +1192,13 @@ function SettingsPanel({
                 checked={(cfg.seam_mode ?? "auto") === "auto"}
                 onChange={(e) => set("seam_mode", e.target.checked ? "auto" : "blend")}
               />
-              <span>Size the blend from the measured join, and ask before rendering a loop that jumps</span>
+              <span>Smooth the join automatically, and ask me first if the loop would visibly jump</span>
             </label>
           )}
         </div>
         <div>
           <label className="label" htmlFor="set-fade">
-            Fade · {cfg.fade_seconds.toFixed(0)}s
+            Fade in and out · {secondsText(cfg.fade_seconds)}
           </label>
           <input
             id="set-fade"
@@ -1207,7 +1222,7 @@ function SettingsPanel({
               render={(v) => (v === 1 ? "Natural" : v === 1.5 ? "Slower" : "Barely moves")}
               className="text-xs"
             />
-            <p className="text-xs text-ink-400 mt-1">Applied when rendering: free, and the loop is kept.</p>
+            <p className="text-xs text-ink-400 mt-1">Free, and the loop is kept: this is done when the full video is made.</p>
           </div>
         )}
       </div>
@@ -1216,50 +1231,54 @@ function SettingsPanel({
         <div>
           <div className="label">Music length</div>
           <ChipRow
-            label="Music bed length"
+            label="Music length"
             options={MUSIC_LENGTHS.map((m) => m.secs)}
             value={cfg.music_bed_seconds}
             onChange={(v) => set("music_bed_seconds", v)}
-            render={(v) => MUSIC_LENGTHS.find((m) => m.secs === v)?.label ?? `${v}s`}
+            render={(v) => MUSIC_LENGTHS.find((m) => m.secs === v)?.label ?? durationText(v)}
             className="text-xs"
           />
           {cfg.music_bed_seconds !== scene.config.music_bed_seconds && (
-            <p className="text-xs text-ink-400 mt-1">Save, then Regenerate music to apply.</p>
+            <p className="text-xs text-ink-400 mt-1">Save, then make new music to use this.</p>
           )}
         </div>
       )}
 
       <div>
-        <div className="label">Output</div>
+        <div className="label">Quality</div>
         <ChipRow
-          label="Output resolution"
+          label="Quality"
           options={["1080p", "4k"] as const}
           value={cfg.output_resolution}
           onChange={(v) => set("output_resolution", v)}
           render={(v) => (v === "4k" ? "4K" : "1080p")}
           className="text-xs"
         />
+        {cfg.output_resolution === "4k" && (
+          <p className="text-xs text-ink-400 mt-1">4K is the same loop, enlarged. Free.</p>
+        )}
       </div>
 
       <details className="text-xs">
-        <summary className="cursor-pointer text-ink-200">Scene &amp; loop (needs a new clip)</summary>
+        <summary className="cursor-pointer text-ink-200 pointer-coarse:py-3">Scene and loop (needs a new loop)</summary>
         <div className="mt-3 space-y-3">
           <div>
-            <div className="label">Aspect</div>
+            <div className="label">Shape</div>
             <ChipRow
-              label="Aspect ratio"
+              label="Shape"
               options={presets?.aspect_options ?? ["16:9", "9:16", "1:1"]}
               value={aspect}
               onChange={setAspect}
+              render={shapeText}
               className="text-xs"
             />
           </div>
           {!ownPicture && (
           <div>
-            <div className="label">Preset</div>
+            <div className="label">Ready-made scene</div>
             <select
               className="input"
-              aria-label="Scene preset"
+              aria-label="Ready-made scene"
               value={cfg.scene_preset}
               onChange={(e) => set("scene_preset", e.target.value)}
             >
@@ -1301,20 +1320,20 @@ function SettingsPanel({
             hideStill={ownPicture}
           />
           <div>
-            <div className="label">Loop clip</div>
+            <div className="label">Loop length</div>
             <ChipRow
-              label="Loop clip length"
+              label="Loop length"
               options={presets?.loop_options ?? [25, 30, 60]}
               value={cfg.loop_seconds}
               onChange={(v) => set("loop_seconds", v)}
-              render={(v) => `${v}s`}
+              render={(v) => `${v} seconds`}
               className="text-xs"
             />
           </div>
           <div>
-            <div className="label">Source</div>
+            <div className="label">Made from</div>
             <ChipRow
-              label="Scene source"
+              label="Made from"
               options={["video", "image_drift"] as const}
               value={cfg.source}
               onChange={(v) => {
@@ -1324,19 +1343,19 @@ function SettingsPanel({
                 set("source", v);
                 set("model_override", v === scene.config.source ? scene.config.model_override : "");
               }}
-              render={(v) => (v === "video" ? "Video clip" : "Still + drift")}
+              render={(v) => (v === "video" ? "Video clip" : "Slow-moving picture")}
               className="text-xs"
             />
           </div>
           {cfg.source === "video" && (
             <div>
-              <div className="label">Longer than one clip</div>
+              <div className="label">If the loop is longer than one clip</div>
               <ChipRow
-                label="When the loop is longer than one clip"
+                label="If the loop is longer than one clip"
                 options={["chain", "single"] as const}
                 value={cfg.chain_segments ? "chain" : "single"}
                 onChange={(v) => set("chain_segments", v === "chain")}
-                render={(v) => (v === "chain" ? "Chain clips" : "One clip")}
+                render={(v) => (v === "chain" ? "Join several clips" : "Use one clip")}
                 className="text-xs"
               />
             </div>

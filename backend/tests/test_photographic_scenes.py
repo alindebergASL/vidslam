@@ -188,7 +188,7 @@ def test_presets_offer_model_choices(auth_client):
 def test_estimate_prices_the_still_on_its_model(auth_client):
     def still_line(cfg):
         lines = auth_client.post("/api/ambient/estimate", json={"config": cfg}).json()["lines"]
-        return next(ln for ln in lines if "still" in ln["item"].lower())
+        return next(ln for ln in lines if "picture" in ln["item"].lower())
 
     assert still_line(SHORT)["unit_cost"] == pytest.approx(0.13)
     assert still_line({**SHORT, "still_model": "google/gemini-nano-banana-2.1"})["unit_cost"] == pytest.approx(0.055)

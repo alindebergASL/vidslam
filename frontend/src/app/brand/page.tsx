@@ -169,6 +169,10 @@ function BrandCard({ kit, onChange }: { kit: BrandKit; onChange: () => void }) {
             onChange={(e) => setK({ ...k, default_cta_text: e.target.value })}
             onBlur={() => save({ default_cta_text: k.default_cta_text })}
           />
+          <p className="mt-1 text-xs text-ink-400">
+            Filled in for you when you pick this kit on New project, where you can change or clear it. Videos you
+            already have stay as they are.
+          </p>
         </div>
         <div>
           <label className="label" htmlFor={`bk-${k.id}-disclosure`}>“AI-made” note</label>

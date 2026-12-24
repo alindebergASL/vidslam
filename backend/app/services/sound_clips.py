@@ -914,9 +914,9 @@ def _usable(row: models.SoundClip) -> bool:
 
 
 # What a render (services/audio_mix.py) says about a clip it can't use.
-MISSING_TAKE = "missing: Generate"
-CHANGED_TAKE = "changed since it was made: Generate"
-NO_AUDIO_TAKE = "no usable audio: Regenerate, pick another take or edit the line"
+MISSING_TAKE = "not made yet"
+CHANGED_TAKE = "changed since it was made"
+NO_AUDIO_TAKE = "no usable audio: make a new take, pick another take or edit the line"
 
 
 def placeholder(row: models.SoundClip) -> bool:

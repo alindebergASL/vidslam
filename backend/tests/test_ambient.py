@@ -95,8 +95,8 @@ def test_estimate_is_independent_of_total_duration(auth_client):
     assert plan["segments"] == [10, 10, 10]
     assert plan["strategy"] == "chain" and plan["closed"] and plan["anchored"]
     assert plan["provider_calls"] == 4  # anchor still + 3 clips
-    assert any("Anchor still" in ln["item"] for ln in one_hour["lines"])
-    assert any("3 × 10s = 30s" in ln["item"] for ln in one_hour["lines"])
+    assert any("Scene picture (the loop starts and ends on it)" in ln["item"] for ln in one_hour["lines"])
+    assert any("3 clips, 30 seconds" in ln["item"] for ln in one_hour["lines"])
 
 
 def test_estimate_image_drift_cheaper_and_no_music_drops_line(auth_client):
@@ -365,7 +365,7 @@ def test_plan_single_clip_when_model_cannot_chain():
     cfg = AmbientConfig(loop_seconds=30)
     plan = plan_loop(cfg, _caps([5, 10], first=False, last=False))
     assert plan.segments == [10] and plan.strategy == "single"
-    assert any("can't start from a given frame" in n for n in plan.notes)
+    assert any("can't carry on from another clip" in n for n in plan.notes)
 
 
 def test_plan_single_clip_when_chaining_disabled():

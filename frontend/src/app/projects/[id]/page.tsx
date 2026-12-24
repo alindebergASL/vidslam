@@ -65,6 +65,8 @@ function Inner() {
   // Storyboard editing: add (after a shot, or null = at the end), delete, takes.
   const [adding, setAdding] = useState<{ after: Shot | null } | null>(null);
   const [deleting, setDeleting] = useState<Shot | null>(null);
+  // "New clip": which shots, waiting for a yes (each clip is paid).
+  const [newClips, setNewClips] = useState<NewClips | null>(null);
   const [takesFor, setTakesFor] = useState<Shot | null>(null);
   const [duplicating, setDuplicating] = useState<{ shot: Shot; impact: ShotEditImpact | null } | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
@@ -94,7 +96,7 @@ function Inner() {
   // Bumped when this page starts work (generate video / plan, recompose,
   // retry…): a refresh that began before that must not switch polling off
   // with the status it read before the server claimed the project.
-  // Re-compose and re-roll only queue their job: the worker claims the
+  // Putting together again and new clips only queue their job: the worker claims the
   // project when it picks the job up, so until a refresh has seen the work
   // running (or for KICK_GRACE_MS) an idle status doesn't stop polling.
   const kickSeq = useRef(0);
@@ -144,7 +146,7 @@ function Inner() {
             summary: pf.summary,
             blockers: pf.checks
               .filter((c) => c.status === "fail")
-              .map((c) => `${c.label}: ${c.message}`),
+              .map((c) => `${c.label}: ${c.message}${c.detail ? ` ${c.detail}` : ""}`),
           });
         } catch {
           setPreflight(null);
@@ -242,8 +244,9 @@ function Inner() {
       {
         key: "Enter",
         meta: true,
-        label: "Generate video (with preflight)",
+        label: "Generate video (shows the price first)",
         run: () => {
+          if (newClips) return false;
           if (project && CAN_GENERATE.includes(project.status)) {
             setShowPreflight(true);
           }
@@ -252,8 +255,9 @@ function Inner() {
       {
         key: "Enter",
         ctrl: true,
-        label: "Generate video (with preflight)",
+        label: "Generate video (shows the price first)",
         run: () => {
+          if (newClips) return false;
           if (project && CAN_GENERATE.includes(project.status)) {
             setShowPreflight(true);
           }
@@ -264,15 +268,17 @@ function Inner() {
         label: "Re-plan storyboard (asks first)",
         // Only opens the question: re-planning replaces work and is a paid call.
         run: () => {
+          if (newClips) return false;
           if (project?.generated_plan_json && CAN_GENERATE.includes(project.status)) setShowReplan(true);
         },
       },
       {
         key: "r",
-        label: "Re-compose latest render",
+        label: "Put together again (free)",
         run: () => {
+          if (newClips) return false;
           if (project?.status !== "completed") return;
-          api.recompose(projectId).then(() => startPolling()).catch((e) => setError(errorText(e)));
+          recompose();
         },
       },
       {
@@ -283,16 +289,15 @@ function Inner() {
       },
       {
         key: "Escape",
-        label: "Close preflight / shortcuts overlay",
+        label: "Close the open window",
         run: () => {
-          if (showReplan) return false; // the dialog closes itself on Escape
-          if (showShortcuts) setShowShortcuts(false);
-          else if (showPreflight) setShowPreflight(false);
-          else return false;  // let the browser handle it
+          // Dialogs close themselves on Escape; the shortcuts list doesn't.
+          if (!showShortcuts || showReplan || showPreflight || newClips) return false;
+          setShowShortcuts(false);
         },
       },
     ],
-    [project, projectId, showPreflight, showShortcuts, showReplan]
+    [project, projectId, showPreflight, showShortcuts, showReplan, newClips]
   );
 
   // Claimed but no render yet (the job waits for a worker, or stopped
@@ -316,11 +321,26 @@ function Inner() {
   const recompose = async () => {
     try {
       await api.recompose(projectId);
-      toast.info("Re-composing the video…");
+      toast.info("Putting the video together again…");
       startPolling();
     } catch (e: any) {
-      toast.error(errorText(e, "Re-compose failed"));
+      toast.error(errorText(e, "Couldn't put the video together again"));
     }
+  };
+
+  // Paid: only ever called from the question's "yes".
+  const makeNewClips = async ({ shots, recompose: thenRecompose, bulk }: NewClips) => {
+    const one = shots.length === 1;
+    try {
+      if (bulk) await api.regenerateShotsBulk(projectId, shots.map((s) => s.id));
+      else await api.regenerateShot(projectId, shots[0].id, thenRecompose);
+      toast.info(one ? `Making a new clip for shot ${shots[0].shot_order}…` : `Making new clips for ${shots.length} shots…`);
+    } catch (e: any) {
+      toast.error(errorText(e, one ? "Couldn't make the new clip" : "Couldn't make the new clips"));
+    }
+    if (bulk) setSelected([]);
+    setNewClips(null);
+    startPolling();
   };
 
   // A shot was added, duplicated or deleted: show the renumbered storyboard
@@ -350,7 +370,7 @@ function Inner() {
       const r = await api.duplicateShot(projectId, shot.id);
       toast.success(
         `Shot ${shot.shot_order} duplicated as shot ${r.shot?.shot_order ?? ""}, without a clip${
-          r.captions_resynced ? " · captions resynced to the new length" : ""
+          r.captions_resynced ? " · captions fitted to the new length" : ""
         }`
       );
       applyShotEdit(r);
@@ -365,7 +385,7 @@ function Inner() {
       await api.generatePlan(projectId, { preserveEdits: preserve });
       toast.info(
         preserve
-          ? "Re-planning. Your spoken script, end card, captions and shot edits are kept"
+          ? "Re-planning. Your spoken script, closing line, captions and shot edits are kept"
           : "Re-planning from scratch. The script, captions and every shot are replaced"
       );
       startPolling();
@@ -412,7 +432,7 @@ function Inner() {
     if (!project) return null;
     if (s.shot_type === "end_card") {
       return project.cta_text.trim()
-        ? "The end card shows your end-card text. Clear the end-card text in Project settings to drop it."
+        ? "The end card shows your closing line. Empty Closing line in Project settings to drop it."
         : null;
     }
     if (bodyCount <= 1) return "A video needs at least one shot. Add another shot before deleting this one.";
@@ -445,7 +465,7 @@ function Inner() {
 
   return (
     <div className="p-4 sm:p-8 max-w-6xl w-full min-w-0">
-      <header className="mb-6 flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+      <header className="mb-6 flex flex-col gap-3">
         <div className="min-w-0">
           <Link href="/projects" className="tap text-sm text-ink-300 hover:text-ink-100">
             ← Projects
@@ -471,11 +491,11 @@ function Inner() {
               onClick={() => setShowPreflight(true)}
               title={
                 preflight.summary === "ok"
-                  ? "Preflight checks pass"
-                  : preflight.blockers.join(" · ") || "Click for details"
+                  ? "Everything is ready to make the video"
+                  : preflight.blockers.join(" · ") || "Tap to see what to look at"
               }
             >
-              {preflight.summary === "ok" ? "Preflight ✓" : preflight.summary === "warn" ? "Preflight ⚠" : "Preflight ✕"}
+              {preflight.summary === "ok" ? "Ready ✓" : preflight.summary === "warn" ? "Check ⚠" : "Problem ✕"}
             </button>
           )}
           {project.generated_plan_json && CAN_GENERATE.includes(project.status) ? (
@@ -491,10 +511,10 @@ function Inner() {
             <>
               <button
                 className="btn-ghost"
-                title="Puts the video together again from the clips and voiceover that already exist. Free. It does not make a new voiceover or new clips."
+                title="Puts the video together again from the clips and voiceover you already have. It does not make a new voiceover or new clips."
                 onClick={recompose}
               >
-                Re-compose
+                Put together again (free)
               </button>
               {render.status === "completed" && project.mode !== "ambient_loop" && (
                 <Link
@@ -506,7 +526,7 @@ function Inner() {
                 </Link>
               )}
               <Link href={`/projects/${projectId}/render`} className="btn-primary">
-                Open Render →
+                Watch the video →
               </Link>
             </>
           )}
@@ -632,7 +652,7 @@ function Inner() {
           <div className="flex items-center justify-between gap-3">
             <div>
               <div className="text-sm font-medium text-red-300 flex items-center gap-2">
-                <span>✕</span> {preflight.blockers.length} blocker{preflight.blockers.length === 1 ? "" : "s"} before you can generate
+                <span>✕</span> {preflight.blockers.length === 1 ? "One thing" : `${preflight.blockers.length} things`} to fix before you can generate the video
               </div>
               <ul className="text-xs text-red-200/90 mt-1 list-disc pl-5 space-y-0.5">
                 {preflight.blockers.map((b, i) => (
@@ -697,7 +717,7 @@ function Inner() {
               </ul>
               {project.status === "completed" && (
                 <p className="text-xs text-amber-200/70 mt-2">
-                  Re-compose is free but keeps the old voiceover and the old clips.
+                  “Put together again (free)” keeps the old voiceover and the old clips.
                 </p>
               )}
               {flagged.length > 0 && (
@@ -719,7 +739,7 @@ function Inner() {
           <FlaggedLine flagged={flagged} onGo={goToShot} className="text-amber-200" />
           <p className="text-xs text-amber-200/70 mt-1">
             The check is advice only: the video is still put together with these clips. Open a shot&apos;s takes to
-            pick another one, or regenerate it.
+            pick another one, or make a new clip.
           </p>
         </div>
       )}
@@ -743,22 +763,14 @@ function Inner() {
                   disabled={blockedSelected.length > 0}
                   title={
                     blockedSelected.length > 0
-                      ? "A re-roll would lip-sync these shots to the old voiceover, so you would pay for them twice. Generate video makes the new voiceover and the clips together."
+                      ? "A new clip would lip-sync these shots to the old voiceover, so you would pay for them twice. Generate video makes the new voiceover and the clips together."
                       : undefined
                   }
-                  onClick={async () => {
-                    const count = selected.length;
-                    try {
-                      await api.regenerateShotsBulk(projectId, selected);
-                      toast.info(`Re-rolling ${count} shot${count === 1 ? "" : "s"}…`);
-                    } catch (e: any) {
-                      toast.error(errorText(e, "Bulk re-roll failed"));
-                    }
-                    setSelected([]);
-                    startPolling();
-                  }}
+                  onClick={() =>
+                    setNewClips({ shots: project.shots.filter((s) => selected.includes(s.id)), recompose: true, bulk: true })
+                  }
                 >
-                  Re-roll selected →
+                  New clips for {selected.length} shot{selected.length === 1 ? "" : "s"}
                 </button>
                 <button className="btn-ghost text-xs" onClick={() => setSelected([])}>
                   Clear
@@ -767,7 +779,7 @@ function Inner() {
             ) : (
               <>
                 {project.shots.length > 1 && (
-                  <span className="hidden sm:inline text-xs text-ink-400">Drag to reorder · tick to bulk re-roll</span>
+                  <span className="hidden sm:inline text-xs text-ink-400">Drag to reorder · tick shots to make several new clips</span>
                 )}
                 {project.generated_plan_json && (
                   <button
@@ -824,6 +836,7 @@ function Inner() {
                 onDuplicate={() => duplicateShot(s)}
                 onDelete={() => setDeleting(s)}
                 onTakes={() => setTakesFor(s)}
+                onNewClip={(recompose) => setNewClips({ shots: [s], recompose, bulk: false })}
                 planRow={planRows.get(s.id)}
                 clipCheck={clipCheck}
                 checkPending={checkPending.has(s.id)}
@@ -954,6 +967,17 @@ function Inner() {
         />
       )}
 
+      {newClips && (
+        <NewClipsDialog
+          ask={newClips}
+          projectId={projectId}
+          planRows={planRows}
+          hasVideo={project.status === "completed"}
+          onClose={() => setNewClips(null)}
+          onConfirm={() => makeNewClips(newClips)}
+        />
+      )}
+
       {takesFor && (
         <TakesDialog
           project={project}
@@ -981,18 +1005,18 @@ function Inner() {
           >
             <div className="flex items-center justify-between mb-3">
               <div className="text-lg font-semibold">Keyboard shortcuts</div>
-              <button className="text-ink-300 hover:text-white" onClick={() => setShowShortcuts(false)}>
+              <button className="tap px-3 -mr-3 text-ink-300 hover:text-white" onClick={() => setShowShortcuts(false)} aria-label="Close">
                 ✕
               </button>
             </div>
             <dl className="text-sm divide-y divide-ink-800">
               {[
-                { keys: ["⌘", "Enter"], label: "Generate video (with preflight)" },
-                { keys: ["Ctrl", "Enter"], label: "Generate video (with preflight)" },
+                { keys: ["⌘", "Enter"], label: "Generate video (shows the price first)" },
+                { keys: ["Ctrl", "Enter"], label: "Generate video (shows the price first)" },
                 { keys: ["G"], label: "Re-plan storyboard (asks what to keep first)" },
-                { keys: ["R"], label: "Re-compose latest render" },
-                { keys: ["?"], label: "Toggle this overlay" },
-                { keys: ["Esc"], label: "Close overlays" },
+                { keys: ["R"], label: "Put together again (free)" },
+                { keys: ["?"], label: "Show or hide this list" },
+                { keys: ["Esc"], label: "Close" },
               ].map((s, i) => (
                 <div key={i} className="flex items-center justify-between py-2">
                   <span className="text-ink-200">{s.label}</span>
@@ -1016,6 +1040,90 @@ function Inner() {
         </div>
       )}
     </div>
+  );
+}
+
+type NewClips = { shots: Shot[]; recompose: boolean; bulk: boolean };
+
+/** What a new clip of this shot costs, or null when that isn't known. The
+ *  render plan prices the clips it would make; otherwise the project
+ *  estimate's price per second, times the shot's length. */
+function newClipPrice(shot: Shot, row: RenderPlanShot | undefined, cost: CostEstimate | null | undefined): number | null {
+  if (row && row.cost > 0) return row.cost;
+  const line = (start: string) => cost?.lines.find((l) => l.item.startsWith(start));
+  const lipsync = row ? row.lipsync : shot.shot_type === "talking_head";
+  const rate = ((lipsync && line("Lip-sync clips")) || line("Video clips"))?.unit_cost;
+  return rate && shot.duration_seconds > 0 ? rate * shot.duration_seconds : null;
+}
+
+/** Asks before new clips are made: they are paid, and can't be taken back once sent. */
+function NewClipsDialog({
+  ask,
+  projectId,
+  planRows,
+  hasVideo,
+  onClose,
+  onConfirm,
+}: {
+  ask: NewClips;
+  projectId: number;
+  planRows: Map<number, RenderPlanShot>;
+  hasVideo: boolean;
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+}) {
+  const { shots, recompose } = ask;
+  // undefined = loading; null = could not be worked out.
+  const [cost, setCost] = useState<CostEstimate | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.costEstimate(projectId).then(setCost).catch(() => setCost(null));
+  }, [projectId]);
+
+  const one = shots.length === 1;
+  const prices = shots.map((s) => newClipPrice(s, planRows.get(s.id), cost));
+  const total = prices.every((p): p is number => p !== null) ? prices.reduce((sum, p) => sum + p, 0) : null;
+  const waiting = total === null && cost === undefined;
+  const orders = shots.map((s) => s.shot_order).sort((a, b) => a - b);
+  const names = one ? `shot ${orders[0]}` : `shots ${orders.slice(0, -1).join(", ")} and ${orders[orders.length - 1]}`;
+  const hadClip = shots.some((s) => s.clip_path);
+
+  return (
+    <Dialog title={one ? `Make a new clip for ${names}?` : `Make new clips for ${shots.length} shots?`} onClose={onClose}>
+      <div className="text-sm text-ink-200 space-y-2">
+        <p>
+          {!one && `New clips for ${names}. `}
+          {waiting
+            ? "Working out the price…"
+            : total !== null
+              ? `${one ? "It costs" : "Together they cost"} about ${usd(total)}.`
+              : `${one ? "A new clip is" : "New clips are"} paid for.`}
+        </p>
+        <p>
+          {hadClip && (one ? "The old clip stays under Takes. " : "The old clips stay under Takes. ")}
+          {recompose
+            ? `When the new clip${one ? " is" : "s are"} ready, the video is put together again, which is free.`
+            : hasVideo
+              ? "The finished video stays as it is until you tap “Put together again (free)”."
+              : ""}
+        </p>
+      </div>
+      <div className="flex flex-wrap justify-end gap-2">
+        <button className="btn-ghost" onClick={onClose}>
+          Not now
+        </button>
+        <button
+          className="btn-primary"
+          disabled={busy || waiting}
+          onClick={async () => {
+            setBusy(true);
+            await onConfirm();
+          }}
+        >
+          {busy ? "Sending…" : `Make ${one ? "it" : "them"}${total !== null ? ` (about ${usd(total)})` : ""}`}
+        </button>
+      </div>
+    </Dialog>
   );
 }
 
@@ -1051,7 +1159,7 @@ function ReplanDialog({
         <div className="text-sm font-medium text-ink-100">Keep my edits</div>
         <ul className="text-xs text-ink-300 list-disc pl-4 space-y-1">
           <li>
-            Kept: the spoken script, end-card text and captions, and each shot&apos;s prompt, avoid text,
+            Kept: the spoken script, closing line and captions, and each shot&apos;s prompt, avoid text,
             duration, references, caption, model and clip.
           </li>
           <li>
@@ -1074,7 +1182,7 @@ function ReplanDialog({
         <div className="text-sm font-medium text-ink-100">Start fresh</div>
         <ul className="text-xs text-ink-300 list-disc pl-4 space-y-1">
           <li>
-            Replaced: everything. The spoken script, end-card text, captions and all {shots(project.shots.length)}{" "}
+            Replaced: everything. The spoken script, closing line, captions and all {shots(project.shots.length)}{" "}
             with their edits are written again from the original script.
           </li>
           {withClips > 0 && (
@@ -1084,7 +1192,7 @@ function ReplanDialog({
               {clipCost > 0 ? ` (about ${usd(clipCost)} for a storyboard this size)` : ""}.
             </li>
           )}
-          <li>Finished videos in the render history stay.</li>
+          <li>Finished videos under Versions stay.</li>
         </ul>
         <button className="btn-ghost text-xs" onClick={() => onChoose(false)}>
           Replace everything
@@ -1144,7 +1252,7 @@ function StoryboardScript({
         resync_captions: resync,
       });
       onChange(updated);
-      toast.success(resync ? "Saved · captions resynced" : "Saved");
+      toast.success(resync ? "Saved, and the captions are redone" : "Saved");
     } catch (e: any) {
       toast.error(errorText(e, "Save failed"));
     } finally {
@@ -1156,11 +1264,12 @@ function StoryboardScript({
 
   return (
     <section className="card p-4 mb-6">
-      <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 mb-2">
+      <div className="flex flex-col gap-1 mb-2">
         <h2 className="text-lg font-medium">Voiceover & captions</h2>
         <span className="text-xs text-ink-400">
           What is spoken and shown on screen. After saving, use Generate video to hear a changed script: it
-          makes a new voiceover and keeps the clips that still match. Re-compose keeps the old voice.
+          makes a new voiceover and keeps the clips that still match. “Put together again (free)” keeps the old
+          voice.
         </span>
       </div>
       <div className="rounded-lg border border-iris/40 bg-iris/10 p-3 mb-3">
@@ -1199,10 +1308,10 @@ function StoryboardScript({
       <EnhanceButton className="mt-2" text={script} kind="script" onUse={editScript} />
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
         <div>
-          <label className="label" htmlFor="proj-end-card-text">End-card text</label>
+          <label className="label" htmlFor="proj-end-card-text">Closing line</label>
           <input
             id="proj-end-card-text"
-            aria-label="End-card text"
+            aria-label="Closing line"
             className="input"
             value={endCard}
             onChange={(e) => setEndCard(e.target.value)}
@@ -1210,7 +1319,7 @@ function StoryboardScript({
         </div>
         <div className="flex items-end">
           <span className="text-xs text-ink-400">
-            {captionCount} caption chunk{captionCount === 1 ? "" : "s"} currently set
+            {captionCount} caption{captionCount === 1 ? "" : "s"}
           </span>
         </div>
       </div>
@@ -1226,9 +1335,9 @@ function StoryboardScript({
           className="btn-primary text-xs disabled:opacity-50"
           disabled={saving}
           onClick={() => save(true)}
-          title="Save and regenerate caption chunks from the spoken script"
+          title="Saves, and writes the captions again from the spoken script. Free."
         >
-          Save + resync captions
+          Save and redo the captions
         </button>
       </div>
     </section>
@@ -1245,6 +1354,7 @@ function ShotRow({
   onDuplicate,
   onDelete,
   onTakes,
+  onNewClip,
   planRow,
   clipCheck,
   checkPending,
@@ -1270,6 +1380,8 @@ function ShotRow({
   onDuplicate: () => void;
   onDelete: () => void;
   onTakes: () => void;
+  /** Asks first, then makes a new clip (paid); with `recompose` the video is put together again after it. */
+  onNewClip: (recompose: boolean) => void;
   planRow?: RenderPlanShot;
   clipCheck: ClipCheckSettings | null;
   /** The automatic check of this clip is under way: no manual check meanwhile. */
@@ -1290,13 +1402,12 @@ function ShotRow({
   const [dur, setDur] = useState(shot.duration_seconds);
   const [refs, setRefs] = useState<number[]>(shot.reference_asset_ids_json || []);
   const [modelOverride, setModelOverride] = useState(shot.model_override || "");
-  const [regenBusy, setRegenBusy] = useState(false);
   const toast = useToast();
-  // Lip-synced and the voiceover is out of date: a re-roll would lip-sync to
+  // Lip-synced and the voiceover is out of date: a new clip would lip-sync to
   // the old voiceover, so only Generate video can make a clip that matches.
   const needsNewVoice = !!planRow?.needs_new_voiceover;
   const voiceFirst =
-    "Off for this shot: the spoken script or voice changed, and a re-roll would lip-sync to the old voiceover, so you would pay for the clip twice. Generate video makes the new voiceover and this clip together.";
+    "Off for this shot: the spoken script or voice changed, and a new clip would lip-sync to the old voiceover, so you would pay for the clip twice. Generate video makes the new voiceover and this clip together.";
 
   const [checkBusy, setCheckBusy] = useState(false);
   const hasClip = shot.status === "completed" && !!shot.clip_path && shot.shot_type !== "end_card";
@@ -1323,23 +1434,6 @@ function ShotRow({
       toast.error(errorText(e, "Couldn't check the clip"));
     } finally {
       setCheckBusy(false);
-    }
-  };
-
-  const regenerate = async (recompose: boolean) => {
-    setRegenBusy(true);
-    try {
-      await api.regenerateShot(projectId, shot.id, recompose);
-      toast.info(
-        recompose
-          ? `Re-rolling shot ${shot.shot_order}, then recomposing`
-          : `Re-rolling shot ${shot.shot_order}`
-      );
-      onChange();
-    } catch (e: any) {
-      toast.error(errorText(e, "Regenerate failed"));
-    } finally {
-      setRegenBusy(false);
     }
   };
 
@@ -1374,8 +1468,8 @@ function ShotRow({
                 type="checkbox"
                 checked={selected}
                 onChange={onToggleSelect}
-                title="Select for bulk re-roll"
-                aria-label={`Select shot ${shot.shot_order} for bulk re-roll`}
+                title="Tick shots to make several new clips at once"
+                aria-label={`Select shot ${shot.shot_order} to make several new clips`}
                 className="accent-accent"
               />
             )}
@@ -1400,12 +1494,12 @@ function ShotRow({
                   "The clip shown is the old one. " +
                   (needsNewVoice
                     ? "Generate video makes the new voiceover and a new clip to match it"
-                    : "Generate video, or Regenerate shot, makes a new clip") +
+                    : "Generate video, or “New clip, and update the video”, makes a new clip") +
                   (planRow && planRow.cost > 0 ? ` (about ${usd(planRow.cost)}).` : ".") +
                   (needsNewVoice
-                    ? " Regenerate shot is off for this shot: it would use the old voiceover and you would pay for the clip twice."
+                    ? " The New clip buttons are off for this shot: they would use the old voiceover and you would pay for the clip twice."
                     : "") +
-                  " Re-compose keeps the old clip."
+                  " “Put together again (free)” keeps the old clip."
                 }
               >
                 {/* The label follows the actual reason; a changed shape comes first (it remakes every clip). */}
@@ -1549,30 +1643,35 @@ function ShotRow({
                 .then(onChange)
             }
           />
-          <button
-            className="btn-ghost w-full text-xs disabled:opacity-50"
-            onClick={() => regenerate(true)}
-            disabled={regenBusy || needsNewVoice}
-            title={
-              needsNewVoice
-                ? voiceFirst
-                : "Regenerate just this shot's clip, then re-stitch the final video using existing audio + other shots."
-            }
-          >
-            {regenBusy ? "Regenerating…" : "Regenerate shot"}
-          </button>
-          <button
-            className="w-full text-xs text-ink-400 hover:text-ink-100 disabled:opacity-50 py-0.5"
-            onClick={() => regenerate(false)}
-            disabled={regenBusy || needsNewVoice}
-            title={
-              needsNewVoice
-                ? voiceFirst
-                : "Just remake the clip; click Re-compose at the top when you want to update the final video."
-            }
-          >
-            Regenerate clip only
-          </button>
+          {/* The end card is drawn, not filmed: a clip bought for it never shows. */}
+          {shot.shot_type !== "end_card" && (
+            <>
+              <button
+                className="btn-ghost w-full text-xs disabled:opacity-50"
+                onClick={() => onNewClip(true)}
+                disabled={needsNewVoice}
+                title={
+                  needsNewVoice
+                    ? voiceFirst
+                    : "Asks first. Makes this shot's clip again (paid), then puts the video together again with it."
+                }
+              >
+                New clip, and update the video
+              </button>
+              <button
+                className="w-full text-xs text-ink-400 hover:text-ink-100 disabled:opacity-50 py-0.5 pointer-coarse:min-h-11"
+                onClick={() => onNewClip(false)}
+                disabled={needsNewVoice}
+                title={
+                  needsNewVoice
+                    ? voiceFirst
+                    : "Asks first. Makes only the clip again (paid). “Put together again (free)” at the top updates the video."
+                }
+              >
+                New clip only
+              </button>
+            </>
+          )}
           {(shot.takes_count ?? 0) > 0 && shot.shot_type !== "end_card" && (
             <button
               className="btn-ghost w-full text-xs"
@@ -1639,8 +1738,8 @@ function ShotRow({
                     await api.updateShot(projectId, shot.id, { model_override: next });
                     toast.info(
                       next
-                        ? "Model set. The next render or re-roll makes a new clip for this shot"
-                        : "Model cleared. The next render or re-roll makes a new clip on the default model"
+                        ? "Model set. The next video or new clip uses it"
+                        : "Model cleared. The next video or new clip uses the default model"
                     );
                     onChange();
                   } catch (err: any) {

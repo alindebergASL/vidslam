@@ -240,7 +240,7 @@ function TrainModal({
       onClick={onClose}
     >
       <div
-        className="card w-full max-w-lg p-6 space-y-4"
+        className="card w-full max-w-lg p-6 space-y-4 max-h-[calc(100dvh-2rem)] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div>

@@ -2,6 +2,7 @@
 so the user doesn't burn API budget on a project that's structurally broken."""
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from dataclasses import dataclass
@@ -13,11 +14,18 @@ from .. import models
 from ..config import get_settings
 from . import storage
 
+log = logging.getLogger("avs.preflight")
+
 CheckStatus = Literal["ok", "warn", "fail"]
 
 # ~150 words/min ≈ 2.5 words/sec. Soft cap = 1.2× target duration's worth of words,
 # hard cap = 2× — beyond that the TTS will outrun the visuals.
 _WORDS_PER_SECOND = 2.5
+_LONGEST_SECONDS = 60  # the longest Target length Project settings offers
+
+
+def _names(xs: list[str]) -> str:
+    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
 
 
 @dataclass
@@ -46,25 +54,26 @@ def _check_avatar_hero(db: Session, project: models.VideoProject) -> CheckResult
     if not avatars:
         return CheckResult(
             id="avatar_hero",
-            label="Avatar hero image",
+            label="Pictures of your characters",
             status="fail",
-            message="Project has no characters in its cast.",
-            detail="Add at least one character in Cast → Characters, then attach it to this project.",
+            message="There is no character in this video yet.",
+            detail="Open Project settings and tap a character under Cast. You can make a new one on the Cast page.",
         )
     missing = [a.name for a in avatars if not any(x.asset_type == "hero" for x in a.assets)]
     if missing:
         return CheckResult(
             id="avatar_hero",
-            label="Avatar hero image",
+            label="Pictures of your characters",
             status="fail",
-            message=f"Missing hero image for: {', '.join(missing)}.",
-            detail="Open the character in Cast and upload an asset with type 'hero'.",
+            message=f"{_names(missing)} {'has' if len(missing) == 1 else 'have'} no main picture.",
+            detail="Open Cast, tap the character and add a picture as Main picture.",
         )
     return CheckResult(
         id="avatar_hero",
-        label="Avatar hero image",
+        label="Pictures of your characters",
         status="ok",
-        message=f"All {len(avatars)} character(s) have a hero image.",
+        message="Your character has a main picture." if len(avatars) == 1
+        else f"All {len(avatars)} characters have a main picture.",
     )
 
 
@@ -75,7 +84,8 @@ def _check_script_length(db: Session, project: models.VideoProject) -> CheckResu
             id="script_length",
             label="Script length",
             status="fail",
-            message="Script is empty.",
+            message="The script is empty.",
+            detail="Write what is said in the video in the Original script box.",
         )
     word_count = len([w for w in script.split() if w])
     target = max(project.target_duration_seconds or 25, 5)
@@ -83,14 +93,17 @@ def _check_script_length(db: Session, project: models.VideoProject) -> CheckResu
     soft_cap = int(recommended * 1.2)
     hard_cap = int(recommended * 2)
     if word_count > hard_cap:
+        needed = int(word_count / _WORDS_PER_SECOND)
         return CheckResult(
             id="script_length",
             label="Script length",
             status="fail",
-            message=f"Script is {word_count} words; recommended ≤ {recommended} for {target}s.",
+            message=f"The script has {word_count} words. About {recommended} fit in {target} seconds.",
             detail=(
-                f"Voiceover will overrun the visuals. Trim to about {recommended} words, "
-                f"or raise the target duration above {int(word_count / _WORDS_PER_SECOND)}s."
+                f"The voice would still be talking when the video ends. Cut the original script to about "
+                f"{recommended} words"
+                + (f", or set Target length in Project settings above {needed} seconds." if needed < _LONGEST_SECONDS
+                   else ".")
             ),
         )
     if word_count > soft_cap:
@@ -98,14 +111,14 @@ def _check_script_length(db: Session, project: models.VideoProject) -> CheckResu
             id="script_length",
             label="Script length",
             status="warn",
-            message=f"Script is {word_count} words; comfortable max is {recommended}.",
-            detail="Voiceover may feel rushed. Trim a few sentences or extend the duration.",
+            message=f"The script has {word_count} words. About {recommended} fit comfortably in {target} seconds.",
+            detail="The voice may sound rushed. Cut a few sentences, or make the video longer in Project settings.",
         )
     return CheckResult(
         id="script_length",
         label="Script length",
         status="ok",
-        message=f"{word_count} words fits a {target}s voiceover.",
+        message=f"The script has {word_count} words, which fits in {target} seconds.",
     )
 
 
@@ -114,16 +127,16 @@ def _check_cta(db: Session, project: models.VideoProject) -> CheckResult:
     if cta:
         return CheckResult(
             id="cta_or_disabled",
-            label="CTA / end card",
+            label="Closing line",
             status="ok",
-            message=f"End card will read: “{cta[:60]}”.",
+            message=f"The video ends with: “{cta[:60]}”.",
         )
     return CheckResult(
         id="cta_or_disabled",
-        label="CTA / end card",
+        label="Closing line",
         status="warn",
-        message="No CTA text set; the video will end on the last shot.",
-        detail="Add CTA text on the project to append a 2.5s branded end card, or ignore to skip.",
+        message="There is no closing line, so the video ends on the last shot.",
+        detail="That is fine if you want it that way. To add one, fill in Closing line in Project settings.",
     )
 
 
@@ -132,43 +145,43 @@ def _check_providers(db: Session, project: models.VideoProject) -> CheckResult:
     if s.mock_providers:
         return CheckResult(
             id="providers_configured",
-            label="Providers",
+            label="AI accounts",
             status="ok",
-            message="MOCK_PROVIDERS=true — running without external API calls.",
+            message="Practice mode: nothing is paid for.",
         )
     from . import provider_keys
 
     missing: list[str] = []
     if not provider_keys.has("openrouter"):
-        missing.append("OPENROUTER_API_KEY (chat + image + video)")
+        missing.append("OpenRouter")
     if not provider_keys.has("elevenlabs"):
         # ElevenLabs is optional: mock TTS will be used.
         pass
     if missing:
         return CheckResult(
             id="providers_configured",
-            label="Providers",
+            label="AI accounts",
             status="fail",
-            message="Required provider keys are missing.",
-            detail="Missing: " + ", ".join(missing) + ". Add them in Settings → API keys (or .env), or enable MOCK_PROVIDERS.",
+            message=f"There is no key for {_names(missing)} yet, so nothing can be made.",
+            detail="Open Settings → API keys and add it.",
         )
     detail_bits = []
     if not provider_keys.has("elevenlabs"):
-        detail_bits.append("ElevenLabs not configured — mock silent audio will be used")
-    msg = "OpenRouter configured."
+        detail_bits.append("Without one, an ElevenLabs voice stays silent. Add the key in Settings → API keys, "
+                           "or pick another voice model in Settings → Models.")
     if detail_bits:
         return CheckResult(
             id="providers_configured",
-            label="Providers",
+            label="AI accounts",
             status="warn",
-            message=msg,
-            detail="; ".join(detail_bits),
+            message="OpenRouter is connected. There is no key for ElevenLabs.",
+            detail=" ".join(detail_bits),
         )
     return CheckResult(
         id="providers_configured",
-        label="Providers",
+        label="AI accounts",
         status="ok",
-        message=msg + " ElevenLabs configured.",
+        message="OpenRouter and ElevenLabs are connected.",
     )
 
 
@@ -177,13 +190,14 @@ def _check_output_writable(db: Session, project: models.VideoProject) -> CheckRe
     try:
         with tempfile.NamedTemporaryFile(dir=target, prefix=".preflight-", delete=True):
             pass
-    except OSError as e:
+    except OSError:
+        log.warning("preflight: can't write to %s", target, exc_info=True)
         return CheckResult(
             id="output_writable",
-            label="Output folder",
+            label="Space to save the video",
             status="fail",
-            message=f"Cannot write to {target}.",
-            detail=str(e),
+            message="The video can't be saved right now.",
+            detail="Try again in a few minutes. If it keeps happening, the app's storage needs a look.",
         )
     # Bonus: warn on low disk space (< 100 MB).
     try:
@@ -194,16 +208,16 @@ def _check_output_writable(db: Session, project: models.VideoProject) -> CheckRe
     if free_mb >= 0 and free_mb < 100:
         return CheckResult(
             id="output_writable",
-            label="Output folder",
+            label="Space to save the video",
             status="warn",
-            message=f"Only {free_mb:.0f} MB free in {target}.",
-            detail="Renders typically need 5–50 MB; consider clearing old projects.",
+            message=f"Only {free_mb:.0f} MB of space is left.",
+            detail="A video needs about 5 to 50 MB. Delete projects you no longer need to make room.",
         )
     return CheckResult(
         id="output_writable",
-        label="Output folder",
+        label="Space to save the video",
         status="ok",
-        message=f"{target} is writable.",
+        message="There is room to save the video.",
     )
 
 
@@ -214,26 +228,23 @@ def _check_models(db: Session, project: models.VideoProject) -> CheckResult:
     from . import model_registry as reg
 
     if get_settings().mock_providers:
-        return CheckResult(id="models_selected", label="Models", status="ok",
-                           message="Mock mode — placeholder models are expected.")
+        return CheckResult(id="models_selected", label="AI models", status="ok",
+                           message="Practice mode: test pictures and clips are used.")
     from .content_mode import chat_model
 
     # The planner that will run (the adult text model in adult mode).
     mocked = {k: (chat_model() if k == "chat" else reg.active_model(k)) for k in ("chat", "video", "image")}
     mocked = {k: m for k, m in mocked.items() if m.startswith("mock/")}
     if not mocked:
-        return CheckResult(id="models_selected", label="Models", status="ok",
-                           message="A real model is selected for planning, video and images.")
-    names = {"chat": "planner", "video": "video", "image": "image"}
+        return CheckResult(id="models_selected", label="AI models", status="ok",
+                           message="A model is chosen for planning, video and pictures.")
+    names = {"chat": "planning", "video": "video", "image": "pictures"}
     blocking = [k for k in mocked if k in ("chat", "video")]
     return CheckResult(
-        id="models_selected", label="Models",
+        id="models_selected", label="AI models",
         status="fail" if blocking else "warn",
-        message="No real " + " / ".join(names[k] for k in mocked) + " model is selected.",
-        detail="These would produce mock placeholders: "
-               + ", ".join(f"{names[k]} → {m}" for k, m in mocked.items())
-               + ". Pick one in Settings → Models, or set "
-               + ", ".join(f"OPENROUTER_{k.upper()}_MODEL" for k in mocked) + ".",
+        message=f"No AI model is chosen yet for {_names([names[k] for k in mocked])}.",
+        detail="You would get test results instead of the real thing. Pick one in Settings → Models.",
     )
 
 
@@ -256,18 +267,17 @@ def _check_voice(db: Session, project: models.VideoProject) -> CheckResult:
                            detail="Write the spoken script in Voiceover & captions if you want a voice.")
     if source != "tts" or s.mock_providers or reg.provider_for("tts") != "elevenlabs":
         return CheckResult(id="voice_selected", label="Voice", status="ok",
-                           message="Voiceover source doesn't need an ElevenLabs voice.")
+                           message="No voice needs to be chosen for this video.")
     avatar = db.get(models.Avatar, project.primary_avatar_id) if project.primary_avatar_id else None
     if (avatar and avatar.elevenlabs_voice_id) or s.elevenlabs_default_voice_id:
         return CheckResult(id="voice_selected", label="Voice", status="ok",
-                           message="An ElevenLabs voice is set.")
+                           message="A voice is chosen.")
     return CheckResult(
         id="voice_selected", label="Voice", status="fail",
-        message="No ElevenLabs voice is set, so the voiceover can't be made. "
-                "The render would stop before any clip is generated.",
-        detail="Give the avatar a voice, set ELEVENLABS_DEFAULT_VOICE_ID, pick an "
-               "OpenRouter voice model in Settings → Models, or set the voiceover "
-               "to an uploaded file or to silent in Audio.",
+        message="No voice is chosen, so the voiceover can't be made. "
+                "The video would stop before any clip is made.",
+        detail="Open Cast, tap the character and choose a voice. Or tap Silent under Audio, "
+               "or pick another voice model in Settings → Models.",
     )
 
 

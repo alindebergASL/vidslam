@@ -238,6 +238,7 @@ export function RenderPanel({
                 ))}
                 {est.blockers.length > 8 && <li>…and {est.blockers.length - 8} more</li>}
               </ul>
+              <p className="mt-1">Make them on the Voices step.</p>
             </div>
           )}
           {est.blockers.length === 0 && est.blocked && (

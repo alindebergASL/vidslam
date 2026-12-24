@@ -109,8 +109,8 @@ def test_preflight_blocks_mock_video_model_in_live_mode(auth_client, monkeypatch
 
     _live(monkeypatch, OPENROUTER_VIDEO_MODEL="")
     c = _check(auth_client, pid, "models_selected")
-    assert c["status"] == "fail" and "video → mock/video-default" in c["detail"]
-    assert "OPENROUTER_VIDEO_MODEL" in c["detail"]
+    assert c["status"] == "fail" and "No AI model is chosen yet for video." == c["message"]
+    assert "Settings → Models" in c["detail"]
 
     _live(monkeypatch, OPENROUTER_IMAGE_MODEL="")  # images alone: warn, don't block
     assert _check(auth_client, pid, "models_selected")["status"] == "warn"

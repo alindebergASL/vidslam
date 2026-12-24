@@ -251,7 +251,7 @@ export function AudioPanel({
       <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 mb-3">
         <h2 className="text-lg font-medium">Audio</h2>
         <span className="text-xs text-ink-400">
-          Voiceover and an optional music bed mixed under it.
+          Voiceover and optional music under it.
         </span>
       </div>
 
@@ -263,10 +263,10 @@ export function AudioPanel({
               <button
                 key={s}
                 onClick={() => setSource(s)}
-                className={clsx("chip capitalize", project.voiceover_source === s && "chip-active")}
+                className={clsx("chip", project.voiceover_source === s && "chip-active")}
                 disabled={busy === "voice"}
               >
-                {s === "tts" ? "Generate (TTS)" : s === "upload" ? "Upload file" : "Silent"}
+                {s === "tts" ? "Read by an AI voice" : s === "upload" ? "Upload file" : "Silent"}
               </button>
             ))}
           </div>
@@ -324,7 +324,7 @@ export function AudioPanel({
           />
           {tts && (
             <div className="text-xs text-ink-400 mt-1">
-              Read aloud by the voice model chosen in Settings → Models.
+              Read by the voice model chosen in Settings → Models.
             </div>
           )}
           {tts && (
@@ -439,7 +439,7 @@ export function AudioPanel({
                     className="btn-primary text-xs disabled:opacity-50"
                     onClick={makeVoiceover}
                     disabled={busy === "voiceover" || !spoken.trim() || !!voiceLocked}
-                    title="Reads the spoken script aloud with this project's voice. Paid text-to-speech, no video."
+                    title="Reads the spoken script aloud with this project's voice. This is paid; no video is made."
                   >
                     {busy === "voiceover"
                       ? "Making voiceover…"
@@ -498,7 +498,7 @@ export function AudioPanel({
               />
               <div className="flex items-center gap-2">
                 <button
-                  className="btn-primary text-xs disabled:opacity-50"
+                  className="btn-primary text-xs shrink-0 disabled:opacity-50"
                   onClick={generateMusic}
                   disabled={busy === "music" || !musicPrompt.trim()}
                 >
@@ -506,8 +506,8 @@ export function AudioPanel({
                 </button>
                 <span className="text-xs text-ink-400">
                   {project.target_duration_seconds > MUSIC_TRACK_MAX_SECONDS
-                    ? "10 min track; longer videos loop it"
-                    : `~${project.target_duration_seconds}s, matches video length`}
+                    ? "10 minutes of music; it repeats in longer videos"
+                    : `About ${project.target_duration_seconds} seconds, as long as the video`}
                 </span>
               </div>
             </div>
@@ -576,7 +576,7 @@ export function AudioPanel({
             </div>
           ) : (
             <div className="text-xs text-ink-400 mt-2">
-              Music auto-loops to cover the full video and ducks under the voiceover.
+              Music repeats to fill the whole video and gets quieter when someone speaks.
             </div>
           )}
         </div>

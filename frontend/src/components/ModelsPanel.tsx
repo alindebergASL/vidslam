@@ -254,7 +254,7 @@ export function ModelsPanel() {
             {active?.provider === "mock" && active.model && !active.model.startsWith("mock/") && (
               <p className="text-xs text-amber-200 mt-2">
                 Chosen, but mocked: MOCK_PROVIDERS is on or this provider&apos;s key isn&apos;t set (see{" "}
-                <a href="#keys" className="tap underline">
+                <a href="#keys" className="underline py-3">
                   Settings → API keys
                 </a>
                 ).
@@ -286,7 +286,7 @@ export function ModelsPanel() {
             <p className="text-xs text-ink-400 mb-2">
               {hiddenOff.count} model{hiddenOff.count === 1 ? "" : "s"} hidden: {hiddenOff.providers.join(", ")}{" "}
               {hiddenOff.providers.length === 1 ? "is" : "are"} switched off in{" "}
-              <a href="#keys" className="tap underline">
+              <a href="#keys" className="underline py-3">
                 Settings → API keys
               </a>
               .

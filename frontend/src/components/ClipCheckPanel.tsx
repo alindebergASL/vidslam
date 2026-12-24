@@ -64,7 +64,7 @@ export function ClipCheckPanel() {
           {!s.available && (
             <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-200">
               Clips aren&apos;t checked: add an OpenRouter key in{" "}
-              <a href="#keys" className="tap underline">
+              <a href="#keys" className="underline py-3">
                 Settings → API keys
               </a>
               .

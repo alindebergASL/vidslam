@@ -129,12 +129,12 @@ export function isBusy(status: string | null | undefined): boolean {
 export function storyStatusLabel(status: string, task?: string | null): string {
   if (status === "scripting") return task === "enhance" ? "Rewriting" : "Writing";
   if (status === "generating")
-    return task === "preview" ? "Making a preview" : task === "regenerate" ? "Making a take" : "Generating voices";
+    return task === "preview" ? "Making a preview" : task === "regenerate" ? "Making a take" : "Making the voices";
   return (
     {
       draft: "Draft",
       ready: "Script ready",
-      generating: "Generating",
+      generating: "Making the voices",
       rendering: "Making the audio",
       completed: "Finished",
       failed: "Stopped",
@@ -223,7 +223,7 @@ export function ScriptLine({ line, n, warn }: { line: string; n: number; warn?: 
     } else body = inline(line, `l${n}`);
   }
   return (
-    <div className={clsx("flex gap-3", warn && "bg-amber-500/10")} title={warn}>
+    <div className={clsx("flex gap-3 scroll-mt-32 md:scroll-mt-20", warn && "bg-amber-500/10")} title={warn}>
       <span className="w-10 shrink-0 select-none text-right text-ink-400">{n}</span>
       <span className="whitespace-pre-wrap break-words min-w-0">{body || " "}</span>
     </div>

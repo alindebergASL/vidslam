@@ -36,12 +36,16 @@ export default function CastPage() {
 }
 
 function CastInner() {
-  const [tab, setTab] = useState<Tab>("characters");
+  // AuthGate only shows this page in the browser, so window is there.
+  const [linked] = useState(() => new URLSearchParams(window.location.search));
+  const [tab, setTab] = useState<Tab>(
+    ({ scene: "scenes", style: "styles", object: "objects" } as Record<string, Tab>)[linked.get("filter") ?? ""] ?? "characters"
+  );
   const [avatars, setAvatars] = useState<Avatar[]>([]);
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [creating, setCreating] = useState(false);
-  const [openId, setOpenId] = useState<number | null>(null);
+  const [openId, setOpenId] = useState<number | null>(Number(linked.get("avatar")) || null);
   const [openKind, setOpenKind] = useState<"avatar" | "ingredient">("avatar");
   const [loaded, setLoaded] = useState(false);
   const [query, setQuery] = useState("");
@@ -322,7 +326,7 @@ function CreateModal({
   const [creating, setCreating] = useState(false);
   return (
     <div className="fixed inset-0 z-30 bg-black/60 flex items-center justify-center p-4">
-      <div className="card w-full max-w-md p-6 space-y-4">
+      <div className="card w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto p-6 space-y-4">
         <div className="text-lg font-semibold">
           New {kind === "avatar" ? "character" : iKind}
         </div>

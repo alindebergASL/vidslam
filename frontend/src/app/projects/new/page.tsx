@@ -106,6 +106,8 @@ function Inner() {
   const [primary, setPrimary] = useState<number | null>(null);
   const [brandKits, setBrandKits] = useState<BrandKit[]>([]);
   const [brandKitId, setBrandKitId] = useState<number | null>(null);
+  // The closing line that came from a kit, to tell it from one you typed.
+  const [kitCta, setKitCta] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -181,6 +183,15 @@ function Inner() {
         },
       ];
     });
+  };
+
+  // A kit brings its closing line, but never over one you typed.
+  const pickBrandKit = (id: number | null) => {
+    setBrandKitId(id);
+    if (cta.trim() && cta !== kitCta) return;
+    const line = brandKits.find((b) => b.id === id)?.default_cta_text ?? "";
+    setCta(line);
+    setKitCta(line);
   };
 
   const submit = async () => {
@@ -488,7 +499,7 @@ function Inner() {
               id="new-project-brand"
               className="input"
               value={brandKitId ?? ""}
-              onChange={(e) => setBrandKitId(e.target.value ? Number(e.target.value) : null)}
+              onChange={(e) => pickBrandKit(e.target.value ? Number(e.target.value) : null)}
             >
               <option value="">None</option>
               {brandKits.map((b) => (
@@ -498,13 +509,22 @@ function Inner() {
               ))}
             </select>
           )}
+          {brandKitId !== null && (
+            <p className="mt-2 text-xs text-ink-400" role="status">
+              {cta.trim() && cta === kitCta
+                ? `The closing line above comes from this kit: “${cta}”. Change or clear it if you like.`
+                : cta.trim()
+                ? "Your own closing line above is kept."
+                : "The closing line above is empty, so there is no closing screen and the logo isn't shown."}
+            </p>
+          )}
         </div>
 
         {error && <div role="alert" className="text-sm text-accent">{error}</div>}
 
         <div className="flex justify-end">
           <button className="btn-primary" disabled={submitting} onClick={submit}>
-            {submitting ? "Creating…" : "Create and plan the video →"}
+            {submitting ? "Creating…" : "Create and plan the video (about $0.01) →"}
           </button>
         </div>
       </div>

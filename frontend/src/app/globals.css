@@ -95,7 +95,7 @@
   }
   /* A finger needs more room than a mouse. Labels made of a chip don't. */
   @media (pointer: coarse) {
-    &:is(button, a, label) {
+    &:is(button, a, label, select) {
       min-height: 2.5rem;
     }
   }
@@ -130,10 +130,18 @@
   /* Primary = the signature gradient. Dark text keeps >7:1 contrast on both
      gradient stops (iris and accent are both bright). */
   @apply btn grad text-ink-950 hover:brightness-110 shadow-glow-pink;
+  /* Switched off: plainly not a button to press, but still readable. */
+  &:disabled {
+    background-image: none;
+    @apply bg-ink-700 text-ink-300 shadow-none brightness-100 opacity-100;
+  }
 }
 
 @utility btn-ghost {
   @apply btn bg-ink-800/70 border border-ink-700 hover:border-ink-500 hover:bg-ink-700 text-ink-100;
+  &:disabled {
+    @apply border-ink-800 bg-ink-900/70 text-ink-400 opacity-100;
+  }
 }
 
 @utility card {

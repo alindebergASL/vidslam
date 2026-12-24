@@ -166,7 +166,7 @@ def test_plan_and_cost_scale_with_variations():
     assert video(est)["cost"] == pytest.approx(video(base)["cost"] * 3)
     assert "× 3 variations" in video(est)["item"]
     est_dn = ambient.estimate_ambient_cost(_cfg(variety="day_night", variations=3))
-    assert any(ln["item"].startswith("Anchor stills for Dusk, Night") and ln["qty"] == 2
+    assert any(ln["item"].startswith("Pictures for Dusk, Night") and ln["qty"] == 2
                for ln in est_dn["lines"])
 
 
@@ -259,7 +259,7 @@ def test_first_frame_only_models_share_a_start_still(auth_client, monkeypatch):
     assert not plan.anchored and plan.first_frame_still
     assert plan.provider_calls == len(plan.segments) * 3 + 1
     est = ambient.estimate_ambient_cost(_cfg(variety="takes", variations=3))
-    assert any(ln["item"] == "Shared first frame (image)" for ln in est["lines"])
+    assert any(ln["item"] == "Scene picture (shared by every clip)" for ln in est["lines"])
     # One loop on the same model stays as it was: no still.
     assert not ambient.plan_loop(_cfg()).first_frame_still
 

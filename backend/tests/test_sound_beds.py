@@ -746,7 +746,7 @@ def test_a_new_music_model_or_length_makes_the_music_again(auth_client, calls, m
     if change == "model":
         assert any(line["item"].startswith("Ambience beds (2") for line in est["lines"]), est
     r = auth_client.post(f"/api/sound/stories/{sid}/render", json={})
-    assert r.status_code == 409 and "the story's music: changed since it was made: Generate" in r.json()["detail"]
+    assert r.status_code == 409 and "the story's music: changed since it was made" in r.json()["detail"]
     calls_before = len(music["calls"])
     _generate(auth_client, sid)
     assert _story(auth_client, sid)["status"] == "ready" and len(music["calls"]) == calls_before + 1
@@ -767,7 +767,7 @@ def test_a_missing_or_outdated_bed_or_music_take_blocks_the_render(auth_client, 
     settings = {"style": "cozy", "sfx_density": "medium", "music_prompt": "soft strings"}
     assert auth_client.patch(f"/api/sound/stories/{sid}", json={"settings": settings}).status_code == 200
     r = auth_client.post(f"/api/sound/stories/{sid}/render", json={})
-    assert r.status_code == 409 and "the story's music: changed since it was made: Generate" in r.json()["detail"]
+    assert r.status_code == 409 and "the story's music: changed since it was made" in r.json()["detail"]
     est = auth_client.get(f"/api/sound/stories/{sid}/render/estimate").json()
     assert [b["kind"] for b in est["blockers"]] == ["music"]
     _generate(auth_client, sid)
@@ -775,7 +775,7 @@ def test_a_missing_or_outdated_bed_or_music_take_blocks_the_render(auth_client, 
     bed = next(r for r in _clip_rows(sid, "bed") if r.selected)
     Path(bed.path).unlink()
     r = auth_client.post(f"/api/sound/stories/{sid}/render", json={})
-    assert r.status_code == 409 and "(background bed): missing: Generate" in r.json()["detail"], r.text
+    assert r.status_code == 409 and "(background bed): not made yet" in r.json()["detail"], r.text
     assert _rows(sid) == []
     # Beds switched on after a Generate without them: missing until made.
     off = _made(auth_client, BEDS, beds=False)

@@ -351,7 +351,7 @@ def _refuse_reroll_while_composing(db: Session, project: models.VideoProject) ->
     statuses = {st for (st,) in db.query(R.status).filter(R.project_id == project.id)}
     composing = bool(statuses & {"rendering", "composing"})
     if composing or (project.status == "generating" and "generating_shots" not in statuses):
-        raise HTTPException(409, "This video is being put together. Re-roll the shot when it's done.")
+        raise HTTPException(409, "This video is being put together. Make the new clip when it's done.")
 
 
 @router.post("/projects/{project_id}/cancel")
@@ -604,12 +604,12 @@ def _refuse_stale_voice_reroll(db: Session, project: models.VideoProject, shots:
     orders = ", ".join(str(s.shot_order) for s in sorted(blocked, key=lambda s: s.shot_order))
     one = len(blocked) == 1
     if current_voiceover_made(db, project):
-        why = ("The new voiceover is made, but re-composing now would put it under lip-synced clips "
-               "still cut from the old one, so the video would be out of step. Re-roll "
-               f"{'it' if one else 'them'} together, or use Generate video: it makes "
+        why = ("The new voiceover is made, but putting the video together now would put it under lip-synced clips "
+               "still cut from the old one, so the video would be out of step. Make "
+               f"{'it' if one else 'them'} again together, or use Generate video: it makes "
                f"{'this clip' if one else 'these clips'} with the new voiceover.")
     else:
-        why = ("A re-roll would use the old voiceover and be paid for twice. Use Generate video: it "
+        why = ("A new clip would use the old voiceover and be paid for twice. Use Generate video: it "
                f"makes the new voiceover and {'this clip' if one else 'these clips'} together.")
     raise HTTPException(
         409,

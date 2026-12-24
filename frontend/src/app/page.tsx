@@ -203,9 +203,14 @@ function Dashboard() {
       <section className="mb-10">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-lg font-medium">Recent projects</h2>
-          <Link href="/projects" className="tap text-sm text-ink-300 hover:text-ink-100">
-            View all →
-          </Link>
+          <div className="flex gap-5">
+            <Link href="/sound" className="tap text-sm text-ink-300 hover:text-ink-100">
+              Your stories →
+            </Link>
+            <Link href="/projects" className="tap text-sm text-ink-300 hover:text-ink-100">
+              View all →
+            </Link>
+          </div>
         </div>
         {projects.length === 0 ? (
           loaded && (
@@ -289,7 +294,10 @@ function Dashboard() {
               );
             })()}
             <Link href="/settings#models" className="tap text-ink-300 hover:text-ink-100">
-              Models &amp; keys →
+              Models →
+            </Link>
+            <Link href="/settings#keys" className="tap text-ink-300 hover:text-ink-100">
+              API keys →
             </Link>
             <button
               className="btn-ghost text-xs ml-auto"

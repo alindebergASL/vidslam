@@ -378,7 +378,7 @@ def write(story_id: int, body: Optional[WriteIn] = None, db: Session = Depends(g
         raise HTTPException(422, "Write a premise first.")
     has_lines = bool(sound_studio.parse_story(story).speech())
     if has_lines and not (body and body.replace):
-        raise HTTPException(409, "This story already has a script; use Enhance, or write it again from scratch.")
+        raise HTTPException(409, "This story already has a script. Use Rewrite with AI, or Write again.")
     _checked(sound_studio.check_premise, story.title or "", story.premise or "")
     _require_writer()
     price = sound_studio.write_estimate(story.target_minutes or 10)
@@ -445,7 +445,7 @@ def enhance(story_id: int, body: EnhanceIn, db: Session = Depends(get_db)) -> Re
     if body.scope == "selection" and body.text is not None and body.text != text:
         raise HTTPException(409, "The selection doesn't match the saved script; save first.")
     if not text.strip():
-        raise HTTPException(422, "There is nothing to enhance there.")
+        raise HTTPException(422, "There is nothing to rewrite there.")
     cap = sound_studio.max_minutes()
     minutes = body.minutes
     if minutes is not None and minutes > cap:
@@ -728,7 +728,7 @@ def render(story_id: int, body: Optional[RenderIn] = None, db: Session = Depends
     _not_in_flight(story)
     doc, clips, rows, bad = audio_mix.plan_render(db, story)
     if not clips:
-        raise HTTPException(409, "There is nothing to render: the script has no lines or sound effects.")
+        raise HTTPException(409, "The script is empty. Write it first, then make the audio.")
     if bad:
         raise HTTPException(409, audio_mix.blocked_message(bad))
     if not audio_mix.clean_ok(story, clips):

@@ -340,7 +340,7 @@ function Inner() {
               </Link>
             )}
             {story && project.story_id && (
-              <Link href={editHref} className="btn-ghost">
+              <Link href={`/sound/stories/${project.story_id}?step=video`} className="btn-ghost">
                 Change its pictures
               </Link>
             )}

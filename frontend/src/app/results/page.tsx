@@ -243,7 +243,7 @@ function Inner() {
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h2 id="per-video" className="text-base font-medium">Every video</h2>
               {/* Phones and tablets have no column headers to click, so sorting lives here. */}
-              <label className="lg:hidden flex items-center gap-2 text-sm">
+              <label className="xl:hidden flex items-center gap-2 text-sm">
                 <span className="text-ink-300">Sort</span>
                 <select
                   className="input py-1.5 w-auto"
@@ -265,12 +265,12 @@ function Inner() {
               </label>
             </div>
             <p className="text-xs text-ink-400 mb-2">
-              Cost is what this video cost to make (whole project). For another opening made in the hook lab it
+              Cost is what this video cost to make (whole project). For another opening of a video it
               is only what that opening cost. “~$” means some of it is an estimate.
             </p>
 
             {/* Wide screens: a table */}
-            <div className="hidden lg:block card overflow-x-auto">
+            <div className="hidden xl:block card overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-ink-800 text-xs uppercase tracking-wider text-ink-400">
@@ -281,7 +281,7 @@ function Inner() {
                           key={c.key}
                           scope="col"
                           aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}
-                          className={clsx("px-3 py-2 font-normal whitespace-nowrap", c.numeric ? "text-right" : "text-left")}
+                          className={clsx("px-2 py-2 font-normal whitespace-nowrap", c.numeric ? "text-right" : "text-left")}
                         >
                           <button
                             type="button"
@@ -300,22 +300,22 @@ function Inner() {
                 <tbody className="divide-y divide-ink-800">
                   {rows.map((r) => (
                     <tr key={r.publish_job_id} className="align-middle">
-                      <td className="px-3 py-2 max-w-[18rem]">
+                      <td className="px-2 py-2 max-w-[18rem]">
                         <VideoCell r={r} />
                       </td>
-                      <td className="px-3 py-2 whitespace-nowrap text-ink-300">{fmtLocal(r.published_at, false)}</td>
-                      <td className="px-3 py-2 text-right tabular-nums text-ink-300">{r.age_days}d</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{fmtNum(r.views)}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{fmtNum(r.likes)}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{fmtNum(r.comments)}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{fmtRate(r.views_per_day)}</td>
-                      <td className="px-3 py-2 text-right tabular-nums" title={costHint(r)}>
+                      <td className="px-2 py-2 whitespace-nowrap text-ink-300">{fmtLocal(r.published_at, false)}</td>
+                      <td className="px-2 py-2 text-right tabular-nums text-ink-300">{r.age_days}d</td>
+                      <td className="px-2 py-2 text-right tabular-nums">{fmtNum(r.views)}</td>
+                      <td className="px-2 py-2 text-right tabular-nums">{fmtNum(r.likes)}</td>
+                      <td className="px-2 py-2 text-right tabular-nums">{fmtNum(r.comments)}</td>
+                      <td className="px-2 py-2 text-right tabular-nums">{fmtRate(r.views_per_day)}</td>
+                      <td className="px-2 py-2 text-right tabular-nums" title={costHint(r)}>
                         {fmtMoney(r.cost_usd, r.cost_is_estimate)}
                       </td>
-                      <td className="px-3 py-2 text-right tabular-nums">
+                      <td className="px-2 py-2 text-right tabular-nums">
                         {fmtMoney(r.cost_per_1k_views, r.cost_is_estimate && r.cost_per_1k_views != null)}
                       </td>
-                      <td className="px-3 py-2 text-right">
+                      <td className="px-2 py-2 text-right">
                         <Trend r={r} />
                       </td>
                     </tr>
@@ -325,7 +325,7 @@ function Inner() {
             </div>
 
             {/* Phones and tablets: stacked rows */}
-            <ul className="lg:hidden space-y-2" aria-label="Every video">
+            <ul className="xl:hidden space-y-2" aria-label="Every video">
               {rows.map((r) => (
                 <li key={r.publish_job_id} className="card p-3">
                   <VideoCell r={r} />

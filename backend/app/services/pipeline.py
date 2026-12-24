@@ -1802,11 +1802,11 @@ def voiceover_fit(project: models.VideoProject, audio_seconds: float,
     after = ("Fits after Generate video" if out["fit"] == "fits"
              else f"After Generate video the voiceover is {out['fit_text']}")
     if re["cut_seconds"] > 0:
-        now = f"a Re-compose with the current clips cuts the last {re['cut_seconds']:g} s of the voice"
+        now = f"putting it together again with the current clips cuts the last {re['cut_seconds']:g} s of the voice"
     elif re["fit"] == "fits":
-        now = "a Re-compose with the current clips fits"
+        now = "putting it together again with the current clips fits"
     else:
-        now = f"with a Re-compose of the current clips it is {re['fit_text']}"
+        now = f"put together again with the current clips it is {re['fit_text']}"
     out.update(recompose_fit=re["fit"], recompose_fit_text=re["fit_text"],
                recompose_video_seconds=re["video_seconds"], recompose_cut_seconds=re["cut_seconds"],
                recompose_note=f"{after}; {now}.")

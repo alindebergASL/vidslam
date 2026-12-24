@@ -301,7 +301,7 @@ def test_the_fit_says_what_a_recompose_with_a_stale_clip_does(auth_client, tmp_p
         expected_cut = planned - (again + cap)
         assert expected_cut > 1.0
         assert fit["recompose_cut_seconds"] == pytest.approx(expected_cut, abs=0.15)
-        assert fit["recompose_note"].startswith("Fits after Generate video; a Re-compose with the current clips cuts")
+        assert fit["recompose_note"].startswith("Fits after Generate video; putting it together again with the current clips cuts")
         # When a Re-compose would play a different recording (an older
         # voiceover the lip-synced clips still follow), nothing is predicted.
         real = pipeline._recompose_voiceover

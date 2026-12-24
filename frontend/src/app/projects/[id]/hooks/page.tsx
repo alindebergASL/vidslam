@@ -107,7 +107,7 @@ function Inner() {
       setLab(l);
       setError(null);
     } catch (e) {
-      setError(errorText(e, "Couldn't load the hook lab"));
+      setError(errorText(e, "Couldn't load the openings"));
     }
   }, [projectId, router]);
   useEffect(() => {
@@ -1264,7 +1264,7 @@ function Compare({
   const archive = async (v: HookVariant) => {
     try {
       await api.hookDeleteVariant(v.id);
-      toast.success(`Opening ${v.label} removed here; its video stays in the render history`);
+      toast.success(`Opening ${v.label} removed here; its video stays under Versions`);
       onChanged();
     } catch (e) {
       toast.error(errorText(e, "Couldn't remove it"));

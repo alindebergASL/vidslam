@@ -31,9 +31,9 @@ export default function SettingsPage() {
  * (#security), so links from other pages land on the right one. */
 const TABS = [
   { id: "videos", label: "Making videos", sections: ["adult", "models", "clip-check", "prompting"] },
-  { id: "spend", label: "Spending", sections: [] },
+  { id: "spend", label: "Spend", sections: [] },
   { id: "youtube", label: "YouTube", sections: [] },
-  { id: "keys", label: "Keys and sign-in", sections: ["security"] },
+  { id: "keys", label: "API keys and sign-in", sections: ["security"] },
   { id: "about", label: "About this app", sections: ["deployment", "library"] },
 ];
 
@@ -60,8 +60,21 @@ function useHashTab() {
       if (!window.history.state) window.history.replaceState(null, "", window.location.href);
       setTarget({ hash: currentHash() });
     };
+    // The router's own links to this page (the side menu, Activity) change
+    // the address without a hashchange: let the browser follow those.
+    const click = (e: MouseEvent) => {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = e.target instanceof Element ? e.target.closest<HTMLAnchorElement>("a[href]") : null;
+      if (!a || a.target || a.origin !== window.location.origin || a.pathname !== window.location.pathname) return;
+      e.preventDefault();
+      window.location.hash = a.hash || "videos";
+    };
     window.addEventListener("hashchange", open);
-    return () => window.removeEventListener("hashchange", open);
+    document.addEventListener("click", click, true);
+    return () => {
+      window.removeEventListener("hashchange", open);
+      document.removeEventListener("click", click, true);
+    };
   }, []);
 
   useEffect(() => {
@@ -269,11 +282,11 @@ function Inner() {
             <section id="library" className="card p-4 mb-6 scroll-mt-28 md:scroll-mt-16">
               <h2 className="text-lg font-medium mb-3">Library</h2>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-                <Stat label="Avatars" value={info.counts.avatars} />
-                <Stat label="Ingredients" value={info.counts.ingredients} />
+                <Stat label="Characters" value={info.counts.avatars} />
+                <Stat label="Scenes, styles and objects" value={info.counts.ingredients} />
                 <Stat label="Brand kits" value={info.counts.brand_kits} />
                 <Stat label="Projects" value={info.counts.projects} />
-                <Stat label="Renders" value={info.counts.renders} />
+                <Stat label="Video versions" value={info.counts.renders} />
               </div>
             </section>
           </>

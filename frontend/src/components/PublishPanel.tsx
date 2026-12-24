@@ -168,7 +168,7 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
           <h2 id={`pub-${renderId}`} className="text-base font-medium">Publish to YouTube</h2>
           <p className="text-xs text-ink-400 mt-0.5">
             {yt?.connected
-              ? `Uploads to ${yt.channel?.title ?? "your channel"} with the AI-content disclosure set.`
+              ? `Uploads to ${yt.channel?.title ?? "your channel"}.`
               : "To upload from here, connect a YouTube channel in Settings first."}
           </p>
         </div>
@@ -267,7 +267,7 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
             <label className="flex items-start gap-2">
               <input type="checkbox" className="accent-iris mt-1" checked={synthetic} onChange={(e) => setSynthetic(e.target.checked)} />
               <span>
-                Disclose altered or synthetic content <span className="text-ink-400 text-xs">(YouTube requires this for realistic AI-generated video)</span>
+                Tell YouTube this was made with AI <span className="text-ink-400 text-xs">(YouTube requires this for realistic AI-generated video)</span>
               </span>
             </label>
             {!synthetic && <p className="text-xs text-amber-200 ml-6">Only untick this if the video isn&apos;t realistic AI content.</p>}
@@ -347,7 +347,7 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
                   </div>
                 )}
                 {j.external_url && (
-                  <a href={j.external_url} target="_blank" rel="noreferrer" className="tap text-xs text-iris-soft hover:underline break-all">
+                  <a href={j.external_url} target="_blank" rel="noreferrer" className="tap mr-3 text-xs text-iris-soft hover:underline break-all">
                     {j.external_url}
                   </a>
                 )}

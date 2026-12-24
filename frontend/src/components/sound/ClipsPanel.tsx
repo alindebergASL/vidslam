@@ -235,7 +235,7 @@ export function ClipsPanel({
           </h2>
           <p className="text-xs text-ink-400">
             {data
-              ? madeCount === total && total ? `All ${total} clips are made` : `${madeCount} of ${total} clips made`
+              ? !total && !hasScript ? "Write the script first, then make its voices here." : madeCount === total && total ? `All ${total} clips are made` : `${madeCount} of ${total} clips made`
               : "Loading…"}
             {p.flagged ? ` · ${p.flagged} to check` : ""}
             {remaining ? (missing ? ` · left to make: ${usd(remaining.total)}` : "") : ""}
@@ -252,7 +252,7 @@ export function ClipsPanel({
               Resume{remaining ? ` (${usd(remaining.total)})` : ""}
             </button>
           )}
-          {!generating && !p.can_resume && !(remaining && !missing && !stale) && (
+          {!generating && !p.can_resume && hasScript && !(remaining && !missing && !stale) && (
             <button
               type="button"
               className="btn-primary"

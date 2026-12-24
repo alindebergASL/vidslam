@@ -53,7 +53,7 @@ export async function askBeforeDiscard<T>(
   action: string,
   fn: (discardLoop: boolean) => Promise<T>
 ): Promise<T | null> {
-  const after = "You will need to generate the loop again. Continue?";
+  const after = "You will need to make the loop again. Continue?";
   if (discards && scene.loop_at_stake) {
     return window.confirm(`${action} discards ${loopAtStakeText(scene)}. ${after}`) ? fn(true) : null;
   }
@@ -68,9 +68,9 @@ export async function askBeforeDiscard<T>(
 
 export function sceneStatusLabel(s: AmbientScene): string {
   if (s.status === "generating") {
-    return s.loop_status === "completed" ? "Rendering…" : "Generating loop…";
+    return s.loop_status === "completed" ? "Making the video…" : "Making the loop…";
   }
-  if (s.status === "completed") return "Rendered";
+  if (s.status === "completed") return "Finished";
   if (s.status === "planned") return "Loop ready";
   if (s.status === "failed") return "Failed";
   if (s.status === "cancelled") return "Cancelled";
@@ -186,46 +186,80 @@ export function ChipRow<T extends string | number>({
   );
 }
 
-const fmtSec = (n: number) => `${n % 1 ? n.toFixed(1) : n.toFixed(0)}s`;
+/** 27 → "27 seconds", 1.5 → "1.5 seconds". */
+export const secondsText = (n: number) => `${Number(n.toFixed(1))} second${Number(n.toFixed(1)) === 1 ? "" : "s"}`;
+
+/** 3600 → "1 hour", 5400 → "1 hour 30 minutes", 81 → "1 minute 21 seconds". */
+export function durationText(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const part = (n: number, unit: string) => (n ? `${n} ${unit}${n === 1 ? "" : "s"}` : "");
+  return (
+    [part(Math.floor(s / 3600), "hour"), part(Math.floor((s % 3600) / 60), "minute"), part(s % 60, "second")]
+      .filter(Boolean)
+      .join(" ") || "0 seconds"
+  );
+}
+
+/** "27 seconds of video, played 134 times = 1 hour". */
+export function loopSentence(plan: LoopPlan, total: number): string {
+  const unit = secondsText(plan.unit_seconds);
+  const k = plan.variants ?? 1;
+  if (k > 1) {
+    return (plan.repeat_every_seconds ?? 0) > plan.unit_seconds
+      ? `${k} clips of ${unit}, played in turn for ${durationText(total)}`
+      : `${k} clips of ${unit}, each repeated for about ${durationText(total / k)} = ${durationText(total)}`;
+  }
+  const times = plan.repeats === 1 ? "once" : `${plan.repeats} times`;
+  return `${unit} of video, played ${times} = ${durationText(total)}`;
+}
+
+/** "16:9 wide": the shapes a scene can have, as New project names them. */
+export const shapeText = (aspect: string) =>
+  ({ "16:9": "16:9 wide", "9:16": "9:16 upright", "1:1": "1:1 square" } as Record<string, string>)[aspect] ?? aspect;
 
 /** How the loop's join reads, for a badge: label, tone and a sentence. Null
- *  when there's nothing measured to say (not measured yet; Still + drift). */
+ *  when there's nothing measured to say (not measured yet; a slow-moving picture). */
 export function seamVerdictView(
   t: SeamTreatment | null | undefined
 ): { label: string; tone: "good" | "warn" | "bad"; title: string } | null {
   if (!t || t.basis !== "measured" || !t.verdict) return null;
-  const blend = fmtSec(t.blend_seconds);
+  const smoothed = t.blend_seconds > 0;
+  const over = `smoothed over ${secondsText(t.blend_seconds)}`;
+  const size = `(${t.ratio ?? "?"} times the usual change from one frame to the next)`;
   if (t.loop_point) {
-    const what = t.verdict === "seamless" ? "joins seamlessly" : t.verdict === "slight_jump" ? "jumps slightly" : "still jumps";
-    const label =
-      t.verdict === "seamless" ? "Seamless loop point" : t.verdict === "slight_jump" ? `Loop point · ${blend} blend` : "Loop point jumps";
+    const how =
+      t.verdict === "seamless" ? "repeats smoothly" : `${t.verdict === "slight_jump" ? "jumps slightly" : "still jumps"} ${size}`;
     return {
-      label,
+      label: t.verdict === "seamless" ? "Repeats smoothly" : t.verdict === "slight_jump" ? "Slight jump" : "Loop jumps",
       tone: t.verdict === "seamless" ? "good" : t.covers ? "warn" : "bad",
-      title: `The render loops the stretch of the clip that joins best; it ${what} (${t.ratio ?? "?"}× a normal frame step), blended over ${blend}.`,
+      title: `The video repeats the part of the clip that fits best; it ${how}${smoothed ? `, ${over}` : ""}.`,
     };
   }
   if (t.verdict === "seamless") {
-    return { label: "Seamless join", tone: "good", title: `The join measured seamless; the render blends ${blend} as a hedge.` };
+    return {
+      label: "Repeats smoothly",
+      tone: "good",
+      title: `The end and the start meet smoothly${smoothed ? `; they are still ${over}, to be safe` : ""}.`,
+    };
   }
   if (t.verdict === "slight_jump") {
     return {
-      label: `Slight jump · ${blend} blend`,
+      label: smoothed ? "Slight jump, smoothed" : "Slight jump",
       tone: "warn",
-      title: `The raw clip jumps slightly at the join (${t.ratio ?? "?"}× a normal frame step); the render blends it over ${blend}.`,
+      title: `The clip jumps slightly where it starts again ${size}${smoothed ? `; the full video has it ${over}` : ""}.`,
     };
   }
   if (t.verdict === "snap") {
     return {
       label: "Loop jumps at the end",
       tone: "bad",
-      title: "The clip jumps to its last frame in the final frames; a blend over that tail would show two pictures at once.",
+      title: "The clip jumps to its last frame at the very end; smoothing that would show two pictures at once.",
     };
   }
   return {
-    label: t.covers ? `Visible jump · ${blend} blend` : "Loop jumps",
+    label: t.covers ? "Jump, smoothed" : "Loop jumps",
     tone: t.covers ? "warn" : "bad",
-    title: `The raw clip jumps visibly at the join (${t.ratio ?? "?"}× a normal frame step); a ${blend} blend won't hide it.`,
+    title: `The clip jumps visibly where it starts again ${size}; ${smoothed ? `being ${over} won't hide it` : "nothing smooths it"}.`,
   };
 }
 
@@ -244,33 +278,34 @@ export function seamBlendFor(cfg: AmbientConfig, treatment: SeamTreatment | null
   return Math.max(user, 2.0);
 }
 
-/** One line under a crossfade slider: what the render will actually blend. */
+/** One line under the smoothing slider: what the full video will actually do. */
 export function seamBlendHint(cfg: AmbientConfig, treatment: SeamTreatment | null | undefined): string {
-  if (cfg.source === "image_drift") return "Not needed: the drift is periodic and already seamless.";
+  if (cfg.source === "image_drift") return "Not needed: a slow-moving picture already repeats smoothly.";
   const blend = seamBlendFor(cfg, treatment);
+  const does = blend > 0 ? `smooths it over ${secondsText(blend)}` : "doesn't smooth it";
   const measured = treatment?.basis === "measured" && treatment.verdict;
   if (!measured) {
     return cfg.seam_mode === "blend"
-      ? `The render blends ${fmtSec(blend)} at the join.`
-      : `The render blends ${fmtSec(blend)} at the join until the clip is measured; a jumping join gets a longer blend.`;
+      ? `The full video ${does}.`
+      : `The full video ${does}, until the loop is made and checked; a loop that jumps gets longer smoothing.`;
   }
   const what =
     treatment!.verdict === "seamless"
-      ? "seamless"
+      ? "repeats smoothly"
       : treatment!.verdict === "slight_jump"
-        ? "a slight jump"
+        ? "jumps slightly"
         : treatment!.verdict === "snap"
-          ? "a jump at the very end"
-          : "a visible jump";
+          ? "jumps at the very end"
+          : "jumps visibly";
   if (treatment!.loop_point) {
     return cfg.seam_mode === "blend"
-      ? `The render loops the found loop point and blends ${fmtSec(blend)}, as set (within the room around it).`
-      : `The found loop point's join measured ${what}; the render blends ${fmtSec(blend)}.`;
+      ? `The full video repeats the best part of the clip and ${does}, as you set it (or as far as the clip allows).`
+      : `The best part of the clip ${what}; the full video ${does}.`;
   }
-  if (cfg.seam_mode === "blend") return `The join measured ${what}; the render blends ${fmtSec(blend)}, as set.`;
+  if (cfg.seam_mode === "blend") return `The loop ${what}; the full video ${does}, as you set it.`;
   return blend === cfg.crossfade_seconds
-    ? `The join measured ${what}; the render blends ${fmtSec(blend)}.`
-    : `The join measured ${what}, so the render blends ${fmtSec(blend)} (not ${fmtSec(cfg.crossfade_seconds)}).`;
+    ? `The loop ${what}; the full video ${does}.`
+    : `The loop ${what}, so the full video ${does} (not ${secondsText(cfg.crossfade_seconds)}).`;
 }
 
 const SEAM_TONE = {
@@ -293,21 +328,29 @@ export function SeamBadge({ treatment, className }: { treatment: SeamTreatment |
   );
 }
 
+/** Plan notes that start with this are for Technical details; every other
+ *  note is a warning or a limit and stays in view (services.ambient.HOW_NOTE). */
+const HOW_NOTE = "How it's made: ";
+
 /**
- * The loop recipe from the server's plan: which clips the model will make,
- * how they join, and how many times the seamless unit tiles. Shown in the
- * builder (live, from the cost estimate) and on the scene page.
+ * What the scene does, from the server's plan: "27 seconds of video, played
+ * 134 times = 1 hour", with any warnings. How the loop is put together sits
+ * in a closed Technical details. Shown in the builder (live, from the cost
+ * estimate) and on the scene page (compact: the sentence only; detailsOnly:
+ * everything but the sentence).
  */
 export function PlanSummary({
   plan,
   total,
   compact = false,
+  detailsOnly = false,
   treatment,
 }: {
   plan: LoopPlan | null | undefined;
   total: number;
   compact?: boolean;
-  /** The scene's seam treatment: once the join is measured, its verdict replaces the planned pill. */
+  detailsOnly?: boolean;
+  /** The scene's seam treatment: once the join is measured, its verdict replaces the planned one. */
   treatment?: SeamTreatment | null;
 }) {
   if (!plan) {
@@ -315,74 +358,60 @@ export function PlanSummary({
   }
   const drift = plan.strategy === "drift";
   const measured = seamVerdictView(treatment);
+  const k = plan.variants ?? 1;
+  const inView = plan.notes.filter((n) => !n.startsWith(HOW_NOTE));
+  const how = [
+    `${drift ? "Slow-moving picture" : plan.segments.length > 1 ? "Clips" : "Clip"}: ${plan.segments
+      .map((s) => `${s} s`)
+      .join(" + ")}${k > 1 ? `, for each of ${k} variations` : ""}.`,
+    drift
+      ? "It ends exactly where it starts, so there is nothing to smooth."
+      : measured
+        ? measured.title
+        : plan.seam_crossfade > 0
+          ? `Where the loop starts again it is smoothed over ${secondsText(plan.seam_crossfade)}, until the clip is made and checked.`
+          : "Nothing smooths the place where the loop starts again.",
+    ...(drift
+      ? []
+      : [
+          `This video model makes clips of up to ${plan.max_clip_seconds} seconds${plan.caps_known ? "" : " (assumed)"}.`,
+        ]),
+    `Pictures and clips to make: up to ${plan.provider_calls}.`,
+    ...plan.notes.filter((n) => n.startsWith(HOW_NOTE)).map((n) => n.slice(HOW_NOTE.length)),
+  ];
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-center gap-1.5" aria-label="Loop clips">
-        {plan.anchored && (
-          <span className="chip text-xs py-0.5 px-2 border-iris/40 text-iris-soft" title="Anchor still: first frame of clip 1 and last frame of the final clip">
-            ◎ anchor
-          </span>
-        )}
-        {plan.segments.map((s, i) => (
-          <span key={i} className="inline-flex items-center gap-1.5">
-            {i > 0 && <span className="text-ink-400 text-xs" aria-hidden>+</span>}
-            <span className="rounded-md border border-ink-600 bg-ink-800 px-2 py-0.5 text-xs font-medium tabular-nums">
-              {drift ? `still · ${s}s` : `${s}s`}
-            </span>
-          </span>
-        ))}
-        <span className="text-ink-400 text-xs">→</span>
-        <span className="text-xs text-ink-200">
-          {fmtSec(plan.unit_seconds)} unit × <span className="text-grad font-semibold">{plan.repeats}</span> ={" "}
-          {fmtDuration(total)}
-        </span>
-      </div>
-      {(plan.variants ?? 1) > 1 && (
-        <div className="text-xs text-ink-200">
-          <span className="text-grad font-semibold">{plan.variants}</span> variations
-          {plan.variant_labels?.length ? ` (${plan.variant_labels.join(" → ")})` : ""}
-          {plan.repeat_every_seconds && plan.repeat_every_seconds > plan.unit_seconds
-            ? ` · the picture repeats every ${fmtDuration(Math.round(plan.repeat_every_seconds))}`
-            : ""}
-        </div>
-      )}
-      {!compact && (
-        <div className="flex flex-wrap gap-1.5 text-xs">
-          {measured ? (
-            <span className={clsx("rounded-full border px-2 py-0.5", SEAM_TONE[measured.tone])} title={measured.title}>
-              {measured.label}
-            </span>
-          ) : (
-            <span
-              className={clsx(
-                "rounded-full border px-2 py-0.5",
-                drift
-                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
-                  : "border-amber-500/40 bg-amber-500/10 text-amber-200"
-              )}
-              title={drift ? undefined : "The join is measured once the clip is made, and the blend is sized to it."}
-            >
-              {drift
-                ? "Seamless by construction"
-                : `${plan.closed ? "Closed loop" : "Open loop"} · ${fmtSec(plan.seam_crossfade)} blend until measured`}
-            </span>
+      {!detailsOnly && (
+        <>
+          <p className="text-sm text-ink-100">{loopSentence(plan, total)}</p>
+          {k > 1 && (
+            <p className="text-xs text-ink-300">
+              {plan.variant_labels?.length ? `${plan.variant_labels.join(" → ")}. ` : ""}
+              {plan.repeat_every_seconds && plan.repeat_every_seconds > plan.unit_seconds
+                ? `The picture repeats every ${durationText(plan.repeat_every_seconds)}.`
+                : ""}
+            </p>
           )}
-          {!drift && (
-            <span className="rounded-full border border-ink-600 px-2 py-0.5 text-ink-300">
-              model max {plan.max_clip_seconds}s{plan.caps_known ? "" : " (assumed)"}
-            </span>
-          )}
-          <span className="rounded-full border border-ink-600 px-2 py-0.5 text-ink-300">
-            {plan.provider_calls} provider call{plan.provider_calls === 1 ? "" : "s"}
-          </span>
-        </div>
+        </>
       )}
-      {!compact && plan.notes.length > 0 && (
-        <ul className="text-xs text-ink-400 space-y-0.5">
-          {plan.notes.map((n) => (
-            <li key={n}>· {n}</li>
+      {!compact && inView.length > 0 && (
+        <ul className="text-xs text-ink-300 space-y-1">
+          {inView.map((n) => (
+            <li key={n}>{n}</li>
           ))}
         </ul>
+      )}
+      {!compact && (
+        <details className="text-xs text-ink-400">
+          <summary className="w-fit cursor-pointer text-ink-300 hover:text-ink-100 pointer-coarse:py-3">
+            Technical details
+          </summary>
+          <ul className="mt-1.5 space-y-1">
+            {how.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+        </details>
       )}
     </div>
   );
@@ -395,7 +424,7 @@ export function previewSrc(preset?: ScenePreset | null): string | null {
 }
 
 export const MUSIC_LENGTHS: { secs: number; label: string }[] = [
-  { secs: 0, label: "Auto (~1 min)" },
+  { secs: 0, label: "Auto (about 1 min)" },
   { secs: 180, label: "3 min" },
   { secs: 600, label: "10 min" },
   { secs: 1200, label: "20 min" },
@@ -518,7 +547,7 @@ const VARIETY: { id: AmbientConfig["variety"]; label: string; desc: string }[] =
   {
     id: "day_night",
     label: "Day to night",
-    desc: "The same place as the light changes, from day into night, with a slow dissolve.",
+    desc: "The same place as the light changes, from day into night, slowly fading from one to the next.",
   },
 ];
 
@@ -559,8 +588,8 @@ export function VarietyControls({
           />
           <p className="text-xs text-ink-400 mt-2">
             {labels?.length ? `${labels.join(" → ")}. ` : ""}
-            Each variation is its own loop clip, so the video model cost is ×{cfg.variations}. The full-length
-            render is still free.
+            Each variation is a loop of its own, so you pay for {cfg.variations} loops. Making the full video
+            is still free.
           </p>
         </div>
       )}
@@ -575,7 +604,7 @@ const CORNERS: { id: Corner; label: string }[] = [
   { id: "bottom_right", label: "Bottom right" },
 ];
 
-/** Title, watermark and timer drawn over the video (render-time). */
+/** Title, watermark and timer drawn over the full video. */
 export function OverlayControls({
   cfg,
   set,
@@ -595,14 +624,14 @@ export function OverlayControls({
           id={`${idPrefix}-title`}
           className="input w-full"
           maxLength={120}
-          placeholder="None — e.g. Rainy forest · 1 hour"
+          placeholder="For example: Rainy forest · 1 hour"
           value={cfg.overlay_title}
           onChange={(e) => set("overlay_title", e.target.value)}
         />
         {cfg.overlay_title.trim() && (
           <>
             <label className="label mt-2" htmlFor={`${idPrefix}-title-secs`}>
-              Shown for the first {cfg.title_seconds}s
+              Shown for the first {cfg.title_seconds} seconds
             </label>
             <input
               id={`${idPrefix}-title-secs`}
@@ -625,7 +654,7 @@ export function OverlayControls({
           id={`${idPrefix}-wm`}
           className="input w-full"
           maxLength={60}
-          placeholder="None — e.g. @yourchannel"
+          placeholder="For example: @yourchannel"
           value={cfg.watermark}
           onChange={(e) => set("watermark", e.target.value)}
         />
@@ -647,7 +676,7 @@ export function OverlayControls({
           options={["none", "countdown", "elapsed"] as AmbientConfig["timer"][]}
           value={cfg.timer}
           onChange={(v) => set("timer", v)}
-          render={(v) => (v === "none" ? "None" : v === "countdown" ? "Countdown" : "Elapsed")}
+          render={(v) => (v === "none" ? "None" : v === "countdown" ? "Time left" : "Time played")}
           className="text-xs"
         />
         {cfg.timer !== "none" && (
@@ -661,13 +690,13 @@ export function OverlayControls({
               className="text-xs mt-2"
             />
             <p className="text-xs text-ink-400 mt-2">
-              The clock changes every second, so the finished video is re-encoded once: rendering takes several
-              minutes longer per hour. No provider cost.
+              The clock changes every second, so making the full video takes several minutes longer for each hour.
+              Still free.
             </p>
           </>
         )}
       </div>
-      <p className="text-xs text-ink-400">Title and watermark are free; changing overlays only needs a re-render.</p>
+      <p className="text-xs text-ink-400">All of these are free. You can change them later by making the full video again, also free.</p>
     </div>
   );
 }
@@ -701,7 +730,7 @@ export function VariantStrip({ scene }: { scene: AmbientScene }) {
   );
 }
 
-/** Nature-sound bed (rain, waves, fire…), separate from the music. */
+/** Nature sound (rain, waves, fire…), separate from the music. */
 export function SoundControls({
   cfg,
   set,
@@ -747,10 +776,10 @@ export function SoundControls({
             className="w-full accent-iris"
           />
           <p className="text-xs text-ink-400 mt-1">
-            Mixed under the music, or on its own with music set to &ldquo;No music&rdquo;.
+            Plays under the music, or on its own when the music is set to &ldquo;No music&rdquo;.
           </p>
           <label className="label mt-3" htmlFor={`${idPrefix}-prompt`}>
-            Sound prompt <span className="text-ink-400 normal-case tracking-normal">(optional)</span>
+            Describe the sound <span className="text-ink-400 normal-case tracking-normal">(optional)</span>
           </label>
           <textarea
             id={`${idPrefix}-prompt`}
@@ -759,13 +788,13 @@ export function SoundControls({
             value={cfg.sound_prompt}
             placeholder={
               sounds.find((s) => s.id === cfg.sound)?.prompt ||
-              (cfg.sound === "auto" ? "Matches the scene and weather, e.g. gentle rain on leaves" : "")
+              (cfg.sound === "auto" ? "Matches the scene and weather, for example gentle rain on leaves" : "")
             }
             onChange={(e) => set("sound_prompt", e.target.value)}
           />
           {cfg.sound === "auto" && !cfg.sound_prompt.trim() && presets && !autoSoundMatches(cfg, presets) && (
             <p className="text-xs text-amber-300 mt-1">
-              &ldquo;Match the scene&rdquo; has nothing to match here: pick a sound or write a sound prompt.
+              &ldquo;Match the scene&rdquo; has nothing to match here: pick a sound or describe one.
             </p>
           )}
         </>
@@ -881,13 +910,13 @@ export function PhotoRewriteControl({
           onChange={(e) => set("rewrite_prompt", e.target.checked)}
         />
         <span>
-          Rewrite it as a real photograph for the picture model (recommended). Words like
-          &ldquo;magical&rdquo;, &ldquo;8k&rdquo; or &ldquo;turquoise&rdquo; make images look AI-made; your text is kept as typed.
+          Rewrite it as a real photograph before the picture is made (recommended). Words like
+          &ldquo;magical&rdquo;, &ldquo;8k&rdquo; or &ldquo;turquoise&rdquo; make pictures look AI-made; your text is kept as typed.
         </span>
       </label>
       {showResult && current && rw && (
         <p className="text-xs text-ink-400 border-l-2 border-ink-700 pl-2">
-          <span className="text-ink-300">The picture model reads:</span> {rw.scene}{" "}
+          <span className="text-ink-300">What the picture is made from:</span> {rw.scene}{" "}
           {chosenLight ? "(light from your time of day and weather)" : rw.light} {rw.camera}
         </p>
       )}
@@ -901,14 +930,14 @@ export function PhotoRewriteControl({
 /** A catalog model, as the model dropdowns list it. */
 export type ModelOption = { id: string; name: string };
 
-/** "~$0.13 per picture", "free"; "" when the rate card doesn't say. */
+/** "about $0.13 per picture", "free"; "" when the rate card doesn't say. */
 function priceTag(c: ModelChoice | undefined, unit: string): string {
   if (!c || c.est_cost == null) return "";
-  return c.est_cost < 0.0005 ? "free" : `~$${c.est_cost.toFixed(c.est_cost < 0.1 ? 3 : 2)} ${unit}`;
+  return c.est_cost < 0.0005 ? "free" : `about $${c.est_cost.toFixed(c.est_cost < 0.1 ? 3 : 2)} ${unit}`;
 }
 
 function choiceLabel(c: ModelChoice, unit: string): string {
-  const tags = [c.recommended && "recommended", c.experimental && "experimental"].filter(Boolean).join(", ");
+  const tags = [c.recommended && "recommended", c.experimental && "still being tested"].filter(Boolean).join(", ");
   return [tags ? `${c.label} (${tags})` : c.label, priceTag(c, unit)].filter(Boolean).join(" · ");
 }
 
@@ -960,12 +989,12 @@ export function ModelControls({
     : dayNight
       ? "Makes the other times of day from your picture."
       : cfg.picture_origin === "generated"
-        ? "Used when you regenerate the scene picture."
+        ? "Used when you make a new scene picture."
         : "Not used: the scene starts from your picture.";
   const stillHelp = [
     usage,
     usage.startsWith("Not used") ? "" : stillChoice?.note,
-    usage.startsWith("Not used") || stillValue ? "" : "If a call fails, the scene retries with the cheaper model.",
+    usage.startsWith("Not used") || stillValue ? "" : "If it fails, the cheaper model is tried instead.",
   ]
     .filter(Boolean)
     .join(" ");
@@ -989,7 +1018,7 @@ export function ModelControls({
           <option value="">
             Recommended{defaultStill ? ` · ${defaultStill.label}` : ""}
             {priceTag(defaultStill, "per picture") ? ` · ${priceTag(defaultStill, "per picture")}` : ""}
-            {presets?.default_still_off ? " (provider off)" : ""}
+            {presets?.default_still_off ? " (switched off in Settings)" : ""}
           </option>
           {stills.length > 0 && (
             <optgroup label="Suggested">
@@ -1001,7 +1030,7 @@ export function ModelControls({
             </optgroup>
           )}
           {others(imageModels, stills).length > 0 && (
-            <optgroup label="All image models">
+            <optgroup label="All picture models">
               {others(imageModels, stills).map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
@@ -1028,7 +1057,7 @@ export function ModelControls({
             <option value="">
               Default{defaultVideo ? ` · ${defaultVideo.label}` : presets?.default_video_model ? ` · ${presets.default_video_model}` : ""}
               {priceTag(defaultVideo, "per second") ? ` · ${priceTag(defaultVideo, "per second")}` : ""}
-              {presets?.default_video_off ? " (provider off)" : ""}
+              {presets?.default_video_off ? " (switched off in Settings)" : ""}
             </option>
             {videos.length > 0 && (
               <optgroup label="Suggested">
