@@ -146,6 +146,8 @@ class StoryVideoIn(BaseModel):
     """The video of a finished story: a picture for each chapter that has its
     own (the others keep the one before), and when it goes dark."""
 
+    # The story's render whose chapters the pictures were chosen for.
+    sound_render_id: int
     pictures: list[StoryPicture] = Field(default_factory=list, max_length=400)
     dark_after_minutes: Optional[int] = Field(default=None, ge=1, le=600)
 

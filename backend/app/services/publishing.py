@@ -292,6 +292,28 @@ def project_costs(db: Session, project_ids: Iterable[int]) -> dict[int, tuple[fl
     return {pid: (round(float(total or 0), 4), bool(e)) for pid, total, e in rows}
 
 
+def story_costs(db: Session, pairs: Iterable[tuple[models.Render, models.VideoProject]]
+                ) -> dict[int, tuple[float, bool]]:
+    """Story video render id → what its Sound Studio story cost (voices,
+    effects, writing), any part estimated. The story's spend has no project:
+    it is found by the story, also once that is deleted."""
+    from . import sound_studio
+
+    refs = {}
+    for r, p in pairs:
+        story_id = (r.composition_json or {}).get("story_id") or p.story_id
+        if p.mode == "story_video" and story_id:
+            refs[r.id] = sound_studio.ref(int(story_id))
+    if not refs:
+        return {}
+    S = models.SpendEntry
+    est = case((or_(S.is_estimate.is_(True), S.source == "pending"), 1), else_=0)
+    spent = {ref: (float(total or 0), bool(e)) for ref, total, e in
+             db.query(S.ref, func.coalesce(func.sum(S.cost_usd), 0.0), func.max(est))
+             .filter(S.ref.in_(set(refs.values()))).group_by(S.ref).all()}
+    return {rid: spent.get(ref, (0.0, False)) for rid, ref in refs.items()}
+
+
 def variant_render_costs(db: Session, project_ids: Iterable[int]) -> dict[int, tuple[int, float, bool]]:
     """Hook-lab variant render id → (project id, its own ledger spend, any
     part estimated): what making that opening cost."""
@@ -472,6 +494,7 @@ def result_rows(db: Session, now: Optional[datetime] = None) -> list[dict]:
     versions = render_versions(db, [p.id for _, _, p in rows])
     labels = version_labels(db, [r for _, r, _ in rows])
     variant_costs = variant_render_costs(db, [p.id for _, _, p in rows])
+    stories = story_costs(db, [(r, p) for _, r, p in rows])
     hooks = _hook_facts(db, [(r, p) for _, r, p in rows])
     facts = _project_facts(db, list({p.id: p for _, _, p in rows}.values()))
     comp_avatars = {(r.composition_json or {}).get("avatar_id") for _, r, _ in rows} - {None}
@@ -494,6 +517,8 @@ def result_rows(db: Session, now: Optional[datetime] = None) -> list[dict]:
             # The project's spend, without what its other openings cost.
             cost, est = costs.get(p.id, (0.0, False))
             cost = round(max(cost - sum(c for pid, c, _ in variant_costs.values() if pid == p.id), 0.0), 4)
+            if render.id in stories:
+                cost, est = round(cost + stories[render.id][0], 4), est or stories[render.id][1]
             cost_scope = "project"
         views = last.views if last else None
         live_days = max(age, 1.0)

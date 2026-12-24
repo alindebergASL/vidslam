@@ -34,6 +34,9 @@ FILL_FROM_RATIO = 1.25
 MIN_SIDE = 256
 # A faint fixed grain, so a smooth dark sky doesn't turn into bands.
 GRAIN = 5.0
+# No piece is shorter than this many pictures: one of only two or three gets
+# another header and timing, and doesn't join the others.
+SHORTEST = renderer.FPS
 
 
 class PictureProblem(ValueError):
@@ -71,13 +74,15 @@ def plan_states(total: float, chapters: list[tuple[float, str]], *, dark_after: 
     half = frames_of(DISSOLVE_SECONDS) // 2
     for i, (start, image) in enumerate(chapters):
         at = 0 if i == 0 else max(0, frames_of(start) - half)
-        if at >= close:
-            break
+        if at + (frames_of(DISSOLVE_SECONDS) if i else 1) > close:
+            break  # no time to appear before the pictures fade out
         if marks and marks[-1][1] == image:
             continue
-        if marks and at <= marks[-1][0]:
-            marks[-1] = (marks[-1][0], image)
-            continue
+        if marks and at - marks[-1][0] < SHORTEST:
+            # The one before is over at once: this one is shown instead.
+            at = marks.pop()[0]
+            if marks and marks[-1][1] == image:
+                continue
         marks.append((at, image))
     states: list[State] = []
     for i, (at, image) in enumerate(marks):
@@ -170,10 +175,11 @@ class _Pieces:
             return [piece(UNIT)] * units
         return [piece(UNIT + rest), *[piece(UNIT)] * (units - 1)] if units else [piece(rest)]
 
-    def dissolve(self, a: str, b: str, frames: int) -> Path:
-        return self._encode((a, b, frames), [*_source(a, self.pictures), *_source(b, self.pictures)],
+    def dissolve(self, a: str, b: str, frames: int, after: int = 0) -> Path:
+        """`a` becoming `b` in `frames` pictures, and `after` more of `b`."""
+        return self._encode((a, b, frames, after), [*_source(a, self.pictures), *_source(b, self.pictures)],
                             f"[0:v]{_HELD}[a];[1:v]{_HELD}[b];"
-                            f"[a][b]xfade=transition=fade:duration={frames / renderer.FPS:.4f}:offset=0[v]", frames)
+                            f"[a][b]xfade=transition=fade:duration={frames / renderer.FPS:.4f}:offset=0[v]", frames + after)
 
 
 def compose(*, audio: Path, total: float, states: list[State], pictures: dict[str, Path], scratch: Path,
@@ -190,8 +196,10 @@ def compose(*, audio: Path, total: float, states: list[State], pictures: dict[st
         showing = BLACK
         for i, s in enumerate(states):
             until = states[i + 1].at if i + 1 < len(states) else end
-            pieces.append(made.dissolve(showing, s.image, s.dissolve))
-            pieces += made.hold(s.image, until - s.at - s.dissolve)
+            held = until - s.at - s.dissolve
+            short = held if held < SHORTEST else 0
+            pieces.append(made.dissolve(showing, s.image, s.dissolve, short))
+            pieces += made.hold(s.image, held - short)
             showing = s.image
         video_check.same_headers(pieces)
         listing = scratch / "pieces.txt"

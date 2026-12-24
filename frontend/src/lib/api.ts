@@ -2125,6 +2125,8 @@ export type StoryRenderProgress = {
 /** The video of a finished story: what it can be made of, and the newest one. */
 export type StoryVideo = {
   project_id: number | null;
+  /** The story's render the chapters are from. */
+  sound_render_id: number | null;
   /** Why it can't be made now, in words; "" when it can. */
   blocked: string;
   busy: boolean;
@@ -3208,6 +3210,7 @@ export const api = {
   makeStoryVideo: (
     id: number,
     body: {
+      sound_render_id: number;
       pictures: { chapter: number; kind: "studio" | "asset"; id: number }[];
       dark_after_minutes: number | null;
     }

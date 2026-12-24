@@ -211,7 +211,7 @@ render, whose loudness is kept.
   shown whole over a dim blurred copy of itself. The screen can go black after
   a number of minutes, which sleep styles start with.
 - A picture is encoded once and repeated by copying, so a 90-minute story with
-  18 pictures took about 3 minutes and 510 MB here (1080p).
+  18 pictures took 3 to 5 minutes and 510 MB here (1080p).
 - The video is an ordinary project (`mode="story_video"`, linked to its story)
   and outlives the story. Its publish form has the chapters in YouTube's
   format, and asks whether the video is made for kids instead of assuming.

@@ -60,6 +60,9 @@ function Inner() {
   // Live while the shown render runs: refetch on this project's events, with
   // a fallback poll (3 s, 12 s while the live stream is connected).
   const running = !!render && !RENDER_DONE.includes(render.status);
+  // A story's video that waits for its turn has no version of its own yet.
+  const waiting = project?.mode === "story_video" && project.status === "generating" &&
+    allRenders.every((r) => RENDER_DONE.includes(r.status));
   const [kicked, setKicked] = useState(false);
   useEffect(() => {
     if (running) setKicked(false);
@@ -69,7 +72,7 @@ function Inner() {
     const t = setTimeout(() => setKicked(false), 60_000);
     return () => clearTimeout(t);
   }, [kicked]);
-  const poke = usePoll(load, { enabled: running || kicked, interval: 3000 });
+  const poke = usePoll(load, { enabled: running || waiting || kicked, interval: 3000 });
   useEvents({ project_id: projectId }, () => poke());
 
   if (!project) return <div className="p-8 text-ink-300">Loading…</div>;
@@ -182,8 +185,19 @@ function Inner() {
         </div>
       )}
 
+      {waiting && (
+        <div className="card p-4 mb-4 text-sm text-ink-200 flex flex-wrap items-center justify-between gap-3">
+          <span>A new video is waiting for its turn. You can leave this page.</span>
+          {project.story_id && (
+            <Link href={editHref} className="btn-ghost text-sm">
+              Open the story
+            </Link>
+          )}
+        </div>
+      )}
+
       {!render ? (
-        <div className="card p-6 text-ink-300">No render yet.</div>
+        waiting ? null : <div className="card p-6 text-ink-300">No render yet.</div>
       ) : render.status === "expired" ? (
         <div className="card p-6 text-ink-300">
           This render expired (its files were removed by the retention policy).

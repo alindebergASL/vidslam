@@ -6,6 +6,7 @@ import { useEvents } from "@/components/NotificationsProvider";
 import { fmtClock } from "@/components/sound/RenderPanel";
 import { useToast } from "@/components/Toaster";
 import { api, errorText, type SoundStory, type StoryVideo } from "@/lib/api";
+import { carryPicks } from "@/lib/storyPictures";
 import { usePoll } from "@/lib/usePoll";
 
 type Pick = { kind: "studio" | "asset"; id: number; url: string };
@@ -17,7 +18,14 @@ const DARK_DEFAULT = 10;
  * other chapter that should look different, from pictures already made. Free,
  * and made on the server, so the page can be left meanwhile.
  */
-export function VideoPanel({ story }: { story: SoundStory }) {
+export function VideoPanel({
+  story,
+  dirty,
+}: {
+  story: SoundStory;
+  /** Unsaved edits in the editor: they wouldn't be in the video. */
+  dirty: boolean;
+}) {
   const toast = useToast();
   const [data, setData] = useState<StoryVideo | null>(null);
   const [picks, setPicks] = useState<Record<number, Pick>>({});
@@ -25,8 +33,9 @@ export function VideoPanel({ story }: { story: SoundStory }) {
   const [darkAfter, setDarkAfter] = useState(String(DARK_DEFAULT));
   const [choosing, setChoosing] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
-  // The server's last choices fill the form once; after that it is the person's.
-  const filled = useRef(false);
+  // The server's last choices fill the form once; after that it is the
+  // person's, and moves with the chapters when the story is rendered again.
+  const filled = useRef<StoryVideo | null>(null);
 
   const seq = useRef(0);
   const load = useCallback(async () => {
@@ -35,8 +44,12 @@ export function VideoPanel({ story }: { story: SoundStory }) {
       const v = await api.storyVideo(story.id);
       if (n !== seq.current) return;
       setData(v);
-      if (!filled.current && v.chapters.length > 0) {
-        filled.current = true;
+      const before = filled.current;
+      if (v.chapters.length > 0) filled.current = v;
+      if (before && v.chapters.length > 0 && v.sound_render_id !== before.sound_render_id) {
+        setPicks((now) => carryPicks(now, before.chapters, v.chapters));
+        setChoosing(null);
+      } else if (!before && v.chapters.length > 0) {
         setPicks(
           Object.fromEntries(
             v.chapters.flatMap((c) =>
@@ -78,12 +91,20 @@ export function VideoPanel({ story }: { story: SoundStory }) {
   };
 
   const make = async () => {
+    if (dirty) {
+      toast.error("Save or discard your changes first.");
+      return;
+    }
+    if (data.sound_render_id == null) return;
     setSending(true);
     try {
-      await api.makeStoryVideo(story.id, {
+      const made = await api.makeStoryVideo(story.id, {
+        sound_render_id: data.sound_render_id,
         pictures: chosen.map((c) => ({ chapter: c.index, kind: picks[c.index].kind, id: picks[c.index].id })),
         dark_after_minutes: dark ? minutes : null,
       });
+      // Shown as busy from the answer itself, even if the refresh below fails.
+      setData((d) => d && { ...d, busy: true, error: "", project_id: made.project_id });
     } catch (e) {
       toast.error(errorText(e, "The video couldn't be started"));
     } finally {

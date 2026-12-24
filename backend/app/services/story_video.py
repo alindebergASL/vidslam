@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 import secrets
 import shutil
@@ -52,8 +53,11 @@ ALREADY = "This video is already being made."
 NO_PICTURE = "Choose at least one picture."
 PICTURE_GONE = "A picture you chose isn't there any more. Choose another one."
 STORY_GONE = "The story was deleted before its video was made."
+RENDERED_AGAIN = "The story was rendered again since this page was opened. Check the pictures, then make the video."
+STOPPED = "It stopped unexpectedly; make it again."
 
-# Pictures fitted for a request that never ran are deleted after this long.
+# What a cancelled or killed job left in the project's folder is deleted
+# after this long: a newer request or a stopping job may still use its own.
 LEFT_BEHIND_SECONDS = 3600.0
 
 # Room for one: the video (measured: 0.1-0.15 MB a second with grainy dark
@@ -134,6 +138,35 @@ def _prepare_pictures(db: Session, wanted: list[dict], folder: Path) -> list[dic
     return out
 
 
+_NUMBERED = re.compile(r"^\s*(chapter|part)\s+\w+\s*[:.\-–—]\s*(?=\S)", re.I)
+
+
+def same_chapters(before: list[dict], now: list[dict]) -> dict[int, int]:
+    """{chapter index now: its index before} ({index, title} lists of two
+    renders of a story), so a picture stays with its chapter when others are
+    added, removed or moved. By title, without a leading "Chapter 3:"; a
+    renamed one by its place while the number of chapters is the same.
+    (frontend/src/lib/storyPictures.ts does the same for unsaved choices.)"""
+    def keyed(chapters: list[dict]) -> dict[tuple[str, int], int]:
+        out: dict[tuple[str, int], int] = {}
+        for c in chapters:
+            name = " ".join(_NUMBERED.sub("", str(c["title"])).lower().split())
+            nth = 0
+            while (name, nth) in out:
+                nth += 1
+            out[(name, nth)] = c["index"]
+        return out
+
+    old, new = keyed(before), keyed(now)
+    found = {i: old[k] for k, i in new.items() if k in old}
+    if len(before) == len(now):
+        used = set(found.values())
+        for b, n in zip(before, now, strict=True):
+            if n["index"] not in found and b["index"] not in used:
+                found[n["index"]] = b["index"]
+    return found
+
+
 def _by_chapter(chapters: list[dict], pictures: list[dict]) -> list[tuple[float, str]]:
     """(start, picture) of every chapter: one without its own keeps the
     picture before it, and the first ones the first picture chosen."""
@@ -204,9 +237,11 @@ def state(db: Session, story: models.SoundStory) -> dict:
     project = project_of(db, story.id)
     cfg = (project.story_config_json or {}) if project is not None else {}
     had = {p.get("chapter"): p for p in cfg.get("pictures") or [] if isinstance(p, dict)}
+    current = (source.chapters_json or []) if source is not None else []
+    was = same_chapters(cfg.get("chapters") or [], current)
     chapters = []
-    for c in (source.chapters_json or []) if source is not None else []:
-        p, picture = had.get(c["index"]), None
+    for c in current:
+        p, picture = had.get(was.get(c["index"])), None
         if p is not None:
             url = _picture_url(db, str(p["kind"]), int(p["id"]))
             picture = {"kind": p["kind"], "id": int(p["id"]), "url": url} if url else None
@@ -217,13 +252,18 @@ def state(db: Session, story: models.SoundStory) -> dict:
     done = _newest(db, project.id, "completed") if project is not None else None
     dark = cfg["dark_after_minutes"] if "dark_after_minutes" in cfg else (
         DARK_AFTER_MINUTES if sound_studio.style_of(story) in DARK_STYLES else None)
+    error = ""
+    if project is not None and project.status == "failed":
+        # A job lost before it began has no render of its own to say why.
+        own = last is not None and last.status == "failed" and last.id > int(cfg.get("after_render_id") or 0)
+        error = (last.error if own else "") or STOPPED
     return {
         "project_id": project.id if project is not None else None,
+        "sound_render_id": source.id if source is not None else None,
         "blocked": blocked, "busy": busy, "chapters": chapters,
         "duration": source.duration_seconds if source is not None else None,
         "dark_after_minutes": dark, "flagged": int(facts.get("flagged") or 0),
-        "error": (last.error or "It stopped unexpectedly; make it again.")
-        if not busy and last is not None and last.status == "failed" else "",
+        "error": error,
         "video": {"render_id": done.id, "created_at": done.created_at,
                   "outdated": bool(blocked) or (done.composition_json or {}).get("mix_key") != facts.get("mix_key")}
         if done is not None else None,
@@ -256,16 +296,19 @@ def _project_for(db: Session, story: models.SoundStory) -> models.VideoProject:
     return project
 
 
-def start(db: Session, story: models.SoundStory, pictures: list[dict],
+def start(db: Session, story: models.SoundStory, pictures: list[dict], sound_render_id: int,
           dark_after_minutes: Optional[int] = None) -> dict:
-    """Queue the video of `story` with `pictures` ([{chapter, kind, id}]).
-    Raises Refused; nothing is left behind then."""
+    """Queue the video of `story` with `pictures` ([{chapter, kind, id}]),
+    chosen for the chapters of render `sound_render_id`. Raises Refused;
+    nothing is left behind then."""
     from ..workers.jobs import render_story_video_job
     from ..workers.queue import enqueue
 
     source, _, facts = _source(db, story)
     if not pictures:
         raise Refused(NO_PICTURE, 422)
+    if source.id != sound_render_id:
+        raise Refused(RENDERED_AGAIN)
     known = [c["index"] for c in source.chapters_json]
     if len({p["chapter"] for p in pictures}) != len(pictures) or any(p["chapter"] not in known for p in pictures):
         raise Refused("The chapters changed. Reload the page and choose the pictures again.")
@@ -279,8 +322,11 @@ def start(db: Session, story: models.SoundStory, pictures: list[dict],
     P = models.VideoProject
     try:
         ready = _prepare_pictures(db, pictures, folder)
+        last = _newest(db, pid)
         cfg = {"pictures": ready, "dark_after_minutes": dark_after_minutes, "folder": folder.name,
-               "sound_render_id": source.id, "mix_key": facts["mix_key"]}
+               "chapters": [{"index": c["index"], "title": c["title"]} for c in source.chapters_json],
+               "sound_render_id": source.id, "mix_key": facts["mix_key"],
+               "after_render_id": last.id if last is not None else 0}
         claimed = (db.query(P).filter(P.id == pid, P.status.in_(IDLE))
                    .update({"status": "generating", "claim_token": token, "queue_job_id": "",
                             "title": (story.title or "Story")[:200], "story_config_json": cfg,
@@ -314,15 +360,46 @@ def start(db: Session, story: models.SoundStory, pictures: list[dict],
 # ---------- making it ----------
 
 
-def _drop_old_pictures(folder: Path, keep: str) -> None:
-    """Fitted pictures of requests cancelled before their job ran. Only old
-    ones: another request may be putting its own together right now."""
-    for p in folder.glob(f"{render_files.SCRATCH_PREFIX}pictures_*"):
+def drop_leftovers(db: Session, project: models.VideoProject) -> None:
+    """Delete what cancelled and killed jobs left in the project's folder:
+    fitted pictures no job is waiting to use, and the working folders of
+    renders that are over."""
+    home = storage.settings.data_path / "renders" / str(project.id)
+    waiting = str((project.story_config_json or {}).get("folder") or "") if project.status not in IDLE else ""
+    for p in home.glob(f"{render_files.SCRATCH_PREFIX}*"):
         try:
-            if p.name != keep and time.time() - p.stat().st_mtime > LEFT_BEHIND_SECONDS:
-                shutil.rmtree(p, ignore_errors=True)
+            if not p.is_dir() or p.name == waiting or time.time() - p.stat().st_mtime < LEFT_BEHIND_SECONDS:
+                continue
         except OSError:
             continue
+        rid = p.name[len(render_files.SCRATCH_PREFIX):]
+        if rid.isdigit():
+            r = db.get(models.Render, int(rid))
+            if r is not None and r.status not in _DONE:
+                continue
+        shutil.rmtree(p, ignore_errors=True)
+
+
+def sweep(db: Session, *, now=None) -> dict:  # noqa: ANN001, ARG001
+    """Every story video's leftovers (services/sweepers.py)."""
+    projects = db.query(models.VideoProject).filter(models.VideoProject.mode == MODE).all()
+    for project in projects:
+        drop_leftovers(db, project)
+    return {"checked": len(projects)}
+
+
+def _own_copy(audio: Path, scratch: Path) -> Path:
+    """The story's sound under a name of this job's own, so rendering the
+    story again or deleting it meanwhile changes nothing here."""
+    out = scratch / "sound.m4a"
+    try:
+        os.link(audio, out)
+    except OSError:
+        try:
+            shutil.copyfile(audio, out)
+        except FileNotFoundError as e:
+            raise Refused(FILE_GONE) from e
+    return out
 
 
 def render(db: Session, project_id: int) -> Optional[models.Render]:
@@ -345,7 +422,7 @@ def render(db: Session, project_id: int) -> Optional[models.Render]:
     rid, pid = r.id, project.id
     home = storage.render_subdir(pid)
     given = home / Path(str(cfg.get("folder") or "none")).name
-    _drop_old_pictures(home, given.name)
+    drop_leftovers(db, project)
 
     def stopped() -> bool:
         from ..db import SessionLocal
@@ -381,6 +458,8 @@ def render(db: Session, project_id: int) -> Optional[models.Render]:
         pictures = {p["file"]: given / p["file"] for p in cfg.get("pictures") or []}
         if not pictures or not all(p.is_file() for p in pictures.values()):
             raise Refused(PICTURE_GONE)
+        scratch = render_files.scratch_dir(home, rid)
+        audio = _own_copy(audio, scratch)
         total = story_compose.audio_seconds(audio)
         if total <= 0:
             raise Refused(FILE_GONE)
@@ -389,17 +468,18 @@ def render(db: Session, project_id: int) -> Optional[models.Render]:
         dark = cfg.get("dark_after_minutes")
         states = story_compose.plan_states(total, _by_chapter(chapters, cfg["pictures"]),
                                            dark_after=float(dark) * 60 if dark else None)
-        scratch = render_files.scratch_dir(home, rid)
+        # Everything recorded with the video, while the story is surely there.
+        made_from = {
+            **facts, "kind": MODE, "story_id": story.id, "story_title": story.title or "",
+            "sound_render_id": source.id, "script_version": source.script_version, "chapters": chapters,
+            "duration_seconds": round(total, 3), "aspect_ratio": ASPECT, "dark_after_minutes": dark,
+            "pictures": [{k: p[k] for k in ("chapter", "kind", "id")} for p in cfg["pictures"]]}
         db.commit()  # no transaction is held open over the work
         final, said = story_compose.compose(audio=audio, total=total, states=states, pictures=pictures,
                                             scratch=scratch, should_stop=stopped)
         thumb = story_compose.thumbnail(pictures[states[0].image], scratch / "thumb.jpg")
         _check_cancel(db, r)
-        r.composition_json = {
-            **facts, "kind": MODE, "story_title": story.title or "", "sound_render_id": source.id,
-            "script_version": source.script_version, "chapters": chapters, "duration": round(total, 3),
-            "dark_after_minutes": dark,
-            "pictures": [{k: p[k] for k in ("chapter", "kind", "id")} for p in cfg["pictures"]]}
+        r.composition_json = made_from
         render_files.finalize(db, r, final, thumb)
         r.render_log = "\n".join(said)
         db.commit()

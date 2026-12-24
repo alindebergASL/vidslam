@@ -430,7 +430,7 @@ function Inner() {
 
       <RenderPanel story={story} dirty={dirty} onChanged={reload} />
 
-      <VideoPanel story={story} />
+      <VideoPanel story={story} dirty={dirty} />
 
       <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
         <aside className="flex flex-col gap-4">

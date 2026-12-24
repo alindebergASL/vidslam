@@ -62,8 +62,38 @@ def test_very_short_chapters_still_add_up(total, starts):
     end = 31 if total == 1.0 else 0
     assert st[0].at == 0 and st[-1].image == sc.BLACK
     for a, b in zip(st, st[1:], strict=False):
-        assert a.at + a.dissolve <= b.at and a.dissolve >= 1 and a.image != b.image
+        assert a.at + a.dissolve <= b.at and a.dissolve >= 10 and a.image != b.image
+    assert st[-1].dissolve >= 10, "a piece of a few pictures can't be joined to the others"
     assert st[-1].at + st[-1].dissolve <= max(end, round(total * FPS) + 1)
+
+
+def test_a_picture_with_no_time_to_appear_is_left_out():
+    # Just before the screen goes dark, and just before the last fade.
+    st = sc.plan_states(1800, [(0, "a"), (601, "b"), (900, "c")], dark_after=600)
+    assert [s.image for s in st] == ["a", sc.BLACK]
+    st = sc.plan_states(300, [(0, "a"), (298, "b")])
+    assert [s.image for s in st] == ["a", sc.BLACK]
+    st = sc.plan_states(300, [(0, "a"), (290, "b")])
+    assert [(s.image, s.dissolve) for s in st] == [("a", 45), ("b", 75), (sc.BLACK, 90)]
+
+
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_a_very_short_piece_still_joins(tmp_path, monkeypatch, n):
+    monkeypatch.setattr(sc, "WIDTH", 480)
+    monkeypatch.setattr(sc, "HEIGHT", 270)
+    pics = {k: tmp_path / f"{k}.png" for k in "ab"}
+    for k, colour in (("a", RED), ("b", BLUE)):
+        pics[k].write_bytes(sc.fit_picture(_bytes(Image.new("RGB", (640, 360), colour), "PNG")))
+    sound = tmp_path / "s.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=300:r=48000", "-t", "12",
+                    "-c:a", "aac", str(sound)], check=True)
+    total = sc.audio_seconds(sound)
+    end = -int(-total * FPS // 1)
+    # Two holds and the last stretch of black of n pictures each.
+    states = [sc.State(0, "a", 45), sc.State(45 + n, "b", 75), sc.State(end - 30 - n, sc.BLACK, 30)]
+    (tmp_path / "w").mkdir()
+    final, said = sc.compose(audio=sound, total=total, states=states, pictures=pics, scratch=tmp_path / "w")
+    assert final.is_file() and "every one as made" in said[1]
 
 
 def test_an_upright_picture_is_shown_whole_and_a_wide_one_fills():
@@ -150,6 +180,7 @@ def _state(c, sid) -> dict:  # noqa: ANN001
 
 
 def _make(c, sid, picks, status=202, **body):  # noqa: ANN001
+    body.setdefault("sound_render_id", _state(c, sid)["sound_render_id"] or 0)
     r = c.post(f"/api/sound/stories/{sid}/video",
                json={"pictures": [{"chapter": ch, "kind": "studio", "id": i} for ch, i in picks], **body})
     assert r.status_code == status, r.text
@@ -394,7 +425,7 @@ def test_a_story_rendered_again_while_it_waits(auth_client, calls, held, monkeyp
     db = _db()
     try:
         p = db.get(models.VideoProject, pid)
-        p.story_config_json = {**p.story_config_json, "sound_render_id": 999}
+        p.story_config_json = {**p.story_config_json, "sound_render_id": 999, "after_render_id": 0}
         db.commit()
     finally:
         db.close()
@@ -402,6 +433,130 @@ def test_a_story_rendered_again_while_it_waits(auth_client, calls, held, monkeyp
     st = _state(auth_client, sid)
     assert "rendered again while this waited" in st["error"] and not st["busy"]
     assert auth_client.get(f"/api/projects/{pid}").json()["status"] == "failed"
+    # A second try that is cancelled doesn't bring the first one's reason back.
+    _make(auth_client, sid, [(ch, red)])
+    auth_client.post(f"/api/projects/{pid}/cancel")
+    assert _state(auth_client, sid)["error"] == ""
+
+
+def test_a_lost_job_says_so_and_its_files_go(auth_client, calls, held, monkeypatch):  # noqa: F811
+    from app import models
+    from app.services import storage, sweepers
+
+    sid = _story_ready(auth_client, held, monkeypatch)
+    red, _ = _pictures(auth_client)
+    ch = _state(auth_client, sid)["chapters"][0]["index"]
+    held.clear()
+    pid = _make(auth_client, sid, [(ch, red)])["project_id"]
+    home = storage.render_subdir(pid)
+    killed = home / "tmp_77"  # a working folder of a render that is over
+    killed.mkdir()
+    monkeypatch.setattr(sv, "LEFT_BEHIND_SECONDS", -1.0)
+    assert "story_videos" in sweepers.run_once()
+    assert not killed.exists() and [p.name for p in home.iterdir()][0].startswith("tmp_pictures_"), "still waiting"
+    db = _db()
+    try:
+        db.get(models.VideoProject, pid).status = "failed"  # what the sweeper does
+        db.commit()
+    finally:
+        db.close()
+    assert _state(auth_client, sid)["error"] == sv.STOPPED
+    sweepers.run_once()
+    assert list(home.iterdir()) == []
+
+
+@pytest.mark.parametrize("when", ["-filter_complex", "signalstats"])
+def test_the_story_deleted_while_its_video_is_made(auth_client, calls, monkeypatch, when):  # noqa: F811
+    """Before and after the sound is copied in: the video is finished."""
+    from app.services import renderer
+
+    sid = _made(auth_client, title="The Cabin")["id"]
+    _render(auth_client, sid)
+    red, _ = _pictures(auth_client)
+    ch = _state(auth_client, sid)["chapters"][0]["index"]
+    real, seen = renderer._run, []
+
+    def run(cmd, *a, **k):  # noqa: ANN001, ANN002, ANN003
+        if not seen and any(when in str(x) for x in cmd):
+            seen.append(auth_client.delete(f"/api/sound/stories/{sid}").status_code)
+        return real(cmd, *a, **k)
+
+    monkeypatch.setattr(renderer, "_run", run)
+    pid = _make(auth_client, sid, [(ch, red)])["project_id"]
+    ((rid, status, path),) = _video_rows()
+    assert seen and seen[0] < 300 and status == "completed" and Path(path).is_file()
+    meta = auth_client.get(f"/api/projects/{pid}/publish-meta?render_id={rid}").json()
+    assert meta["title"] == "The Cabin"
+
+
+# ---------- when the chapters change ----------
+
+
+def _titles(*names: str) -> list[dict]:
+    return [{"index": i, "title": t} for i, t in enumerate(names)]
+
+
+def test_pictures_stay_with_their_chapters():
+    def same(before, now):  # noqa: ANN001, ANN202
+        return sv.same_chapters(_titles(*before), _titles(*now))
+
+    assert same(["The cabin", "Morning"], ["Prologue", "The cabin", "Morning"]) == {1: 0, 2: 1}
+    assert same(["Chapter 1: The cabin", "Chapter 2: Morning"],
+                ["Chapter 1: Prologue", "Chapter 2: The cabin", "Chapter 3: Morning"]) == {1: 0, 2: 1}
+    assert same(["A", "B", "C"], ["C", "A"]) == {0: 2, 1: 0}
+    assert same(["Rain", "Rain"], ["Rain", "Rain"]) == {0: 0, 1: 1}
+    assert same(["A", "Bee"], ["A", "Bea"]) == {0: 0, 1: 1}, "renamed: by its place"
+    assert same([], ["A"]) == {}
+
+
+def test_a_new_first_chapter_doesnt_take_the_pictures(auth_client, calls):  # noqa: F811
+    s = _made(auth_client)
+    sid = s["id"]
+    _render(auth_client, sid)
+    red, blue = _pictures(auth_client)
+    old = _state(auth_client, sid)
+    first, second = [c["index"] for c in old["chapters"]]
+    _make(auth_client, sid, [(first, red), (second, blue)])
+    names = [c["title"] for c in old["chapters"]]
+    at = s["script_text"].index("# ")
+    text = s["script_text"][:at] + "# Prologue\nIt began long before that, on a quiet road.\n\n" + s["script_text"][at:]
+    r = auth_client.patch(f"/api/sound/stories/{sid}", json={"script_text": text})
+    assert r.status_code == 200, r.text
+    assert auth_client.post(f"/api/sound/stories/{sid}/generate").status_code < 300
+    _render(auth_client, sid)
+    now = _state(auth_client, sid)
+    assert [(c["title"], (c["picture"] or {}).get("id")) for c in now["chapters"]] == [
+        ("Prologue", None), (names[0], red), (names[1], blue)]
+    # A page still showing the old chapters is told, not obeyed.
+    assert _make(auth_client, sid, [(first, red)], 409,
+                 sound_render_id=old["sound_render_id"])["detail"] == sv.RENDERED_AGAIN
+
+
+def test_results_know_each_versions_length_and_the_storys_cost(auth_client, calls):  # noqa: F811
+    from app import models
+    from app.services import publishing
+
+    sid = _made(auth_client)["id"]
+    _render(auth_client, sid)
+    red, _ = _pictures(auth_client)
+    st = _state(auth_client, sid)
+    pid = _make(auth_client, sid, [(st["chapters"][0]["index"], red)])["project_id"]
+    db = _db()
+    try:
+        rid = _video_rows()[0][0]
+        db.add(models.PublishJob(render_id=rid, platform="youtube", status="published", title="x", external_id="abc"))
+        db.get(models.VideoProject, pid).target_duration_seconds = 4000  # a later, longer version was asked for
+        spent = sum(e.cost_usd for e in db.query(models.SpendEntry).filter_by(ref=f"sound_story:{sid}"))
+        db.add(models.SpendEntry(provider="x", kind="tts", ref=f"sound_story:{sid}", cost_usd=1.25))
+        db.commit()
+        (row,) = publishing.result_rows(db)
+        assert abs(row["duration_seconds"] - st["duration"]) < 0.1
+        assert row["cost_usd"] == pytest.approx(spent + 1.25, abs=1e-3)
+        db.delete(db.get(models.SoundStory, sid))
+        db.commit()
+        assert publishing.result_rows(db)[0]["cost_usd"] == pytest.approx(spent + 1.25, abs=1e-3)
+    finally:
+        db.close()
 
 
 def test_the_storyboard_tools_refuse_it(auth_client, calls):  # noqa: F811

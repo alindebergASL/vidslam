@@ -807,7 +807,7 @@ def make_story_video(story_id: int, body: StoryVideoIn, db: Session = Depends(ge
     made. A job on this server: it makes no paid call."""
     try:
         return story_video.start(db, _get(db, story_id), [p.model_dump() for p in body.pictures],
-                                 body.dark_after_minutes)
+                                 body.sound_render_id, body.dark_after_minutes)
     except story_video.Refused as e:
         raise HTTPException(e.status, str(e)) from e
 

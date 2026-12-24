@@ -137,7 +137,7 @@ def _story(project: models.VideoProject, render: Optional[models.Render]) -> dic
     if render is None:
         render = max((r for r in project.renders if r.status == "completed"), key=lambda r: r.id, default=None)
     comp = (render.composition_json or {}) if render is not None else {}
-    total = float(comp.get("duration") or project.target_duration_seconds or 0)
+    total = float(comp.get("duration_seconds") or project.target_duration_seconds or 0)
     title = comp.get("story_title") or project.title or "A story"
     style = str(comp.get("style") or "")
     what = _STORY_WORDS.get(style, "ASMR story" if comp.get("story_kind") == "asmr" else "audio story")

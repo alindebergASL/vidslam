@@ -334,13 +334,14 @@ def sweep_sound(db: Session, *, now: Optional[datetime] = None) -> dict:
 def run_once(*, now: Optional[datetime] = None) -> dict:
     """Studio and render repair, plus event retention once a day. Never raises."""
     from ..db import SessionLocal
+    from . import story_video
 
     global _last_prune
     result: dict = {}
     db = SessionLocal()
     try:
         for name, step in (("studio", sweep_studio), ("renders", sweep_renders), ("hook_lab", sweep_hook_lab),
-                           ("sound", sweep_sound)):
+                           ("sound", sweep_sound), ("story_videos", story_video.sweep)):
             try:
                 result[name] = step(db, now=now)
             except Exception:  # noqa: BLE001
