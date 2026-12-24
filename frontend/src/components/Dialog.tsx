@@ -74,7 +74,12 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={clsx("card w-full max-w-lg p-5 max-h-[85vh] overflow-y-auto space-y-4", className)}
+        className={clsx(
+          "card w-full p-5 max-h-[85vh] overflow-y-auto space-y-4",
+          // Two max-widths don't override each other by their order here.
+          !className?.includes("max-w-") && "max-w-lg",
+          className
+        )}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3">

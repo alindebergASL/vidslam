@@ -219,7 +219,7 @@ export function VideoPanel({
                   <button
                     type="button"
                     onClick={() => setChoosing(c.index)}
-                    className="shrink-0 h-16 aspect-video rounded-md overflow-hidden bg-ink-800 border border-ink-700 hover:border-iris/60 text-[11px] text-ink-300"
+                    className="shrink-0 h-14 aspect-video rounded-md overflow-hidden bg-ink-800 border border-ink-700 hover:border-iris/60 text-[11px] text-ink-300"
                     aria-label={`${own ? "Change" : "Choose"} the picture for ${c.title}`}
                   >
                     {pic ? (
@@ -231,7 +231,7 @@ export function VideoPanel({
                     )}
                   </button>
                   <div className="min-w-0 text-xs">
-                    <div className="truncate text-ink-200" title={c.title}>
+                    <div className="line-clamp-2 text-ink-200" title={c.title}>
                       {c.title}
                     </div>
                     <div className="text-ink-400 truncate">
