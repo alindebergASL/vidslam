@@ -60,7 +60,7 @@ function Inner() {
             applies them to a project&apos;s end card and caption color, so every
             video on the same brand looks consistent.
           </div>
-          <div className="text-[11px] text-ink-400 mt-3">
+          <div className="text-xs text-ink-400 mt-3">
             Click <em>+ New Brand Kit</em> at the top to build one.
           </div>
         </div>
@@ -224,7 +224,7 @@ function ColorField({
           onChange={(e) => onChange(e.target.value)}
           className="w-8 h-8 rounded-sm bg-transparent border border-ink-700 cursor-pointer"
         />
-        <span className="text-[10px] text-ink-400">{value}</span>
+        <span className="text-xs text-ink-400">{value}</span>
       </div>
     </div>
   );

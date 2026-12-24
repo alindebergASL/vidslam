@@ -8,7 +8,7 @@
     "start": "next start -p 3000",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test:unit": "node --experimental-strip-types tests/clip_filter.mjs && node --experimental-strip-types tests/lengthen_default.mjs && node --experimental-strip-types tests/text_offsets.mjs && node --experimental-strip-types tests/days.mjs && node --experimental-strip-types tests/story_pictures.mjs"
+    "test:unit": "node --experimental-strip-types tests/clip_filter.mjs && node --experimental-strip-types tests/lengthen_default.mjs && node --experimental-strip-types tests/text_offsets.mjs && node --experimental-strip-types tests/days.mjs && node --experimental-strip-types tests/story_pictures.mjs && node --experimental-strip-types tests/story_steps.mjs"
   },
   "dependencies": {
     "clsx": "2.1.1",

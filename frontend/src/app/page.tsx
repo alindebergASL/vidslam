@@ -240,7 +240,7 @@ function Dashboard() {
                     className="w-full h-full object-cover"
                   />
                   <div className="absolute inset-x-0 bottom-0 p-1.5 bg-linear-to-t from-black/85 to-transparent">
-                    <div className="text-[11px] text-white truncate">{r.project_title}</div>
+                    <div className="text-xs text-white truncate">{r.project_title}</div>
                   </div>
                 </div>
               </Link>

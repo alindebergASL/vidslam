@@ -100,7 +100,7 @@ export function PreflightModal({
                     <li key={i}>{l}</li>
                   ))}
                 </ul>
-                <div className="text-[10px] text-ink-500 pt-2">
+                <div className="text-xs text-ink-400 pt-2">
                   Estimate from the rate card. Putting the video together is free.
                 </div>
               </div>
@@ -123,7 +123,7 @@ export function PreflightModal({
                       <span>${l.cost.toFixed(2)}</span>
                     </div>
                   ))}
-                  <div className="text-[10px] text-ink-500 pt-1">{cost.note}</div>
+                  <div className="text-xs text-ink-400 pt-1">{cost.note}</div>
                 </div>
               </details>
             )}

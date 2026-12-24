@@ -284,7 +284,7 @@ export function ProjectSettingsCard({
                     {hero ? (
                       <img src={api.publicAsset(hero.public_token)} alt="" className="w-6 h-6 rounded-full object-cover border border-ink-700" />
                     ) : (
-                      <span aria-hidden className="w-6 h-6 rounded-full bg-ink-700 text-[10px] flex items-center justify-center text-ink-300">
+                      <span aria-hidden className="w-6 h-6 rounded-full bg-ink-700 text-xs flex items-center justify-center text-ink-300">
                         {av.name.slice(0, 1).toUpperCase()}
                       </span>
                     )}
@@ -310,12 +310,12 @@ export function ProjectSettingsCard({
                     {hero ? (
                       <img src={api.publicAsset(hero.public_token)} alt="" className="w-6 h-6 rounded-sm object-cover border border-ink-700" />
                     ) : (
-                      <span aria-hidden className="w-6 h-6 rounded-sm bg-ink-700 text-[10px] flex items-center justify-center text-ink-300">
+                      <span aria-hidden className="w-6 h-6 rounded-sm bg-ink-700 text-xs flex items-center justify-center text-ink-300">
                         {ing.kind.slice(0, 1).toUpperCase()}
                       </span>
                     )}
                     <span>{ing.name}</span>
-                    <span className="text-[10px] text-ink-400">{ing.kind}</span>
+                    <span className="text-xs text-ink-400">{ing.kind}</span>
                   </button>
                 );
               })}
@@ -374,7 +374,7 @@ export function ProjectSettingsCard({
                   ))}
                 </div>
                 {draft.aspect_ratio !== saved.aspect_ratio && clipsMade > 0 && (
-                  <div className="text-[11px] text-amber-300 mt-1">
+                  <div className="text-xs text-amber-300 mt-1">
                     Every clip already made ({clipsMade}) is for {saved.aspect_ratio}. The next Generate video makes
                     them all again (paid).
                   </div>
@@ -419,7 +419,7 @@ export function ProjectSettingsCard({
             <div>
               <label className="label" htmlFor="ps-cta">End-card text</label>
               <input id="ps-cta" className="input" value={draft.cta_text} onChange={(e) => set("cta_text", e.target.value)} />
-              <div className="text-[11px] text-ink-400 mt-1">Clear it to drop the end card.</div>
+              <div className="text-xs text-ink-400 mt-1">Clear it to drop the end card.</div>
             </div>
           </div>
 
@@ -448,7 +448,7 @@ export function ProjectSettingsCard({
                   ))}
                 </select>
                 {saved.brand_kit_id != null && (
-                  <div className="text-[11px] text-ink-400 mt-1">You can switch to another kit; removing it is not possible here yet.</div>
+                  <div className="text-xs text-ink-400 mt-1">You can switch to another kit; removing it is not possible here yet.</div>
                 )}
               </>
             )}
@@ -465,10 +465,10 @@ export function ProjectSettingsCard({
             >
               Undo changes
             </button>
-            <span className="text-[11px] text-ink-400">Saving is free. Nothing is generated until you ask.</span>
+            <span className="text-xs text-ink-400">Saving is free. Nothing is generated until you ask.</span>
           </div>
           {blockedFields.length > 0 && (
-            <div className="text-[11px] text-amber-300">
+            <div className="text-xs text-amber-300">
               The {list(blockedFields.map((k) => FIELD_LABEL[k] || (k === "aspect_ratio" ? "aspect ratio" : k)))} can&apos;t
               change while the video or a clip is being made: the clips on their way would be out of date and paid for
               again. Wait until it finishes, or undo that change to save the rest.

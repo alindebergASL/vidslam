@@ -74,11 +74,14 @@ export function ClipsPanel({
   story,
   dirty,
   onChanged,
+  onMade,
 }: {
   story: SoundStory;
   /** Unsaved edits in the editor: nothing is generated from them. */
   dirty: boolean;
   onChanged: () => void;
+  /** How many of the story's clips are made, for the steps. */
+  onMade: (c: { made: number; total: number }) => void;
 }) {
   const toast = useToast();
   const [data, setData] = useState<StoryClips | null>(null);
@@ -110,6 +113,12 @@ export function ClipsPanel({
     }
   }, [story.id]);
 
+  const madeCount = data?.clips.filter((b) => b.state === "done" || b.state === "flagged").length;
+  const total = data?.clips.length;
+  useEffect(() => {
+    if (madeCount !== undefined && total !== undefined) onMade({ made: madeCount, total });
+  }, [madeCount, total, onMade]);
+
   // Reload with the story: a new script, a finished clip, a status change.
   useEffect(() => {
     load();
@@ -140,10 +149,10 @@ export function ClipsPanel({
   const askGenerate = (resume: boolean) => {
     if (!guard()) return;
     setConfirm({
-      title: resume ? "Resume the voices?" : "Generate the voices and sound effects?",
+      title: resume ? "Make the rest of the voices?" : "Make the voices and sound effects?",
       body: resume
         ? "The clips already made are kept; only the missing ones are made."
-        : "Every line is voiced and every sound effect, background bed and music part made, clip by clip, in the background. You can cancel at any time and keep the clips already made; lines you haven't changed are never paid for twice.",
+        : "Every line is voiced and every sound effect, background sound and music part made, clip by clip, in the background. You can cancel at any time and keep the clips already made; lines you haven't changed are never paid for twice.",
       price: remaining,
       go: () =>
         run(resume ? "resume" : "generate", () =>
@@ -192,7 +201,7 @@ export function ClipsPanel({
             : b.kind === "music"
               ? "Make the music again?"
               : b.kind === "bed"
-                ? "Make this background bed again?"
+                ? "Make this background sound again?"
                 : "Make this sound again?",
         body: "A new take is made now and used; the earlier takes stay, so you can go back to one.",
         price: e.regenerate ?? null,
@@ -218,7 +227,7 @@ export function ClipsPanel({
   const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
 
   return (
-    <section className="card p-3 mb-4" aria-labelledby="clips-h">
+    <section className="card p-3 min-w-0" aria-labelledby="clips-h">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 id="clips-h" className="text-sm font-semibold">
@@ -226,10 +235,10 @@ export function ClipsPanel({
           </h2>
           <p className="text-xs text-ink-400">
             {data
-              ? `${data.clips.filter((b) => b.state === "done" || b.state === "flagged").length} of ${data.clips.length} clips made`
+              ? madeCount === total && total ? `All ${total} clips are made` : `${madeCount} of ${total} clips made`
               : "Loading…"}
             {p.flagged ? ` · ${p.flagged} to check` : ""}
-            {remaining ? ` · left to make: ${usd(remaining.total)}` : ""}
+            {remaining ? (missing ? ` · left to make: ${usd(remaining.total)}` : "") : ""}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -243,20 +252,18 @@ export function ClipsPanel({
               Resume{remaining ? ` (${usd(remaining.total)})` : ""}
             </button>
           )}
-          {!generating && !p.can_resume && (
+          {!generating && !p.can_resume && !(remaining && !missing && !stale) && (
             <button
               type="button"
-              className={missing || stale ? "btn-primary" : "btn-ghost"}
-              disabled={locked || !hasScript || !remaining || !(missing || stale)}
+              className="btn-primary"
+              disabled={locked || !hasScript || !remaining}
               onClick={() => askGenerate(false)}
             >
               {!remaining
                 ? "Working out the price…"
                 : missing
-                  ? `Generate (${usd(remaining.total)})`
-                  : stale
-                    ? "Update clips (free)"
-                    : "All clips made"}
+                  ? `Make the voices (${usd(remaining.total)})`
+                  : "Update clips (free)"}
             </button>
           )}
         </div>
@@ -283,7 +290,7 @@ export function ClipsPanel({
 
       <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-ink-800 pt-3">
         <label className="text-xs flex flex-col gap-1">
-          <span className="text-ink-400">Preview</span>
+          <span className="text-ink-300">Hear a part first</span>
           <select className="input text-xs" value={previewScope} onChange={(e) => setPreviewScope(e.target.value)}>
             <option value="first1">The first minute</option>
             <option value="first">The first 3 minutes</option>
@@ -295,7 +302,7 @@ export function ClipsPanel({
           </select>
         </label>
         <button type="button" className="btn-ghost" disabled={locked || !hasScript} onClick={askPreview}>
-          {busy === "preview" ? "Making the preview…" : "Preview"}
+          {busy === "preview" ? "Making the preview…" : "Make a preview"}
         </button>
         {p.preview && (
           <audio
@@ -323,12 +330,12 @@ export function ClipsPanel({
                 </option>
               ))}
             </select>
-            <label className="inline-flex items-center gap-1">
+            <label className="tap inline-flex items-center gap-2">
               <input type="checkbox" checked={onlyFlagged} onChange={(e) => setOnlyFlagged(e.target.checked)} />
               Only clips to check
             </label>
           </div>
-          <ol className="flex flex-col gap-2 max-h-[32rem] overflow-y-auto pr-1">
+          <ol className="flex flex-col gap-2 max-h-[70vh] overflow-y-auto pr-1">
             {blocks.map((b) => (
               <CueBlock
                 key={b.key}
@@ -351,7 +358,7 @@ export function ClipsPanel({
             <ClipPriceNote price={confirm.price} />.
           </p>
           {confirm.price && <BackgroundLines price={confirm.price} />}
-          {confirm.price?.note && <p className="text-xs text-ink-500 mt-1">{confirm.price.note}</p>}
+          {confirm.price?.note && <p className="text-xs text-ink-400 mt-1">{confirm.price.note}</p>}
           <div className="mt-4 flex justify-end gap-2">
             <button type="button" className="btn-ghost" onClick={() => setConfirm(null)}>
               Not now
@@ -394,12 +401,12 @@ function CueBlock({
     <li
       id={`clip-${b.key}`}
       className={clsx(
-        "rounded-lg border p-2 text-sm scroll-mt-4",
+        "rounded-lg border p-3 text-sm scroll-mt-20",
         flagged ? "border-amber-500/50 bg-amber-500/5" : "border-ink-700 bg-ink-900/40"
       )}
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-col gap-2">
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             {b.kind === "voice" ? (
               <span className="font-semibold text-amber-200">{b.speaker}</span>
@@ -410,11 +417,11 @@ function CueBlock({
             )}
             {b.tags && b.tags.length > 0 && <span className="text-violet-300">{b.tags.map((t) => `[${t}]`).join("")}</span>}
             {!playsThroughout(b) ? (
-              <span className="text-ink-500">
+              <span className="text-ink-400">
                 line{b.lines.length > 1 ? "s" : ""} {b.lines.length > 1 ? `${b.lines[0]}–${b.lines[b.lines.length - 1]}` : b.lines[0]}
               </span>
             ) : (
-              <span className="text-ink-500">{b.preset ? "preset, whole story" : "whole story"}</span>
+              <span className="text-ink-400">{b.preset ? "preset, whole story" : "whole story"}</span>
             )}
             <span className={clsx("rounded-full border px-1.5 py-px", STATE_TONE[b.state] ?? STATE_TONE.missing)}>
               {STATE_LABEL[b.state] ?? b.state}
@@ -429,9 +436,9 @@ function CueBlock({
           </p>
           {flagged && sel?.error && <p className="mt-1 text-xs text-amber-200">{sel.error} Listen before you use it, or make a new take.</p>}
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
           {sel && (
-              <audio controls preload="none" className="h-8 w-48" src={api.soundUrl(sel.url, sel.id)} aria-label="Play this clip" />
+              <audio controls preload="none" className="h-10 min-w-48 flex-1" src={api.soundUrl(sel.url, sel.id)} aria-label="Play this clip" />
           )}
           <button
             type="button"
@@ -443,7 +450,7 @@ function CueBlock({
             {busy === `regen:${b.key}` ? "Making…" : `${sel ? "New take" : "Make"} (${usd(b.cost)})`}
           </button>
           {b.takes.length > 1 && (
-            <button type="button" className="text-xs underline text-ink-300" onClick={() => setShowTakes((v) => !v)}>
+            <button type="button" className="tap text-xs underline text-ink-200" onClick={() => setShowTakes((v) => !v)}>
               {b.takes.length} takes
             </button>
           )}
@@ -454,7 +461,7 @@ function CueBlock({
           {b.takes.map((t) => (
             <li key={t.id} className="flex flex-wrap items-center gap-2 text-xs">
               <span className="w-14 text-ink-400">Take {t.take_no}</span>
-              <audio controls preload="none" className="h-7 w-44" src={api.soundUrl(t.url, t.id)} />
+              <audio controls preload="none" className="h-10 w-48" src={api.soundUrl(t.url, t.id)} />
               {t.status === "flagged" && <span className="text-amber-300">to check</span>}
               {t.fingerprint !== (b.takes.find((x) => x.id === b.selected)?.fingerprint ?? t.fingerprint) && (
                 <span className="text-sky-300">other voice</span>
@@ -464,7 +471,7 @@ function CueBlock({
               ) : (
                 <button
                   type="button"
-                  className="underline disabled:opacity-40"
+                  className="tap underline disabled:opacity-40"
                   disabled={locked || busy === `take:${t.id}`}
                   onClick={() => onSelect(t.id)}
                 >

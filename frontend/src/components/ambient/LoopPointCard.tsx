@@ -86,7 +86,7 @@ export function LoopPointCard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-medium">Loop point</h3>
-          <div className="text-[11px] text-ink-400">
+          <div className="text-xs text-ink-400">
             Loops the stretch of the clip whose end matches its start best. Looked for on this server, free.
           </div>
         </div>

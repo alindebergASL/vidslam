@@ -127,14 +127,14 @@ function Inner() {
                 {versionOf(r)}
                 {/* On the light active chip, ink-400 grey fails contrast;
                     use the chip's dark ink there. */}
-                <span className={`text-[10px] ${isCurrent ? "text-ink-700" : "text-ink-400"}`}>
+                <span className={`text-xs ${isCurrent ? "text-ink-700" : "text-ink-400"}`}>
                   {new Date(r.created_at).toLocaleTimeString([], {
                     hour: "2-digit",
                     minute: "2-digit",
                   })}
                 </span>
                 {isCompare && (
-                  <span className="text-[10px] text-accent ml-1">compare</span>
+                  <span className="text-xs text-accent ml-1">compare</span>
                 )}
               </Link>
             );

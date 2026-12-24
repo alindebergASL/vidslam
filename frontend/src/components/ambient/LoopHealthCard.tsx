@@ -64,7 +64,7 @@ function SeamPlayer({ health, aspect }: { health: LoopHealth; aspect: string }) 
         <div className="absolute inset-y-0 left-0 rounded-full bg-ink-500" style={{ width: pct(t) }} />
         <div className="absolute -top-1 -bottom-1 w-0.5 bg-amber-300" style={{ left: pct(join) }} />
       </div>
-      <div className="flex justify-between text-[11px] text-ink-400">
+      <div className="flex justify-between text-xs text-ink-400">
         <span>End of the loop</span>
         <span className="text-amber-300">Join at {clock(join)}</span>
         <span>Start of the loop</span>
@@ -123,7 +123,7 @@ export function LoopHealthCard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-medium">Loop health</h3>
-          <div className="text-[11px] text-ink-400">
+          <div className="text-xs text-ink-400">
             How the loop joins, flickers, freezes and drifts. Measured on this server, free.
           </div>
         </div>
@@ -147,7 +147,7 @@ export function LoopHealthCard({
               type="button"
               role="tab"
               aria-selected={i === idx}
-              className={clsx("chip text-[11px] py-0.5 inline-flex items-center gap-1.5", i === idx && "chip-active")}
+              className={clsx("chip text-xs py-0.5 inline-flex items-center gap-1.5", i === idx && "chip-active")}
               onClick={() => setPick(i)}
             >
               {healths[i] && (
@@ -179,7 +179,7 @@ export function LoopHealthCard({
             <Reading level={health.frozen.level} text={health.frozen.text} />
             <Reading level={health.drift.level} text={health.drift.text} />
           </ul>
-          <div className="text-[11px] text-ink-500">
+          <div className="text-xs text-ink-400">
             Measured {new Date(health.measured_at).toLocaleString()} over {clock(health.clip_seconds)} of clip.
           </div>
           {showSeam ? (

@@ -567,7 +567,7 @@ function Inner() {
           {project.generated_plan_json ? "Original script" : "Script"}
         </label>
         {project.generated_plan_json && (
-          <p className="text-[11px] text-ink-400 -mt-1 mb-2">
+          <p className="text-xs text-ink-400 -mt-1 mb-2">
             What you wrote. The planner turns it into the spoken script below. Changes here reach the spoken
             script only when you re-plan and choose to start fresh.
           </p>
@@ -696,7 +696,7 @@ function Inner() {
                 ))}
               </ul>
               {project.status === "completed" && (
-                <p className="text-[11px] text-amber-200/70 mt-2">
+                <p className="text-xs text-amber-200/70 mt-2">
                   Re-compose is free but keeps the old voiceover and the old clips.
                 </p>
               )}
@@ -717,7 +717,7 @@ function Inner() {
       {!(outOfDate && renderPlan) && flagged.length > 0 && (
         <div className="card p-3 mb-6 border-amber-500/40 bg-amber-500/10">
           <FlaggedLine flagged={flagged} onGo={goToShot} className="text-amber-200" />
-          <p className="text-[11px] text-amber-200/70 mt-1">
+          <p className="text-xs text-amber-200/70 mt-1">
             The check is advice only: the video is still put together with these clips. Open a shot&apos;s takes to
             pick another one, or regenerate it.
           </p>
@@ -790,7 +790,7 @@ function Inner() {
                   title="Show keyboard shortcuts"
                   aria-label="Show keyboard shortcuts"
                 >
-                  Shortcuts <kbd className="px-1 rounded-sm bg-ink-800 border border-ink-700 font-mono text-[10px]">?</kbd>
+                  Shortcuts <kbd className="px-1 rounded-sm bg-ink-800 border border-ink-700 font-mono text-xs">?</kbd>
                 </button>
                 <button
                   className="btn-ghost text-xs"
@@ -867,7 +867,7 @@ function Inner() {
                   <div className="flex-1 border-t border-transparent group-hover:border-ink-700 group-focus-within:border-ink-700" />
                   <button
                     type="button"
-                    className="text-[11px] text-ink-500 hover:text-ink-100 focus:text-ink-100 opacity-60 group-hover:opacity-100 focus:opacity-100 px-1"
+                    className="text-xs text-ink-400 hover:text-ink-100 focus:text-ink-100 opacity-60 group-hover:opacity-100 focus:opacity-100 px-1"
                     onClick={() => setAdding({ after: s })}
                     aria-label={`Add a shot after shot ${s.shot_order}`}
                     title={`Add a shot after shot ${s.shot_order}. No clip is made until you generate; the dialog says if lip-synced clips after it go out of date.`}
@@ -1000,7 +1000,7 @@ function Inner() {
                     {s.keys.map((k) => (
                       <kbd
                         key={k}
-                        className="px-1.5 py-0.5 text-[10px] rounded-sm bg-ink-800 border border-ink-700 text-ink-100 font-mono"
+                        className="px-1.5 py-0.5 text-xs rounded-sm bg-ink-800 border border-ink-700 text-ink-100 font-mono"
                       >
                         {k}
                       </kbd>
@@ -1009,7 +1009,7 @@ function Inner() {
                 </div>
               ))}
             </dl>
-            <div className="text-[10px] text-ink-400 mt-3">
+            <div className="text-xs text-ink-400 mt-3">
               Letter shortcuts don&apos;t fire while typing in a text field.
             </div>
           </div>
@@ -1158,14 +1158,14 @@ function StoryboardScript({
     <section className="card p-4 mb-6">
       <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 mb-2">
         <h2 className="text-lg font-medium">Voiceover & captions</h2>
-        <span className="text-[11px] text-ink-400">
+        <span className="text-xs text-ink-400">
           What is spoken and shown on screen. After saving, use Generate video to hear a changed script: it
           makes a new voiceover and keeps the clips that still match. Re-compose keeps the old voice.
         </span>
       </div>
       <div className="rounded-lg border border-iris/40 bg-iris/10 p-3 mb-3">
         <label className="label" htmlFor="proj-hook">Opening line (hook)</label>
-        <p className="text-[11px] text-ink-300 -mt-1 mb-2">
+        <p className="text-xs text-ink-300 -mt-1 mb-2">
           The first sentence people hear. It decides whether they keep watching. It is the start of the spoken
           script below.
         </p>
@@ -1389,12 +1389,12 @@ function ShotRow({
               ⠿
             </span>
             <span className="text-xs font-medium text-ink-200">Shot {shot.shot_order}</span>
-            <span className="chip text-[10px] py-0.5">{shotTypeLabel(shot.shot_type)}</span>
+            <span className="chip text-xs py-0.5">{shotTypeLabel(shot.shot_type)}</span>
             <StatusBadge status={shot.status} />
             {hasClip && <InspectionChip inspection={shot.inspection} pending={autoChecking} />}
             {shot.clip_stale && (
               <span
-                className="chip text-[10px] py-0.5 bg-amber-500/10 border-amber-500/40 text-amber-300"
+                className="chip text-xs py-0.5 bg-amber-500/10 border-amber-500/40 text-amber-300"
                 title={
                   (planRow?.reason ? `Why: ${planRow.reason}. ` : "") +
                   "The clip shown is the old one. " +
@@ -1497,7 +1497,7 @@ function ShotRow({
               <div className="label flex items-center gap-2">
                 <span>References</span>
                 {refs.length === 0 && (
-                  <span className="text-[10px] text-ink-400 normal-case tracking-normal">
+                  <span className="text-xs text-ink-400 normal-case tracking-normal">
                     (auto: first 2 of each cast member)
                   </span>
                 )}
@@ -1562,7 +1562,7 @@ function ShotRow({
             {regenBusy ? "Regenerating…" : "Regenerate shot"}
           </button>
           <button
-            className="w-full text-[11px] text-ink-400 hover:text-ink-100 disabled:opacity-50 py-0.5"
+            className="w-full text-xs text-ink-400 hover:text-ink-100 disabled:opacity-50 py-0.5"
             onClick={() => regenerate(false)}
             disabled={regenBusy || needsNewVoice}
             title={
@@ -1601,7 +1601,7 @@ function ShotRow({
           <div className="flex gap-1.5">
             {shot.shot_type !== "end_card" && (
               <button
-                className="btn-ghost flex-1 text-[11px] px-2 py-1 disabled:opacity-50"
+                className="btn-ghost flex-1 text-xs px-2 py-1 disabled:opacity-50"
                 onClick={onDuplicate}
                 disabled={!!editLocked}
                 title={
@@ -1613,7 +1613,7 @@ function ShotRow({
               </button>
             )}
             <button
-              className="btn-ghost flex-1 text-[11px] px-2 py-1 disabled:opacity-50"
+              className="btn-ghost flex-1 text-xs px-2 py-1 disabled:opacity-50"
               onClick={onDelete}
               disabled={!!editLocked || !!deleteBlocked}
               title={editLocked || deleteBlocked || "Delete this shot (asks first)"}
@@ -1661,7 +1661,7 @@ function ShotRow({
                 )}
               </select>
               {modelOverride.startsWith("custom:") && (
-                <div className="text-[10px] text-ink-400 mt-1">
+                <div className="text-xs text-ink-400 mt-1">
                   Trained adapter. Used for this shot&apos;s next clip.
                 </div>
               )}

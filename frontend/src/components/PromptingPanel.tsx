@@ -65,7 +65,7 @@ export function PromptingPanel() {
               disabled={saved === null}
               onChange={(e) => setDraft({ ...draft, [k]: e.target.value })}
             />
-            <div className="text-[10px] text-ink-500 text-right">
+            <div className="text-xs text-ink-400 text-right">
               {draft[k].length}/{MAX}
             </div>
           </div>

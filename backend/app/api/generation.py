@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 from slugify import slugify
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -814,18 +815,24 @@ def export_renders(project_id: int, db: Session = Depends(get_db)) -> StreamingR
 
 @router.get("/renders/recent")
 def recent_renders(limit: int = 12, db: Session = Depends(get_db)) -> list[dict]:
-    """Most-recent completed renders across all projects, for the dashboard gallery."""
+    """The newest completed render of each project, newest first, for the
+    dashboard gallery (its other versions are on the project's page)."""
     limit = max(1, min(limit, 48))
-    rows = (
-        db.query(models.Render, models.VideoProject.title, models.VideoProject.mode)
-        .join(models.VideoProject, models.Render.project_id == models.VideoProject.id)
+    newest = (
+        db.query(func.max(models.Render.id))
         .filter(models.Render.status == "completed", models.Render.final_video_path != "")
+        .group_by(models.Render.project_id)
+    )
+    rows = (
+        db.query(models.Render, models.VideoProject.title, models.VideoProject.mode, models.VideoProject.aspect_ratio)
+        .join(models.VideoProject, models.Render.project_id == models.VideoProject.id)
+        .filter(models.Render.id.in_(newest))
         .order_by(models.Render.created_at.desc())
         .limit(limit)
         .all()
     )
     out: list[dict] = []
-    for r, title, mode in rows:
+    for r, title, mode, aspect in rows:
         if not (r.final_video_path and Path(r.final_video_path).exists()):
             continue
         out.append({
@@ -833,6 +840,7 @@ def recent_renders(limit: int = 12, db: Session = Depends(get_db)) -> list[dict]
             "project_id": r.project_id,
             "project_title": title or "Untitled",
             "project_mode": mode or "",
+            "aspect_ratio": aspect or "9:16",
             "share_token": r.share_token,
             "created_at": r.created_at.isoformat(),
         })

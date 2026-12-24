@@ -1905,14 +1905,14 @@ function TileCard({
       {!tile.imageUrl && !tile.videoUrl && (
         <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-ink-400 text-xs p-3 text-center">
           <span title={tile.status}>{statusText || "Preview unavailable"}</span>
-          {failed && job?.error && <span className="text-[10px] line-clamp-4">{job.error}</span>}
+          {failed && job?.error && <span className="text-xs line-clamp-4">{job.error}</span>}
         </div>
       )}
 
       <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2 bg-linear-to-t from-black/85 to-transparent flex items-end gap-1">
         <div className="min-w-0 flex-1">
           <div className="text-xs text-white font-medium truncate">{tile.label}</div>
-          <div className="text-[10px] text-ink-300 truncate">
+          <div className="text-xs text-ink-300 truncate">
             {tile.sub}
             {cost && (
               <span
@@ -1992,7 +1992,7 @@ function TileCard({
           {tile.status && tile.status !== "completed" && (
             <div
               className={clsx(
-                "chip text-[10px] py-0.5 bg-ink-900/85",
+                "chip text-xs py-0.5 bg-ink-900/85",
                 failed && "text-red-200 border-red-500/40"
               )}
               title={`Status: ${tile.status}`}
@@ -2001,13 +2001,13 @@ function TileCard({
             </div>
           )}
           {job?.label && (
-            <div className="chip text-[10px] py-0.5 bg-ink-900/85 truncate max-w-full" title={job.label}>
+            <div className="chip text-xs py-0.5 bg-ink-900/85 truncate max-w-full" title={job.label}>
               {job.label}
             </div>
           )}
           {job?.options?.join_note && !selectMode && (
             <div
-              className="chip text-[10px] py-0.5 bg-ink-900/85 text-amber-200 truncate max-w-full"
+              className="chip text-xs py-0.5 bg-ink-900/85 text-amber-200 truncate max-w-full"
               title={job.options.join_note}
             >
               {job.options.join_note}
@@ -2015,7 +2015,7 @@ function TileCard({
           )}
           {ranOn && !selectMode && (
             <div
-              className="chip text-[10px] py-0.5 bg-ink-900/85 truncate max-w-full"
+              className="chip text-xs py-0.5 bg-ink-900/85 truncate max-w-full"
               title={`Picked ${job?.provider_model}. With the reference pictures, Sogni ${
                 job?.status === "failed" ? "tried it" : "made it"
               } with ${job?.ran_on_name}.`}
@@ -2027,7 +2027,7 @@ function TileCard({
             <button
               type="button"
               onClick={onOpenSource}
-              className="pointer-events-auto chip text-[10px] py-0.5 bg-ink-900/85 hover:text-white truncate max-w-full"
+              className="pointer-events-auto chip text-xs py-0.5 bg-ink-900/85 hover:text-white truncate max-w-full"
               title={job?.options?.continues_job_id ? "Show the clip this one continues" : "Show the picture this was made from"}
               aria-label={
                 job?.options?.continues_job_id
@@ -2293,7 +2293,7 @@ function PromptBar({
           <div className="mb-2 flex flex-wrap gap-1.5 text-xs text-ink-300">
             <span>References:</span>
             {selectedAssets.map((a) => (
-              <span key={a.id} className="chip py-0.5 text-[11px]">
+              <span key={a.id} className="chip py-0.5 text-xs">
                 {a.owner_kind === "avatar" ? "Char" : "Scene"} #{a.id} · {a.asset_type}
               </span>
             ))}
@@ -2305,7 +2305,7 @@ function PromptBar({
 
         {startsFromPicture && firstFrame && (
           <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-ink-300">
-            <span className="chip py-0.5 pl-0.5 pr-1 text-[11px] flex items-center gap-1.5">
+            <span className="chip py-0.5 pl-0.5 pr-1 text-xs flex items-center gap-1.5">
               <img
                 src={firstFrame.thumbUrl}
                 alt=""
@@ -2587,7 +2587,7 @@ function PromptBar({
                 placeholder="e.g. text overlays, crowds, cartoon look"
                 className="input text-xs py-1 flex-1 min-w-[12rem]"
               />
-              <span className="text-[11px] text-ink-400 basis-full">
+              <span className="text-xs text-ink-400 basis-full">
                 Your defaults from{" "}
                 <a href="/settings#prompting" className="underline">
                   Settings → Prompting

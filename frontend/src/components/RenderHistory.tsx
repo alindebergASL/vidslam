@@ -112,7 +112,7 @@ export function RenderHistory({
                     </div>
                   )}
                   {isLatest && (
-                    <span className="absolute top-2 left-2 chip text-[10px] py-0.5 grad border-transparent text-ink-950">
+                    <span className="absolute top-2 left-2 chip text-xs py-0.5 grad border-transparent text-ink-950">
                       Latest
                     </span>
                   )}
@@ -122,12 +122,12 @@ export function RenderHistory({
                     <span className="text-xs font-medium min-w-0 truncate" title={label}>{label}</span>
                     <StatusBadge status={stopped ? "stopped" : r.status} />
                   </div>
-                  <div className="text-[10px] text-ink-400 mt-1">
+                  <div className="text-xs text-ink-400 mt-1">
                     {new Date(r.created_at).toLocaleString()}
                   </div>
                   {r.error && (
                     <div
-                      className={`text-[10px] text-accent mt-1 ${stopped ? "line-clamp-4" : "truncate"}`}
+                      className={`text-xs text-accent mt-1 ${stopped ? "line-clamp-4" : "truncate"}`}
                       title={r.error}
                     >
                       {r.error}
@@ -138,7 +138,7 @@ export function RenderHistory({
               {canCompare && (
                 <Link
                   href={`/projects/${projectId}/render?id=${latest.id}&compare=${r.id}`}
-                  className="absolute top-2 right-2 chip text-[10px] py-0.5 bg-ink-900/80 border-ink-700 hover:border-accent hover:text-accent transition"
+                  className="absolute top-2 right-2 chip text-xs py-0.5 bg-ink-900/80 border-ink-700 hover:border-accent hover:text-accent transition"
                   title={`Compare ${label} side by side with the latest version`}
                   aria-label={`Compare ${label} with the latest version`}
                   onClick={(e) => e.stopPropagation()}

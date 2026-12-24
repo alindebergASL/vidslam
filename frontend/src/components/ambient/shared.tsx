@@ -285,7 +285,7 @@ export function SeamBadge({ treatment, className }: { treatment: SeamTreatment |
   if (!v) return null;
   return (
     <span
-      className={clsx("inline-flex items-center rounded-full border px-2 py-0.5 text-[11px]", SEAM_TONE[v.tone], className)}
+      className={clsx("inline-flex items-center rounded-full border px-2 py-0.5 text-xs", SEAM_TONE[v.tone], className)}
       title={v.title}
     >
       {v.label}
@@ -319,7 +319,7 @@ export function PlanSummary({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-1.5" aria-label="Loop clips">
         {plan.anchored && (
-          <span className="chip text-[11px] py-0.5 px-2 border-iris/40 text-iris-soft" title="Anchor still: first frame of clip 1 and last frame of the final clip">
+          <span className="chip text-xs py-0.5 px-2 border-iris/40 text-iris-soft" title="Anchor still: first frame of clip 1 and last frame of the final clip">
             ◎ anchor
           </span>
         )}
@@ -347,7 +347,7 @@ export function PlanSummary({
         </div>
       )}
       {!compact && (
-        <div className="flex flex-wrap gap-1.5 text-[11px]">
+        <div className="flex flex-wrap gap-1.5 text-xs">
           {measured ? (
             <span className={clsx("rounded-full border px-2 py-0.5", SEAM_TONE[measured.tone])} title={measured.title}>
               {measured.label}
@@ -378,7 +378,7 @@ export function PlanSummary({
         </div>
       )}
       {!compact && plan.notes.length > 0 && (
-        <ul className="text-[11px] text-ink-400 space-y-0.5">
+        <ul className="text-xs text-ink-400 space-y-0.5">
           {plan.notes.map((n) => (
             <li key={n}>· {n}</li>
           ))}
@@ -465,7 +465,7 @@ export function LookControls({
               className="w-full accent-iris"
               aria-valuetext={strengthLabel(cfg.look_strength)}
             />
-            <div className="flex justify-between text-[10px] text-ink-400">
+            <div className="flex justify-between text-xs text-ink-400">
               <span>Mostly realistic</span>
               <span>Fully stylized</span>
             </div>
@@ -667,7 +667,7 @@ export function OverlayControls({
           </>
         )}
       </div>
-      <p className="text-[11px] text-ink-400">Title and watermark are free; changing overlays only needs a re-render.</p>
+      <p className="text-xs text-ink-400">Title and watermark are free; changing overlays only needs a re-render.</p>
     </div>
   );
 }
@@ -680,7 +680,7 @@ export function VariantStrip({ scene }: { scene: AmbientScene }) {
   // The first clip's status reads "completed" only once every variation is done.
   const done = (i: number) => (i === 0 ? !!shots[0]?.clip_path : shots[i]?.status === "completed");
   return (
-    <ul className="flex flex-wrap gap-1.5 text-[11px]" aria-label="Variations">
+    <ul className="flex flex-wrap gap-1.5 text-xs" aria-label="Variations">
       {labels.map((label, i) => (
         <li
           key={label}
@@ -746,7 +746,7 @@ export function SoundControls({
             onChange={(e) => set("sound_volume", Number(e.target.value))}
             className="w-full accent-iris"
           />
-          <p className="text-[11px] text-ink-400 mt-1">
+          <p className="text-xs text-ink-400 mt-1">
             Mixed under the music, or on its own with music set to &ldquo;No music&rdquo;.
           </p>
           <label className="label mt-3" htmlFor={`${idPrefix}-prompt`}>
@@ -764,7 +764,7 @@ export function SoundControls({
             onChange={(e) => set("sound_prompt", e.target.value)}
           />
           {cfg.sound === "auto" && !cfg.sound_prompt.trim() && presets && !autoSoundMatches(cfg, presets) && (
-            <p className="text-[11px] text-amber-300 mt-1">
+            <p className="text-xs text-amber-300 mt-1">
               &ldquo;Match the scene&rdquo; has nothing to match here: pick a sound or write a sound prompt.
             </p>
           )}

@@ -450,7 +450,7 @@ function Inner() {
                     title={picture.file.name}
                   >
                     <span className="text-xs text-ink-100 truncate max-w-full">{picture.file.name}</span>
-                    <span className="text-[11px] text-ink-400 mt-1">Preview after upload (HEIC)</span>
+                    <span className="text-xs text-ink-400 mt-1">Preview after upload (HEIC)</span>
                   </div>
                 ) : (
                   <img src={picture.url} alt="Chosen picture" className="w-full sm:w-40 aspect-video object-cover rounded-md border border-ink-700" />
@@ -805,13 +805,13 @@ function Inner() {
               </div>
 
               <div className="rounded-lg bg-ink-800/60 border border-ink-700 p-3 text-xs">
-                <div className="text-ink-300 uppercase tracking-wider text-[10px] mb-2">Loop recipe</div>
+                <div className="text-ink-300 uppercase tracking-wider text-xs mb-2">Loop recipe</div>
                 <PlanSummary plan={plan} total={cfg.total_seconds} />
               </div>
 
               <div>
                 <div className="flex items-baseline justify-between">
-                  <div className="text-ink-300 uppercase tracking-wider text-[10px]">Estimated cost</div>
+                  <div className="text-ink-300 uppercase tracking-wider text-xs">Estimated cost</div>
                   <div className="text-base font-semibold">
                     {estimate ? `$${estimate.total.toFixed(2)}` : "—"}
                   </div>
@@ -828,13 +828,13 @@ function Inner() {
                     ))}
                   </ul>
                 )}
-                <p className="text-[11px] text-ink-400 mt-2">
+                <p className="text-xs text-ink-400 mt-2">
                   Same price for 10 minutes or 3 hours — only the loop clips and music hit a provider.
                 </p>
               </div>
 
               <fieldset className="space-y-2">
-                <legend className="text-ink-300 uppercase tracking-wider text-[10px] mb-2">After creating</legend>
+                <legend className="text-ink-300 uppercase tracking-wider text-xs mb-2">After creating</legend>
                 {pictureFirstOk && (
                   <AfterOption
                     checked={mode === "picture"}
@@ -885,7 +885,7 @@ function Inner() {
                   : "Create scene"}
               </button>
               {phase === "picture" && (
-                <p className="text-[11px] text-ink-400" role="status">
+                <p className="text-xs text-ink-400" role="status">
                   This can take a couple of minutes. The scene page opens when the picture is ready.
                 </p>
               )}
@@ -935,7 +935,7 @@ function AfterOption({
 function StepHeading({ n, title, hint }: { n: number; title: string; hint: string }) {
   return (
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-4">
-      <span className="grad text-ink-950 text-[11px] font-bold rounded-full w-5 h-5 inline-flex items-center justify-center">
+      <span className="grad text-ink-950 text-xs font-bold rounded-full w-5 h-5 inline-flex items-center justify-center">
         {n}
       </span>
       <h2 className="text-base font-medium whitespace-nowrap">{title}</h2>
@@ -971,7 +971,7 @@ function SourceOption({
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-medium">{title}</span>
         {badge && (
-          <span className="text-[10px] uppercase tracking-wider text-ink-300 border border-ink-600 rounded-full px-1.5 py-0.5">
+          <span className="text-xs uppercase tracking-wider text-ink-300 border border-ink-600 rounded-full px-1.5 py-0.5">
             {badge}
           </span>
         )}

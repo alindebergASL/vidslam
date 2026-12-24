@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { Fold } from "@/components/sound/Steps";
 import { useToast } from "@/components/Toaster";
 import { BED_PRESET_STYLES, BackgroundFields } from "@/components/sound/shared";
 import { api, errorText, type BedPreset, type SoundStory } from "@/lib/api";
@@ -56,10 +57,7 @@ export function BackgroundPanel({
   };
 
   return (
-    <section className="card p-3 flex flex-col gap-2" aria-labelledby="background-h">
-      <h2 id="background-h" className="text-sm font-semibold">
-        Background
-      </h2>
+    <Fold title="Background" note={edited ? "not saved yet" : value.music_prompt.trim() ? "with music" : value.beds ? "sounds, no music" : "off"}>
       <BackgroundFields
         style={style}
         beds={value.beds}
@@ -74,6 +72,6 @@ export function BackgroundPanel({
       <button type="button" className="btn-ghost" disabled={disabled || saving || !edited} onClick={save}>
         {saving ? "Saving…" : "Save background"}
       </button>
-    </section>
+    </Fold>
   );
 }

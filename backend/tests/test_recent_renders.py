@@ -62,3 +62,13 @@ def test_recent_renders_limit_and_route_ordering(auth_client):
     # The literal /recent route must not shadow /renders/{id}.
     rid = auth_client.get("/api/renders/recent?limit=1").json()[0]["render_id"]
     assert auth_client.get(f"/api/renders/{rid}").status_code == 200
+
+
+def test_recent_renders_shows_each_project_once(auth_client):
+    a = _render_project(auth_client, "Alpha")
+    b = _render_project(auth_client, "Beta")
+    old = {r["project_id"]: r["render_id"] for r in auth_client.get("/api/renders/recent").json()}
+    assert auth_client.post(f"/api/projects/{a}/recompose").status_code < 300
+    rows = auth_client.get("/api/renders/recent").json()
+    assert [r["project_id"] for r in rows] == [a, b]
+    assert rows[0]["render_id"] > old[a] and rows[0]["aspect_ratio"] == "9:16"

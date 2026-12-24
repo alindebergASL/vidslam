@@ -320,11 +320,11 @@ function Inner() {
                     ? "Working out the price…"
                     : plan.summary}
                 </div>
-                <p className="text-[11px] text-ink-400 mt-0.5">
+                <p className="text-xs text-ink-400 mt-0.5">
                   An estimate. Each opening becomes its own video next to the original.
                 </p>
                 {blockReason && selected.length > 0 && (
-                  <p className="text-[11px] text-amber-200 mt-0.5" role="status">
+                  <p className="text-xs text-amber-200 mt-0.5" role="status">
                     {blockReason}
                   </p>
                 )}
@@ -359,7 +359,7 @@ function Inner() {
                         {progressText(v) || STATUS_TEXT[v.status] || "Working…"}
                       </div>
                       {/* A note while it is being made (e.g. waiting for OpenRouter credit). */}
-                      {v.error && <p className="text-[11px] text-ink-300 mt-1">{v.error}</p>}
+                      {v.error && <p className="text-xs text-ink-300 mt-1">{v.error}</p>}
                     </div>
                     {v.status !== "composing" && (
                       <button
@@ -413,7 +413,7 @@ function StrandedDrafts({
   return (
     <section aria-labelledby="hl-stranded" className="mb-6">
       <h2 id="hl-stranded" className="text-base font-medium mb-1">Openings not made</h2>
-      <p className="text-[11px] text-ink-400 mb-2">
+      <p className="text-xs text-ink-400 mb-2">
         These can&apos;t be made from this version right now
         {reason ? ` (${reason.replace(/\.$/, "")})` : ""}. You can remove them.
       </p>
@@ -426,7 +426,7 @@ function StrandedDrafts({
                 {v.hook_text}
               </div>
               {v.status === "failed" && v.error && (
-                <p className="text-[11px] text-red-300 mt-0.5">{v.error}</p>
+                <p className="text-xs text-red-300 mt-0.5">{v.error}</p>
               )}
             </div>
             <button
@@ -548,7 +548,7 @@ function Original({
               </div>
               {previewUrl && (
                 <div>
-                  <div className="text-[11px] text-ink-400 mb-1">
+                  <div className="text-xs text-ink-400 mb-1">
                     Listen: the opening up to {sec(win)}, plus half a second. It should stop right after the first
                     sentence.
                   </div>
@@ -654,11 +654,11 @@ function Drafts({
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
           <h2 id="hl-new" className="text-base font-medium">New openings</h2>
-          <p className="text-[11px] text-ink-400">
+          <p className="text-xs text-ink-400">
             Up to {lab.max_per_request} at a time. Only the safety check is paid (a fraction of a cent) until you listen or make the videos.
           </p>
           {full && (
-            <p className="text-[11px] text-amber-200" role="status">
+            <p className="text-xs text-amber-200" role="status">
               This version has as many other openings as it can ({base.max_per_base}). Remove one to add another.
             </p>
           )}
@@ -768,7 +768,7 @@ function FitMeter({ text, base, window }: { text: string; base: HookBase; window
       <div className="h-1.5 rounded-full bg-ink-800 overflow-hidden" aria-hidden>
         <div className={clsx("h-full", fits ? "bg-emerald-400" : "bg-amber-400")} style={{ width: `${pct}%` }} />
       </div>
-      <div className={clsx("text-[11px] mt-1", fits ? "text-emerald-300" : "text-amber-200")}>
+      <div className={clsx("text-xs mt-1", fits ? "text-emerald-300" : "text-amber-200")}>
         {fits
           ? `Fits · about ${sec(est)} of ${sec(window)}`
           : `Might be about ${overflow.toFixed(1)} s too long · listen to check, or shorten it`}
@@ -815,7 +815,7 @@ function LocalCard({
         autoFocus={!item.text}
       />
       <FitMeter text={item.text} base={base} window={win} />
-      {item.error && <p className="text-[11px] text-red-300">{item.error}</p>}
+      {item.error && <p className="text-xs text-red-300">{item.error}</p>}
       <button
         type="button"
         className="btn-primary text-sm disabled:opacity-50 self-start"
@@ -963,7 +963,7 @@ function DraftCard({
         </label>
       </div>
       {v.status === "failed" && (
-        <p className="text-[11px] text-red-300 rounded-md border border-red-500/30 bg-red-500/10 px-2 py-1">
+        <p className="text-xs text-red-300 rounded-md border border-red-500/30 bg-red-500/10 px-2 py-1">
           Last try failed: {v.error || "unknown error"}. Change it or make it again.
         </p>
       )}
@@ -983,28 +983,28 @@ function DraftCard({
       <Shot1Choice base={base} v={v} row={row} busy={busy} onPatch={patch} onDirty={setShotDirty} />
 
       {row && row.notes.length > 0 && (
-        <ul className="text-[11px] text-ink-300 space-y-0.5">
+        <ul className="text-xs text-ink-300 space-y-0.5">
           {row.notes.map((n) => (
             <li key={n}>{n}</li>
           ))}
         </ul>
       )}
       {row && row.warnings.length > 0 && (
-        <ul className="text-[11px] text-amber-200 space-y-0.5">
+        <ul className="text-xs text-amber-200 space-y-0.5">
           {row.warnings.map((w) => (
             <li key={w}>{w}</li>
           ))}
         </ul>
       )}
-      {row && !row.ok && <p className="text-[11px] text-red-300">{row.error}</p>}
-      {error && <p className="text-[11px] text-red-300">{error}</p>}
+      {row && !row.ok && <p className="text-xs text-red-300">{row.error}</p>}
+      {error && <p className="text-xs text-red-300">{error}</p>}
 
       <div className="mt-1 space-y-2">
         {audioUrl && !textDirty && (
           <audio key={audioUrl} controls preload="none" src={api.mediaUrl(audioUrl)} className="w-full h-9" />
         )}
         {preview && !preview.fits && (
-          <p className="text-[11px] text-amber-200">
+          <p className="text-xs text-amber-200">
             {preview.message || `About ${preview.overflow_seconds.toFixed(1)} s too long. Shorten it.`} You can still
             hear the line on its own above.
           </p>
@@ -1121,7 +1121,7 @@ function Shot1Choice({
 
   return (
     <fieldset className="mt-1">
-      <legend className="text-[11px] uppercase tracking-wider text-ink-400 mb-1">Shot 1</legend>
+      <legend className="text-xs uppercase tracking-wider text-ink-400 mb-1">Shot 1</legend>
       <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label={`Shot 1 for opening ${v.label}`}>
         {shown.map((o, i) => (
             <button
@@ -1143,14 +1143,14 @@ function Shot1Choice({
               )}
             >
               <span className="block font-medium">{o.label}</span>
-              <span className="block text-[10px] text-ink-400">{priceFor(o.id)}</span>
+              <span className="block text-xs text-ink-400">{priceFor(o.id)}</span>
             </button>
           ))}
       </div>
 
       {choice === "take" && (
         <div className="mt-2">
-          <div className="text-[11px] text-ink-400 mb-1">Pick a take</div>
+          <div className="text-xs text-ink-400 mb-1">Pick a take</div>
           <div className="flex gap-2 overflow-x-auto pb-1">
             {otherTakes.map((t) => {
               const on = v.shot1_source === "take" && v.shot1_take_id === t.id;
@@ -1169,7 +1169,7 @@ function Shot1Choice({
                 >
                   <video src={`${api.mediaUrl(t.url)}#t=0.1`} preload="metadata" muted playsInline className="w-full h-full object-cover" />
                   {t.id === shot1.take_id && (
-                    <span className="absolute bottom-0 inset-x-0 text-[9px] bg-ink-950/80 text-ink-200">now</span>
+                    <span className="absolute bottom-0 inset-x-0 text-xs bg-ink-950/80 text-ink-200">now</span>
                   )}
                 </button>
               );
@@ -1180,7 +1180,7 @@ function Shot1Choice({
 
       {choice === "new" && (
         <div className="mt-2 space-y-1.5">
-          <label className="text-[11px] text-ink-400 block" htmlFor={`prompt-${v.id}`}>
+          <label className="text-xs text-ink-400 block" htmlFor={`prompt-${v.id}`}>
             What shot 1 should show
           </label>
           <AutoTextarea
@@ -1199,7 +1199,7 @@ function Shot1Choice({
             {v.shot1_source === "new" ? "Save prompt" : "Use this prompt"}
           </button>
           {v.shot1_source !== "new" && (
-            <p className="text-[10px] text-ink-400">The price shows once the prompt is saved.</p>
+            <p className="text-xs text-ink-400">The price shows once the prompt is saved.</p>
           )}
         </div>
       )}
@@ -1274,7 +1274,7 @@ function Compare({
   return (
     <section aria-labelledby="hl-compare" className="mb-6">
       <h2 id="hl-compare" className="text-base font-medium">Side by side</h2>
-      <p className="text-[11px] text-amber-200 mt-1 mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2">
+      <p className="text-xs text-amber-200 mt-1 mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2">
         {note}
       </p>
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -1284,7 +1284,7 @@ function Compare({
               <div className="px-3 py-2 flex items-start gap-2 border-b border-ink-800">
                 <span className="chip text-xs font-semibold shrink-0">{c.label}</span>
                 <div className="min-w-0 min-h-[3.25rem]">
-                  <div className="text-[11px] text-ink-400">
+                  <div className="text-xs text-ink-400">
                     {c.style} · {c.versionLabel}
                   </div>
                   <div className="text-sm break-words line-clamp-2" title={c.text}>“{c.text}”</div>
@@ -1300,7 +1300,7 @@ function Compare({
                   className="w-full max-h-[60vh] mx-auto"
                 />
               </div>
-              <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-400">
+              <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-400">
                 <span>{c.cost}</span>
                 <span className="flex gap-2">
                   <Link href={`/projects/${projectId}/render?id=${c.renderId}`} className="hover:underline text-ink-300">

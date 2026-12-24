@@ -167,7 +167,7 @@ export function ModelsPanel() {
           <h2 id="models-h" className="text-lg font-medium flex items-center gap-2">
             Models
             {newVisible > 0 && (
-              <span className="chip text-[11px] py-0.5 grad border-transparent text-ink-950">
+              <span className="chip text-xs py-0.5 grad border-transparent text-ink-950">
                 {newVisible} new
               </span>
             )}
@@ -184,7 +184,7 @@ export function ModelsPanel() {
 
       {error && <div role="alert" className="text-sm text-accent mb-3">{error}</div>}
       {cat && Object.keys(cat.errors || {}).length > 0 && (
-        <div className="text-[11px] text-amber-200 border border-amber-500/30 bg-amber-500/10 rounded-md px-3 py-2 mb-3">
+        <div className="text-xs text-amber-200 border border-amber-500/30 bg-amber-500/10 rounded-md px-3 py-2 mb-3">
           Some sources failed on the last poll (showing their previous models):{" "}
           {Object.entries(cat.errors).map(([k, v]) => `${k}: ${v.slice(0, 80)}`).join(" · ")}
         </div>
@@ -200,7 +200,7 @@ export function ModelsPanel() {
             className={clsx("chip text-xs", kind === k.id && "chip-active")}
           >
             {k.label}
-            {newByKind(k.id) > 0 && <span className="text-[10px] text-accent font-semibold">+{newByKind(k.id)}</span>}
+            {newByKind(k.id) > 0 && <span className="text-xs text-accent font-semibold">+{newByKind(k.id)}</span>}
           </button>
         ))}
       </div>
@@ -212,7 +212,7 @@ export function ModelsPanel() {
       ) : (
         <>
           <div className="rounded-lg border border-iris/40 bg-iris/10 p-3 mb-3">
-            <div className="text-[10px] uppercase tracking-wider text-ink-300">
+            <div className="text-xs uppercase tracking-wider text-ink-300">
               Active {KINDS.find((k) => k.id === kind)?.label.toLowerCase()} model
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 mt-1">
@@ -220,7 +220,7 @@ export function ModelsPanel() {
                 <div className="text-sm font-medium break-all">
                   {active?.model || (kind === "lipsync" ? "Off" : "—")}
                 </div>
-                <div className="text-[11px] text-ink-300">
+                <div className="text-xs text-ink-300">
                   served by {PROVIDER_LABEL[active?.provider ?? ""] ?? active?.provider}
                   {active?.is_default ? " · .env default" : ` · default is ${active?.default || "off"}`}
                 </div>
@@ -251,7 +251,7 @@ export function ModelsPanel() {
               </div>
             </div>
             {active?.provider === "mock" && active.model && !active.model.startsWith("mock/") && (
-              <p className="text-[11px] text-amber-200 mt-2">
+              <p className="text-xs text-amber-200 mt-2">
                 Selected, but mocked: MOCK_PROVIDERS is on or this provider&apos;s key isn&apos;t set (see API keys below).
               </p>
             )}
@@ -272,13 +272,13 @@ export function ModelsPanel() {
             </label>
           </div>
           {kind === "chat" && adultFeatures(contentMode) === true && contentMode?.adult && (
-            <p role="note" className="text-[11px] text-amber-300 mb-2">
+            <p role="note" className="text-xs text-amber-300 mb-2">
               Adult mode is on: storyboard planning, ✨ Enhance and scene rewrites use {contentMode.text_model}. The
               planner chosen here applies while Adult mode is off (Settings → Adult content).
             </p>
           )}
           {hiddenOff.count > 0 && (
-            <p className="text-[11px] text-ink-400 mb-2">
+            <p className="text-xs text-ink-400 mb-2">
               {hiddenOff.count} model{hiddenOff.count === 1 ? "" : "s"} hidden: {hiddenOff.providers.join(", ")}{" "}
               {hiddenOff.providers.length === 1 ? "is" : "are"} switched off in Settings → API keys.
             </p>
@@ -303,16 +303,16 @@ export function ModelsPanel() {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-sm font-medium">{e.name}</span>
-                      {e.new && <span className="text-[10px] font-semibold uppercase tracking-wider text-accent">new</span>}
-                      {!e.usable && <span className="text-[10px] text-ink-400">needs {PROVIDER_LABEL[e.provider] ?? e.provider} key</span>}
+                      {e.new && <span className="text-xs font-semibold uppercase tracking-wider text-accent">new</span>}
+                      {!e.usable && <span className="text-xs text-ink-400">needs {PROVIDER_LABEL[e.provider] ?? e.provider} key</span>}
                     </div>
-                    <div className="text-[11px] text-ink-400 break-all">{e.id} · {PROVIDER_LABEL[e.provider] ?? e.provider}</div>
+                    <div className="text-xs text-ink-400 break-all">{e.id} · {PROVIDER_LABEL[e.provider] ?? e.provider}</div>
                     {(e.notes || ((e.provider === "sogni" || e.provider === "runware") && e.description)) && (
-                      <div className="text-[11px] text-ink-300 mt-0.5">{e.notes || e.description}</div>
+                      <div className="text-xs text-ink-300 mt-0.5">{e.notes || e.description}</div>
                     )}
                     <div className="flex flex-wrap gap-1 mt-1">
                       {chips(e).map((c) => (
-                        <span key={c} className="rounded-sm border border-ink-700 px-1.5 py-px text-[10px] text-ink-300">{c}</span>
+                        <span key={c} className="rounded-sm border border-ink-700 px-1.5 py-px text-xs text-ink-300">{c}</span>
                       ))}
                     </div>
                   </div>

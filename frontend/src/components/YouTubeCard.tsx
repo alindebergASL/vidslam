@@ -57,7 +57,7 @@ export function YouTubeCard() {
         </div>
       )}
       {st?.connected && (
-        <p className="text-[11px] text-ink-400 mt-2">
+        <p className="text-xs text-ink-400 mt-2">
           Google&apos;s default quota allows 100 uploads per day. Uploads disclose AI content (containsSyntheticMedia) unless you untick it.
         </p>
       )}

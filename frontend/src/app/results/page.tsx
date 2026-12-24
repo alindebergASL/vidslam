@@ -164,10 +164,10 @@ function Inner() {
             {refreshing ? "Refreshing…" : "Refresh numbers"}
           </button>
           {data?.last_refreshed_at && (
-            <span className="text-[11px] text-ink-400">Last updated {fmtLocal(data.last_refreshed_at)}</span>
+            <span className="text-xs text-ink-400">Last updated {fmtLocal(data.last_refreshed_at)}</span>
           )}
           {data?.last_attempt_failed && (
-            <span className="text-[11px] text-amber-200" title={data.last_attempt_error || undefined}>
+            <span className="text-xs text-amber-200" title={data.last_attempt_error || undefined}>
               Last try{data.last_attempt_at ? ` (${fmtLocal(data.last_attempt_at)})` : ""} failed
               {data.last_attempt_error ? `: ${data.last_attempt_error}` : ""}
             </span>
@@ -264,7 +264,7 @@ function Inner() {
                 </select>
               </label>
             </div>
-            <p className="text-[11px] text-ink-400 mb-2">
+            <p className="text-xs text-ink-400 mb-2">
               Cost is what this video cost to make (whole project). For another opening made in the hook lab it
               is only what that opening cost. “~$” means some of it is an estimate.
             </p>
@@ -273,7 +273,7 @@ function Inner() {
             <div className="hidden md:block card overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="border-b border-ink-800 text-[11px] uppercase tracking-wider text-ink-400">
+                  <tr className="border-b border-ink-800 text-xs uppercase tracking-wider text-ink-400">
                     {COLUMNS.map((c) => {
                       const active = sort.key === c.key;
                       return (
@@ -367,7 +367,7 @@ function HookTests({ tests }: { tests: HookTest[] }) {
   return (
     <section aria-labelledby="hook-tests" className="mb-6">
       <h2 id="hook-tests" className="text-base font-medium">Hook tests</h2>
-      <p className="text-[11px] text-ink-400 mt-0.5 mb-3">
+      <p className="text-xs text-ink-400 mt-0.5 mb-3">
         The same video with different openings. Views per day are compared at the same age (days since upload),
         so a video posted earlier doesn&apos;t win just by being older.
       </p>
@@ -381,7 +381,7 @@ function HookTests({ tests }: { tests: HookTest[] }) {
                 </Link>
                 <span className="text-xs text-ink-400"> · {t.base_version_label}</span>
               </div>
-              <span className="text-[11px] text-ink-400">
+              <span className="text-xs text-ink-400">
                 {t.equal_age_days != null ? `Compared at ${t.equal_age_days} day${t.equal_age_days === 1 ? "" : "s"} old` : "Not enough numbers yet"}
               </span>
             </div>
@@ -409,10 +409,10 @@ function HookTests({ tests }: { tests: HookTest[] }) {
                     <VideoThumb url={e.thumbnail_url} className="w-16 shrink-0" />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="chip text-[10px] py-0.5 font-semibold">{e.hook_label || "?"}</span>
-                        <span className="text-[11px] text-ink-300">{e.hook_style}</span>
+                        <span className="chip text-xs py-0.5 font-semibold">{e.hook_label || "?"}</span>
+                        <span className="text-xs text-ink-300">{e.hook_style}</span>
                         {e.external_url && (
-                          <a href={e.external_url} target="_blank" rel="noreferrer" className="text-[11px] text-iris-soft hover:underline">
+                          <a href={e.external_url} target="_blank" rel="noreferrer" className="text-xs text-iris-soft hover:underline">
                             Open on YouTube
                           </a>
                         )}
@@ -473,14 +473,14 @@ function VideoCell({ r }: { r: ResultRow }) {
         ) : (
           <div className="font-medium truncate" title={r.title}>{r.title}</div>
         )}
-        <div className="text-[11px] text-ink-400 truncate">
+        <div className="text-xs text-ink-400 truncate">
           <Link href={r.project_url} className="hover:underline">{r.project_title || "Untitled"}</Link>
           {r.render_version_label
             ? ` · ${r.render_version_label}`
             : r.render_version != null && ` · Version ${r.render_version}`}
         </div>
         {r.state !== "published" && (
-          <PublishStateBadge state={r.state} className="mt-1 text-[10px]" />
+          <PublishStateBadge state={r.state} className="mt-1 text-xs" />
         )}
       </div>
     </div>
@@ -489,7 +489,7 @@ function VideoCell({ r }: { r: ResultRow }) {
 
 function Trend({ r }: { r: ResultRow }) {
   if (r.views_change == null) {
-    return <span className="text-ink-500 text-xs" title="Needs two days of numbers">—</span>;
+    return <span className="text-ink-400 text-xs" title="Needs two days of numbers">—</span>;
   }
   const up = r.views_change > 0;
   return (
@@ -533,12 +533,12 @@ function GroupCard({ g }: { g: ResultGroup }) {
     <div className={clsx("card p-4", g.too_few && "opacity-80")}>
       <div className="flex items-start justify-between gap-2">
         <div className="text-sm font-medium break-words min-w-0">{g.key}</div>
-        <span className="text-[11px] text-ink-400 whitespace-nowrap">
+        <span className="text-xs text-ink-400 whitespace-nowrap">
           {g.videos} video{g.videos === 1 ? "" : "s"}
           {g.videos_with_numbers < g.videos && ` · ${g.videos_with_numbers} with numbers`}
         </span>
       </div>
-      {g.too_few && <div className="text-[11px] text-amber-200 mt-1">Too few to tell</div>}
+      {g.too_few && <div className="text-xs text-amber-200 mt-1">Too few to tell</div>}
       <dl className="grid grid-cols-2 gap-x-3 gap-y-2 mt-3 text-xs">
         <Stat label="Total views" value={fmtNum(g.total_views)} />
         <Stat label="Median views" value={fmtNum(g.median_views)} />

@@ -266,7 +266,7 @@ function Grid({
           portrait, or an Ingredient (scene, style, object, prop). Add one, then
           you can pull it into any project.
         </div>
-        <div className="text-[11px] text-ink-400 mt-3">
+        <div className="text-xs text-ink-400 mt-3">
           Tip: click <em>+ New</em> at the top, or load the demo cast from the Dashboard.
         </div>
       </div>
@@ -284,14 +284,14 @@ function Grid({
             {it.heroUrl && (
               <img src={String(it.heroUrl)} alt={it.title} className="w-full h-full object-cover" />
             )}
-            <div className="absolute top-2 right-2 chip text-[10px] py-0.5">
+            <div className="absolute top-2 right-2 chip text-xs py-0.5">
               {it.count} asset{it.count === 1 ? "" : "s"}
             </div>
           </div>
           <div className="p-3">
             <div className="text-sm font-medium truncate">{it.title}</div>
             <div className="text-xs text-ink-300 truncate mt-0.5">{it.sub}</div>
-            <div className="text-[10px] text-ink-400 mt-1">
+            <div className="text-xs text-ink-400 mt-1">
               {it.usedInProjects > 0
                 ? `Used in ${it.usedInProjects} project${it.usedInProjects === 1 ? "" : "s"}`
                 : "Not used yet"}
@@ -766,7 +766,7 @@ function DetailDrawer({
                 return <VoiceSampleButton url={cur?.preview_url} name={cur?.name} />;
               })()}
             </div>
-            <div className="text-[10px] text-ink-400">
+            <div className="text-xs text-ink-400">
               {voices.length === 0
                 ? "Mock TTS only — set ELEVENLABS_API_KEY to pick a real voice."
                 : `${voices.length} voice${voices.length === 1 ? "" : "s"} available from the configured TTS provider.`}
@@ -794,7 +794,7 @@ function DetailDrawer({
                   alt={slotLabel(kind, a.asset_type)}
                 />
                 {a.asset_type === "hero" && (
-                  <div className="absolute top-2 left-2 chip text-[10px] py-0.5">Main</div>
+                  <div className="absolute top-2 left-2 chip text-xs py-0.5">Main</div>
                 )}
                 <button
                   onClick={() => removeAsset(a)}
@@ -824,11 +824,11 @@ function DetailDrawer({
                     <option value={a.asset_type}>{a.asset_type}</option>
                   )}
                 </select>
-                <div className="text-[10px] text-ink-400">{a.source === "generated" ? "Generated" : "Uploaded"}</div>
+                <div className="text-xs text-ink-400">{a.source === "generated" ? "Generated" : "Uploaded"}</div>
                 <div className="flex flex-col gap-1 pt-0.5">
                   <button
                     type="button"
-                    className="chip text-[11px] py-1 w-full justify-center text-center"
+                    className="chip text-xs py-1 w-full justify-center text-center"
                     disabled={busyAsset === a.id || startingIds.includes(a.id)}
                     onClick={() => startOp("remove_background", a)}
                     title="Make a copy with the background cut out (transparent PNG). It lands in Studio; this picture stays."
@@ -838,7 +838,7 @@ function DetailDrawer({
                   </button>
                   <button
                     type="button"
-                    className="chip text-[11px] py-1 w-full justify-center text-center"
+                    className="chip text-xs py-1 w-full justify-center text-center"
                     disabled={busyAsset === a.id || startingIds.includes(a.id)}
                     onClick={() => setUpscaling(a)}
                     title="Make a larger copy (×2 or ×4). It lands in Studio; this picture stays."
@@ -869,12 +869,12 @@ function DetailDrawer({
                       {done ? (
                         <img src={api.studioPreview(j.id)} alt={j.label || "Result"} className="w-full h-full object-contain" />
                       ) : (
-                        <span className="text-[10px] text-ink-400">{j.status === "failed" ? "Failed" : "Making…"}</span>
+                        <span className="text-xs text-ink-400">{j.status === "failed" ? "Failed" : "Making…"}</span>
                       )}
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="text-sm truncate">{j.label || j.prompt}</div>
-                      <div className="text-[11px] text-ink-400 truncate">
+                      <div className="text-xs text-ink-400 truncate">
                         {j.status === "failed"
                           ? j.error || "Failed"
                           : done
@@ -890,7 +890,7 @@ function DetailDrawer({
                       {done && (
                         <button
                           type="button"
-                          className="chip text-[11px] py-1 disabled:opacity-50"
+                          className="chip text-xs py-1 disabled:opacity-50"
                           disabled={saved || savingIds.includes(j.id)}
                           onClick={() => saveBack(j.id)}
                           title={`Save it to this ${kind === "avatar" ? "character" : "cast member"} as ${slotLabel(kind, assetType)}`}
@@ -898,7 +898,7 @@ function DetailDrawer({
                           {savingIds.includes(j.id) ? "Saving…" : saved ? "Saved ✓" : "Save back to this slot"}
                         </button>
                       )}
-                      <Link href={`/studio?job=${j.id}`} className="chip text-[11px] py-1">
+                      <Link href={`/studio?job=${j.id}`} className="chip text-xs py-1">
                         Open in Studio
                       </Link>
                     </div>

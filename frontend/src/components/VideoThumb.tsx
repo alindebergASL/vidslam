@@ -17,7 +17,7 @@ export function VideoThumb({ url, className }: { url: string | null | undefined;
           onError={() => setBroken(true)}
         />
       ) : (
-        <span className="text-ink-500 text-lg" aria-hidden>▷</span>
+        <span className="text-ink-400 text-lg" aria-hidden>▷</span>
       )}
     </div>
   );

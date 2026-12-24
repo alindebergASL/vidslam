@@ -64,7 +64,7 @@ export function PicturePicker({ onPick, onClose }: { onPick: (p: PickedImage) =>
                 <div className="aspect-video rounded-md overflow-hidden bg-ink-800 border border-ink-700 group-hover:border-iris/60">
                   <img src={it.url} alt="" className="w-full h-full object-contain" loading="lazy" />
                 </div>
-                <div className="text-[11px] text-ink-300 mt-1 truncate">
+                <div className="text-xs text-ink-300 mt-1 truncate">
                   <span className="text-ink-400">{it.kind === "studio" ? "Studio" : "Cast"} · </span>
                   {it.label}
                 </div>
@@ -158,7 +158,7 @@ export function ScenePicture({
               className="w-full h-full object-cover"
             />
           ) : (
-            <span className="text-[11px] text-ink-400 px-3 text-center">Generated from the prompt</span>
+            <span className="text-xs text-ink-400 px-3 text-center">Generated from the prompt</span>
           )}
         </div>
         <div className="min-w-0 flex-1">
@@ -169,7 +169,7 @@ export function ScenePicture({
               : "Made from the scene prompt when you generate the loop. Or start from a picture of your own."}
           </p>
           {has && scene.loop_status === "pending" && (
-            <p className="text-[11px] text-amber-300 mt-1">
+            <p className="text-xs text-amber-300 mt-1">
               No video has been made from this picture yet. If it looks right, make the loop below.
             </p>
           )}

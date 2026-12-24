@@ -250,7 +250,7 @@ function Inner() {
               <button
                 key={p.label}
                 type="button"
-                className="chip text-[11px] py-1"
+                className="chip text-xs py-1"
                 title={p.direction}
                 onClick={() => {
                   setCreativeDirection(p.direction);
@@ -309,7 +309,7 @@ function Inner() {
                   ) : (
                     <span
                       aria-hidden
-                      className="w-6 h-6 rounded-full bg-ink-700 text-[10px] flex items-center justify-center text-ink-300"
+                      className="w-6 h-6 rounded-full bg-ink-700 text-xs flex items-center justify-center text-ink-300"
                     >
                       {av.name.slice(0, 1).toUpperCase()}
                     </span>
@@ -345,13 +345,13 @@ function Inner() {
                   ) : (
                     <span
                       aria-hidden
-                      className="w-6 h-6 rounded-sm bg-ink-700 text-[10px] flex items-center justify-center text-ink-300"
+                      className="w-6 h-6 rounded-sm bg-ink-700 text-xs flex items-center justify-center text-ink-300"
                     >
                       {ing.kind.slice(0, 1).toUpperCase()}
                     </span>
                   )}
                   <span>{ing.name}</span>
-                  <span className="text-[10px] text-ink-400">{ing.kind}</span>
+                  <span className="text-xs text-ink-400">{ing.kind}</span>
                 </button>
               );
             })}

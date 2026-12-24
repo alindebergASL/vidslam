@@ -136,7 +136,7 @@ export function PresetsMenu({
                     title={p.prompt}
                   >
                     <span className="block truncate text-ink-100">{p.name}</span>
-                    <span className="block truncate text-[10px] text-ink-400">
+                    <span className="block truncate text-xs text-ink-400">
                       {p.kind === "image" ? "Image" : "Video"}
                       {p.aspect_ratio ? ` · ${p.aspect_ratio}` : ""}
                       {p.model ? ` · ${p.model}` : ""}

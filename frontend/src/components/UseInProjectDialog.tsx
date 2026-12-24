@@ -134,7 +134,7 @@ export function UseInProjectDialog({ job, onClose }: { job: StudioJob; onClose: 
                     className="w-full text-left px-3 py-2.5 hover:bg-ink-800 focus-visible:bg-ink-800 disabled:opacity-50"
                   >
                     <span className="block text-sm truncate">{p.title || `Project #${p.id}`}</span>
-                    <span className="block text-[11px] text-ink-400">
+                    <span className="block text-xs text-ink-400">
                       {p.aspect_ratio} · {p.shots?.length ?? 0} shots
                     </span>
                   </button>
@@ -174,7 +174,7 @@ export function UseInProjectDialog({ job, onClose }: { job: StudioJob; onClose: 
                         why ? "opacity-60 cursor-not-allowed" : "hover:bg-ink-800 focus-visible:bg-ink-800"
                       )}
                     >
-                      <span className="w-10 h-14 shrink-0 rounded bg-ink-800 overflow-hidden flex items-center justify-center text-[10px] text-ink-500">
+                      <span className="w-10 h-14 shrink-0 rounded bg-ink-800 overflow-hidden flex items-center justify-center text-xs text-ink-400">
                         {s.clip_path ? (
                           <video
                             src={`${api.shotClip(project.id, s.id)}#t=0.1`}
@@ -192,7 +192,7 @@ export function UseInProjectDialog({ job, onClose }: { job: StudioJob; onClose: 
                         <span className="block text-sm">
                           Shot {s.shot_order} · {shotTypeLabel(s.shot_type)} · {seconds(s.duration_seconds)}
                         </span>
-                        <span className="block text-[11px] text-ink-400 truncate">
+                        <span className="block text-xs text-ink-400 truncate">
                           {why ? <span id={`shot-why-${s.id}`}>{why}</span> : s.prompt}
                         </span>
                       </span>

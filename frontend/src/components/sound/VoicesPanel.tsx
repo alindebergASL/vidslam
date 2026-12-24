@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { Fold } from "@/components/sound/Steps";
 import { useToast } from "@/components/Toaster";
 import { api, errorText, type CastVoice, type SoundConfig, type SoundStory } from "@/lib/api";
 
@@ -113,19 +114,17 @@ export function VoicesPanel({
   };
 
   const d = config?.voices?.default;
+  const ownVoices = names.filter((n) => cast[n]?.voice_id || cast[n]?.model || cast[n]?.provider).length;
   return (
-    <section className="card p-3 flex flex-col gap-2" aria-labelledby="voices-h">
-      <h2 id="voices-h" className="text-sm font-semibold">
-        Voices
-      </h2>
+    <Fold title="Voice settings" note={edited ? "not saved yet" : ownVoices ? `${ownVoices} with their own voice` : route ? "changed" : "the usual voice"}>
       <label className="text-xs flex flex-col gap-1">
-        <span className="text-ink-400">Story voice model</span>
+        <span className="text-ink-300">Voice service for the story</span>
         <RouteSelect
           value={route}
           onChange={pickRoute}
           config={config}
           disabled={disabled}
-          label="Story voice model"
+          label="Voice service for the story"
           inheritLabel={`Default${d ? ` (${ELEVEN_LABEL[d.model] ?? d.model})` : ""}`}
         />
       </label>
@@ -142,13 +141,13 @@ export function VoicesPanel({
               }}
               config={config}
               disabled={disabled}
-              label={`${name}'s voice model`}
-              inheritLabel="As the story"
+              label={`${name}'s voice service`}
+              inheritLabel="Same as the story"
             />
             <input
               className="input text-xs"
-              placeholder="Voice id (empty: the default voice)"
-              aria-label={`${name}'s voice id`}
+              placeholder="Voice ID (empty: the usual voice)"
+              aria-label={`${name}'s voice ID`}
               value={m.voice_id ?? ""}
               disabled={disabled}
               maxLength={120}
@@ -163,7 +162,7 @@ export function VoicesPanel({
                 min={0.7}
                 max={1.2}
                 step={0.05}
-                placeholder="Style"
+                placeholder="Auto"
                 value={m.speed ?? ""}
                 disabled={disabled}
                 onChange={(e) => {
@@ -171,18 +170,17 @@ export function VoicesPanel({
                   setMember(name, { speed: v === undefined || Number.isNaN(v) ? undefined : Math.min(1.2, Math.max(0.7, v)) });
                 }}
               />
-              <span className="text-ink-500">0.7-1.2; empty: the style&apos;s pace (ASMR 0.85, sleep 0.9)</span>
+              <span className="text-ink-400">0.7 is slow, 1.2 is fast. Empty follows the story&apos;s style.</span>
             </label>
           </div>
         );
       })}
-      <p className="text-xs text-ink-500">
-        ElevenLabs v3 and v4 read tags like [whispers] in place; OpenRouter voices get them as spoken directions.
-        Changing a voice makes its lines new clips.
+      <p className="text-xs text-ink-400">
+        Changing a voice means its lines are made, and paid for, again.
       </p>
       <button type="button" className="btn-ghost" disabled={disabled || saving} onClick={save}>
         {saving ? "Saving…" : "Save voices"}
       </button>
-    </section>
+    </Fold>
   );
 }

@@ -922,7 +922,7 @@ function Step({
     >
       <span
         className={clsx(
-          "w-5 h-5 rounded-full inline-flex items-center justify-center text-[11px] font-bold shrink-0",
+          "w-5 h-5 rounded-full inline-flex items-center justify-center text-xs font-bold shrink-0",
           state === "done" ? "bg-emerald-400 text-ink-950" : state === "active" ? "grad text-ink-950" : "bg-ink-800 text-ink-300"
         )}
       >
@@ -1075,7 +1075,7 @@ function SettingsPanel({
       <div className="flex items-baseline justify-between">
         <h2 className="text-base font-medium">Settings</h2>
         {dirty && (
-          <span className={clsx("text-[11px] text-right", invalidates && scene.loop_at_stake ? "text-amber-300" : "text-ink-400")}>
+          <span className={clsx("text-xs text-right", invalidates && scene.loop_at_stake ? "text-amber-300" : "text-ink-400")}>
             {!invalidates
               ? "re-render to apply"
               : scene.loop_at_stake
@@ -1125,7 +1125,7 @@ function SettingsPanel({
               onChange={(e) => set("music_prompt", e.target.value)}
             />
             {cfg.music_prompt !== scene.config.music_prompt && (
-              <p className="text-[11px] text-ink-400 mt-1">Save, then Regenerate music to apply.</p>
+              <p className="text-xs text-ink-400 mt-1">Save, then Regenerate music to apply.</p>
             )}
             <label className="label mt-3" htmlFor="set-volume">
               Volume · {Math.round(cfg.music_volume * 100)}%
@@ -1146,7 +1146,7 @@ function SettingsPanel({
 
       <SoundControls cfg={cfg} set={set} presets={presets} idPrefix="set-sound">
         {(cfg.sound !== scene.config.sound || cfg.sound_prompt !== scene.config.sound_prompt) && cfg.sound !== "none" && (
-          <p className="text-[11px] text-ink-400 mt-1">Save, then Generate sound to apply.</p>
+          <p className="text-xs text-ink-400 mt-1">Save, then Generate sound to apply.</p>
         )}
       </SoundControls>
 
@@ -1168,9 +1168,9 @@ function SettingsPanel({
             onChange={(e) => set("crossfade_seconds", Number(e.target.value))}
             className="w-full accent-iris disabled:opacity-40"
           />
-          <p className="text-[11px] text-ink-400 mt-1">{seamBlendHint(cfg, scene.seam_treatment)}</p>
+          <p className="text-xs text-ink-400 mt-1">{seamBlendHint(cfg, scene.seam_treatment)}</p>
           {cfg.source === "video" && (
-            <label className="mt-1.5 flex items-start gap-1.5 text-[11px] text-ink-300">
+            <label className="mt-1.5 flex items-start gap-1.5 text-xs text-ink-300">
               <input
                 type="checkbox"
                 className="mt-0.5 accent-iris"
@@ -1207,7 +1207,7 @@ function SettingsPanel({
               render={(v) => (v === 1 ? "Natural" : v === 1.5 ? "Slower" : "Barely moves")}
               className="text-xs"
             />
-            <p className="text-[11px] text-ink-400 mt-1">Applied when rendering: free, and the loop is kept.</p>
+            <p className="text-xs text-ink-400 mt-1">Applied when rendering: free, and the loop is kept.</p>
           </div>
         )}
       </div>
@@ -1224,7 +1224,7 @@ function SettingsPanel({
             className="text-xs"
           />
           {cfg.music_bed_seconds !== scene.config.music_bed_seconds && (
-            <p className="text-[11px] text-ink-400 mt-1">Save, then Regenerate music to apply.</p>
+            <p className="text-xs text-ink-400 mt-1">Save, then Regenerate music to apply.</p>
           )}
         </div>
       )}

@@ -121,14 +121,14 @@ export function ClipCheckPanel() {
                 </button>
               )}
             </div>
-            <div className="text-[11px] text-ink-400 mt-1 break-all">
+            <div className="text-xs text-ink-400 mt-1 break-all">
               In use: {s.model}
               {s.is_default ? " (default)" : ` · default: ${s.default_model}`}
               {s.takes_images === false ? " · the catalog says it can't look at pictures" : ""}
               {s.takes_images === null && !s.model.startsWith("mock/") ? " · not in the catalog" : ""}
             </div>
             {models && models.length === 0 && (
-              <div className="text-[11px] text-ink-400 mt-1">
+              <div className="text-xs text-ink-400 mt-1">
                 The model catalog lists no chat models that take pictures. Refresh the catalog under Models, or enter
                 a model id below.
               </div>

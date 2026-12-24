@@ -435,20 +435,20 @@ export function TakesDialog({
                   className="w-full rounded-sm bg-black max-h-56 object-contain"
                 />
               ) : (
-                <div className="w-full h-24 rounded-sm bg-ink-800 text-[11px] text-ink-400 flex items-center justify-center">
+                <div className="w-full h-24 rounded-sm bg-ink-800 text-xs text-ink-400 flex items-center justify-center">
                   File is gone
                 </div>
               )}
               <div className="flex items-center justify-between gap-1">
                 <span className="text-xs font-medium text-ink-100">Take {takes.length - i}</span>
-                {t.current && <span className="chip text-[10px] py-0.5 chip-active">In use</span>}
+                {t.current && <span className="chip text-xs py-0.5 chip-active">In use</span>}
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <InspectionChip inspection={t.inspection} />
                 {t.file_exists && (
                   <button
                     type="button"
-                    className="text-[11px] text-ink-300 underline-offset-2 hover:underline disabled:opacity-50 disabled:no-underline"
+                    className="text-xs text-ink-300 underline-offset-2 hover:underline disabled:opacity-50 disabled:no-underline"
                     onClick={() => check(t)}
                     disabled={checking !== null || !!checkBlocked}
                     title={
@@ -466,31 +466,31 @@ export function TakesDialog({
                   </button>
                 )}
               </div>
-              <div className="text-[11px] text-ink-300 break-words">
+              <div className="text-xs text-ink-300 break-words">
                 {t.provider_model || t.provider || "Unknown model"}
                 {t.aspect_ratio ? ` · ${t.aspect_ratio}` : ""}
               </div>
-              <div className="text-[11px] text-ink-400">
+              <div className="text-xs text-ink-400">
                 {t.cost_usd != null ? usd(t.cost_usd) : "Cost unknown"}
                 {t.created_at ? ` · ${new Date(t.created_at).toLocaleString()}` : ""}
               </div>
               {t.aspect_ratio && t.aspect_ratio !== project.aspect_ratio && (
-                <div className="text-[11px] text-amber-300">
+                <div className="text-xs text-amber-300">
                   Made at {t.aspect_ratio}; the project is {project.aspect_ratio}.
                 </div>
               )}
-              {t.note && <div className="text-[11px] text-ink-400">{t.note}</div>}
+              {t.note && <div className="text-xs text-ink-400">{t.note}</div>}
               {!t.current && (
                 <div className="flex gap-1.5">
                   <button
-                    className="btn-primary text-[11px] px-2 py-1 flex-1 disabled:opacity-50"
+                    className="btn-primary text-xs px-2 py-1 flex-1 disabled:opacity-50"
                     onClick={() => use(t)}
                     disabled={busy !== null || inFlight || !t.file_exists}
                   >
                     Use this take
                   </button>
                   <button
-                    className="btn-ghost text-[11px] px-2 py-1 disabled:opacity-50"
+                    className="btn-ghost text-xs px-2 py-1 disabled:opacity-50"
                     onClick={() => remove(t)}
                     disabled={busy !== null}
                     aria-label={`Delete take ${takes.length - i}`}

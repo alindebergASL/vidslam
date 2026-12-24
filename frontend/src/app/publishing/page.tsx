@@ -310,7 +310,7 @@ function Uploads({ connected }: { connected: boolean }) {
         <div className="card overflow-hidden">
           {/* Column headings: desktop only; phones get stacked rows. */}
           <div
-            className="hidden md:grid grid-cols-[96px_minmax(0,2fr)_minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-4 px-4 py-2 border-b border-ink-800 text-[11px] uppercase tracking-wider text-ink-400"
+            className="hidden md:grid grid-cols-[96px_minmax(0,2fr)_minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-4 px-4 py-2 border-b border-ink-800 text-xs uppercase tracking-wider text-ink-400"
             aria-hidden
           >
             <span />
@@ -373,11 +373,11 @@ function UploadRow({
       <div className="min-w-0">
         <div className="text-sm font-medium truncate" title={title}>{title}</div>
         {it.youtube_title && it.youtube_title !== it.title && (
-          <div className="text-[11px] text-ink-400 truncate">Asked for “{it.title}”</div>
+          <div className="text-xs text-ink-400 truncate">Asked for “{it.title}”</div>
         )}
         <div className="text-xs text-ink-300 mt-0.5 truncate">
           <Link href={it.project_url} className="hover:underline text-ink-200">{it.project_title || "Untitled"}</Link>
-          <span className="text-ink-500">
+          <span className="text-ink-400">
             {" · "}
             {kindLabel(it.project_kind)}
             {it.render_version_label
@@ -395,7 +395,7 @@ function UploadRow({
           </div>
         )}
         <PublishWarning text={it.warning} />
-        {reason && <div className="text-[11px] text-red-300 break-words">{reason}</div>}
+        {reason && <div className="text-xs text-red-300 break-words">{reason}</div>}
       </div>
 
       <div className="min-w-0 text-xs text-ink-300 space-y-0.5 col-start-2 md:col-start-auto">
@@ -405,7 +405,7 @@ function UploadRow({
         ) : (
           <div className="text-ink-400">Started {fmtLocal(it.created_at)}</div>
         )}
-        {it.checked_at && <div className="text-ink-500">Checked {fmtLocal(it.checked_at)}</div>}
+        {it.checked_at && <div className="text-ink-400">Checked {fmtLocal(it.checked_at)}</div>}
       </div>
 
       <div className="flex flex-wrap md:flex-col items-start md:items-end gap-2 col-start-2 md:col-start-auto md:w-28">
@@ -511,12 +511,12 @@ function NotPosted() {
                 {fmtLocal(it.created_at, false)}
               </div>
               {it.failed_attempts > 0 && (
-                <div className="text-[11px] text-red-300 mt-0.5">
+                <div className="text-xs text-red-300 mt-0.5">
                   {it.failed_attempts} failed upload{it.failed_attempts === 1 ? "" : "s"}
                 </div>
               )}
               {!it.file_available && (
-                <div className="text-[11px] text-amber-200 mt-0.5">The video file is gone — render it again before publishing.</div>
+                <div className="text-xs text-amber-200 mt-0.5">The video file is gone — render it again before publishing.</div>
               )}
             </div>
             <div className="col-start-2 sm:col-start-auto">

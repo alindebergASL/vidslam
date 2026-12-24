@@ -44,7 +44,7 @@ export function SharePlayer({ token }: { token: string }) {
               <div className="flex items-center gap-2 mt-2 text-xs text-ink-400">
                 {meta && (
                   <>
-                    <span className="chip text-[10px] py-0.5">{meta.disclosure}</span>
+                    <span className="chip text-xs py-0.5">{meta.disclosure}</span>
                     <span>{new Date(meta.created_at).toLocaleDateString()}</span>
                   </>
                 )}
@@ -62,7 +62,7 @@ export function SharePlayer({ token }: { token: string }) {
           </>
         )}
 
-        <div className="mt-10 text-center text-[10px] text-ink-500">
+        <div className="mt-10 text-center text-xs text-ink-400">
           Created with AvatarVideoStudio · AI-generated virtual creator content
         </div>
       </div>

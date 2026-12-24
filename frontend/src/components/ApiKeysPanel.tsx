@@ -276,7 +276,7 @@ function KeyRow({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="text-sm font-medium">{row.label}</div>
-          <code className="text-[11px] text-ink-400">{row.env_var}</code>
+          <code className="text-xs text-ink-400">{row.env_var}</code>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -296,23 +296,23 @@ function KeyRow({
               className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${on ? "translate-x-4" : "translate-x-1"}`}
             />
           </button>
-          <span className="text-[11px] text-ink-300 w-14">{busy === "switch" ? "…" : on ? "On" : "Off"}</span>
-          <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${chip.cls}`}>{chip.text}</span>
+          <span className="text-xs text-ink-300 w-14">{busy === "switch" ? "…" : on ? "On" : "Off"}</span>
+          <span className={`rounded-full border px-2 py-0.5 text-xs font-medium ${chip.cls}`}>{chip.text}</span>
           {row.last4 && (
-            <span className="text-[11px] text-ink-300" aria-label={`ends in ${row.last4}`}>
+            <span className="text-xs text-ink-300" aria-label={`ends in ${row.last4}`}>
               …{row.last4}
             </span>
           )}
         </div>
       </div>
       {!row.options && (row.name === "runware" || row.name === "sogni") && (
-        <p className="mt-2 text-[11px] text-ink-300">
+        <p className="mt-2 text-xs text-ink-300">
           {row.label} {row.name === "runware" ? "content check" : "safe filter"}: always on. Prompts involving
           minors are always refused.
         </p>
       )}
       {features !== false && row.options && contentOption && (
-        <label className="mt-2 flex items-start gap-2 text-[11px] text-ink-300">
+        <label className="mt-2 flex items-start gap-2 text-xs text-ink-300">
           <input
             type="checkbox"
             className="mt-0.5"
@@ -330,11 +330,11 @@ function KeyRow({
         </label>
       )}
       {row.warning && (
-        <p role="note" className="text-[11px] text-amber-300 mt-1">
+        <p role="note" className="text-xs text-amber-300 mt-1">
           {row.warning}
         </p>
       )}
-      <p id={helpId} className="text-[11px] text-ink-400 mt-1">
+      <p id={helpId} className="text-xs text-ink-400 mt-1">
         Powers {row.powers}.
         {autoOn && <> Turns on when you save a key.</>}
         {!on && !autoOn && <> Off: its models are hidden and new work that needs it is refused.</>}
@@ -393,7 +393,7 @@ function KeyRow({
         </button>
       </form>
 
-      <div id={statusId} aria-live="polite" role="status" className="text-[11px] mt-1.5 min-h-[1em]">
+      <div id={statusId} aria-live="polite" role="status" className="text-xs mt-1.5 min-h-[1em]">
         {message && <span className={message.ok ? "text-emerald-300" : "text-red-300"}>{message.text}</span>}
         {test && (
           <span className={test.ok ? "text-emerald-300" : "text-red-300"}>

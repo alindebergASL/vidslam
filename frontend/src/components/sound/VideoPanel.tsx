@@ -3,32 +3,17 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PicturePicker } from "@/components/ambient/ScenePicture";
 import { useEvents } from "@/components/NotificationsProvider";
+import { PictureInFrame } from "@/components/PictureInFrame";
 import { fmtClock } from "@/components/sound/RenderPanel";
 import { useToast } from "@/components/Toaster";
 import { api, errorText, type SoundStory, type StoryVideo } from "@/lib/api";
 import { carryPicks } from "@/lib/storyPictures";
+import type { Made } from "@/lib/storySteps";
 import { usePoll } from "@/lib/usePoll";
 
 type Pick = { kind: "studio" | "asset"; id: number; url: string };
 
 const DARK_DEFAULT = 10;
-
-/** A picture as the video shows it: a wide one fills the frame, an upright one
- *  is whole over a dim blurred copy (story_compose.fit_picture). */
-function InFrame({ url }: { url: string }) {
-  const [upright, setUpright] = useState(false);
-  return (
-    <span className="relative block h-full w-full overflow-hidden">
-      <img
-        src={url}
-        alt=""
-        className={`absolute inset-0 h-full w-full object-cover ${upright ? "scale-110 blur-sm brightness-50" : ""}`}
-        onLoad={(e) => setUpright(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight < 1.25)}
-      />
-      {upright && <img src={url} alt="" className="absolute inset-0 h-full w-full object-contain" />}
-    </span>
-  );
-}
 
 /**
  * The finished story as a video: a picture for the first chapter, and for any
@@ -38,10 +23,13 @@ function InFrame({ url }: { url: string }) {
 export function VideoPanel({
   story,
   dirty,
+  onMade,
 }: {
   story: SoundStory;
   /** Unsaved edits in the editor: they wouldn't be in the video. */
   dirty: boolean;
+  /** Whether the video is finished and where it is, for the steps. */
+  onMade: (v: { made: Made; href: string | null }) => void;
 }) {
   const toast = useToast();
   const [data, setData] = useState<StoryVideo | null>(null);
@@ -91,6 +79,12 @@ export function VideoPanel({
     (ev) => ev.kind === "render" && data?.project_id != null && ev.project_id === data.project_id,
     () => poke()
   );
+
+  const made: Made | undefined = !data ? undefined : data.busy ? "busy" : !data.video ? "" : data.video.outdated ? "old" : "ready";
+  const href = data?.video ? `/projects/${data.project_id}/render?id=${data.video.render_id}` : null;
+  useEffect(() => {
+    if (made !== undefined) onMade({ made, href });
+  }, [made, href, onMade]);
 
   if (!data) return null;
 
@@ -143,32 +137,21 @@ export function VideoPanel({
   };
 
   return (
-    <section className="card p-3 mb-4" aria-labelledby="video-h" id="video">
+    <section className="card p-3" aria-labelledby="video-h" id="video">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <h2 id="video-h" className="text-sm font-semibold">
             Video
           </h2>
           <p className="text-xs text-ink-400">
-            Puts your pictures under the finished story, ready for YouTube. Free: it uses pictures you already have.
+            Shows your pictures while the finished audio plays, ready for YouTube. Free: it uses pictures you already have.
           </p>
         </div>
         {data.busy ? (
           <button type="button" className="btn-ghost" onClick={cancel}>
             Cancel
           </button>
-        ) : (
-          chapters.length > 0 && (
-            <button
-              type="button"
-              className={data.video && !data.video.outdated ? "btn-ghost" : "btn-primary"}
-              disabled={sending || !!data.blocked || chosen.length === 0 || !minutesOk}
-              onClick={make}
-            >
-              {sending ? "Starting…" : data.video ? "Make it again ($0)" : "Make video ($0)"}
-            </button>
-          )
-        )}
+        ) : null}
       </div>
 
       {data.blocked && !data.busy && (
@@ -195,7 +178,7 @@ export function VideoPanel({
             className="h-16 aspect-video rounded-md object-cover bg-ink-800"
           />
           <div className="text-xs text-ink-300">
-            <Link href={`/projects/${data.project_id}/render?id=${data.video.render_id}`} className="btn-primary text-sm">
+            <Link href={href ?? ""} className="btn-primary text-sm">
               Watch and publish
             </Link>
             {data.video.outdated && <p className="mt-2">Made from an earlier version of the story.</p>}
@@ -207,7 +190,7 @@ export function VideoPanel({
         <>
           {many && (
             <p className="mt-3 text-xs text-ink-300">
-              One picture is enough for the whole story. Give a chapter its own and the video changes to it there.
+              One picture is enough for the whole story. If you give a chapter its own, the video changes to it there.
             </p>
           )}
           <ol className="mt-2 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
@@ -219,12 +202,12 @@ export function VideoPanel({
                   <button
                     type="button"
                     onClick={() => setChoosing(c.index)}
-                    className="shrink-0 h-14 aspect-video rounded-md overflow-hidden bg-ink-800 border border-ink-700 hover:border-iris/60 text-[11px] text-ink-300"
+                    className="shrink-0 h-14 aspect-video rounded-md overflow-hidden bg-ink-800 border border-ink-700 hover:border-iris/60 text-xs text-ink-200"
                     aria-label={`${own ? "Change" : "Choose"} the picture for ${c.title}`}
                   >
                     {pic ? (
-                      <span className={`block h-full w-full ${own ? "" : "opacity-40"}`}>
-                        <InFrame key={pic.url} url={pic.url} />
+                      <span className={`block h-full w-full ${own ? "" : "opacity-60"}`}>
+                        <PictureInFrame key={pic.url} url={pic.url} />
                       </span>
                     ) : (
                       "Choose"
@@ -239,13 +222,13 @@ export function VideoPanel({
                       {!own && pic && " · same picture"}
                     </div>
                     <div className="-mb-1 flex gap-4">
-                      <button type="button" className="min-h-9 underline text-ink-200" onClick={() => setChoosing(c.index)}>
+                      <button type="button" className="min-h-9 pointer-coarse:min-h-11 underline text-ink-200" onClick={() => setChoosing(c.index)}>
                         {own ? "Change" : "Choose"}
                       </button>
                       {own && (
                         <button
                           type="button"
-                          className="min-h-9 underline text-ink-300"
+                          className="min-h-9 pointer-coarse:min-h-11 underline text-ink-300"
                           onClick={() => setPicks(({ [c.index]: _gone, ...rest }) => rest)}
                         >
                           Remove
@@ -273,6 +256,25 @@ export function VideoPanel({
             <span>minutes</span>
           </div>
           <p className="text-xs text-ink-400">Good for falling asleep: the screen fades to black and the story plays on.</p>
+          <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-ink-800 pt-3">
+            <button
+              type="button"
+              className={made === "ready" ? "btn-ghost" : "btn-primary"}
+              disabled={sending || !!data.blocked || chosen.length === 0 || !minutesOk}
+              onClick={make}
+            >
+              {sending ? "Starting…" : data.video ? "Make it again ($0)" : "Make the video ($0)"}
+            </button>
+            {!data.blocked && (
+              <span className={chosen.length === 0 || !minutesOk ? "text-xs text-amber-300" : "text-xs text-ink-300"}>
+                {chosen.length === 0
+                  ? "Choose a picture first."
+                  : !minutesOk
+                    ? "The minutes must be a number from 1 to 600."
+                    : "It takes a few minutes, and you can leave this page meanwhile."}
+              </span>
+            )}
+          </div>
           {data.flagged > 0 && (
             <p className="mt-2 text-xs text-amber-300">
               {data.flagged} clip{data.flagged === 1 ? "" : "s"} marked to check {data.flagged === 1 ? "is" : "are"} in

@@ -207,7 +207,8 @@ def config() -> dict:
 @router.get("/stories")
 def list_stories(db: Session = Depends(get_db)) -> list[dict]:
     rows = db.query(models.SoundStory).order_by(models.SoundStory.updated_at.desc()).limit(200).all()
-    return [sound_studio.to_out(s, full=False) for s in rows]
+    made = story_video.made(db, [s.id for s in rows])
+    return [{**sound_studio.to_out(s, full=False), "made": made.get(s.id, "")} for s in rows]
 
 
 @router.post("/stories", status_code=201, dependencies=[Depends(rate_limit("generation"))])

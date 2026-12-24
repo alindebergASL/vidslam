@@ -179,7 +179,7 @@ function Inner() {
                     )}
                     <span
                       className={clsx(
-                        "absolute top-2 left-2 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] backdrop-blur-sm",
+                        "absolute top-2 left-2 inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs backdrop-blur-sm",
                         statusTone(s)
                       )}
                     >

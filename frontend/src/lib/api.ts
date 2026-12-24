@@ -1906,6 +1906,8 @@ export type SoundStorySummary = {
   actual_cost: number;
   /** What a job is doing while the story is busy: "writer" | "enhance". */
   task: string | null;
+  /** In the list of stories: the furthest finished thing past the script. */
+  made?: "" | "audio" | "video";
   writer: { chapters_done: number; chapters: number; has_outline: boolean; finished: boolean };
   /** Whether the writer's Resume applies (a part-written story). */
   can_resume: boolean;
@@ -2812,6 +2814,7 @@ export const api = {
         project_id: number;
         project_title: string;
         project_mode?: string;
+        aspect_ratio?: string;
         share_token: string;
         created_at: string;
       }[]

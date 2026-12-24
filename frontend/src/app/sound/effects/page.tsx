@@ -262,7 +262,7 @@ function Inner() {
             ))}
           </ul>
         )}
-        <p className="text-xs text-ink-500 mt-3">
+        <p className="text-xs text-ink-400 mt-3">
           Use a library sound in a story with <code>[sfx: #id]</code>.
         </p>
       </section>

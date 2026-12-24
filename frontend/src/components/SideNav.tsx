@@ -31,7 +31,7 @@ function isActive(path: string | null | undefined, href: string): boolean {
 function Running({ n }: { n: number }) {
   if (n <= 0) return null;
   return (
-    <span className="ml-auto inline-flex items-center gap-1 text-[11px] text-iris-soft" title={`${n} running`}>
+    <span className="ml-auto inline-flex items-center gap-1 text-xs text-iris-soft" title={`${n} running`}>
       <span
         aria-hidden
         className="inline-block w-2.5 h-2.5 rounded-full border-2 border-iris-soft border-t-transparent animate-spin"
@@ -137,7 +137,7 @@ export function SideNav() {
               >
                 Sign out
               </button>
-              <div className="text-[10px] text-ink-500 px-3">v0.1 MVP</div>
+              <div className="text-xs text-ink-400 px-3">v0.1 MVP</div>
             </div>
           </nav>
         </div>

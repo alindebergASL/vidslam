@@ -64,7 +64,7 @@ export function PublishWarning({ text, className }: { text: string; className?: 
   return (
     <div
       role="note"
-      className={clsx("rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-200", className)}
+      className={clsx("rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-xs text-amber-200", className)}
     >
       {text}
     </div>

@@ -198,7 +198,7 @@ function Inner() {
 function Row({ label, value, bad }: { label: string; value: string; bad?: boolean }) {
   return (
     <div>
-      <dt className="text-[11px] uppercase tracking-wider text-ink-400">{label}</dt>
+      <dt className="text-xs uppercase tracking-wider text-ink-400">{label}</dt>
       <dd className={`mt-0.5 break-all ${bad ? "text-accent" : "text-ink-100"}`}>{value}</dd>
     </div>
   );

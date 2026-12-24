@@ -259,7 +259,7 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
               <label className="label" htmlFor={`s-${renderId}`}>Schedule (optional)</label>
               <input id={`s-${renderId}`} type="datetime-local" className="input" value={schedule}
                      onChange={(e) => setSchedule(e.target.value)} />
-              {schedule && <p className="text-[11px] text-ink-400 mt-1">Uploads as private and goes public at this time.</p>}
+              {schedule && <p className="text-xs text-ink-400 mt-1">Uploads as private and goes public at this time.</p>}
             </div>
           </div>
           <div className="space-y-1.5 text-sm">
@@ -269,7 +269,7 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
                 Disclose altered or synthetic content <span className="text-ink-400 text-xs">(YouTube requires this for realistic AI-generated video)</span>
               </span>
             </label>
-            {!synthetic && <p className="text-[11px] text-amber-200 ml-6">Only untick this if the video isn&apos;t realistic AI content.</p>}
+            {!synthetic && <p className="text-xs text-amber-200 ml-6">Only untick this if the video isn&apos;t realistic AI content.</p>}
             {askKids ? (
               <fieldset>
                 <legend className="mb-1">
@@ -335,7 +335,7 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
                     <div className="h-1.5 rounded-full bg-ink-800 overflow-hidden">
                       <div className="h-full grad" style={{ width: `${pct}%` }} />
                     </div>
-                    <div className="text-[11px] text-ink-400 mt-1">{fmtBytes(j.bytes_sent)} / {fmtBytes(j.bytes_total)}</div>
+                    <div className="text-xs text-ink-400 mt-1">{fmtBytes(j.bytes_sent)} / {fmtBytes(j.bytes_total)}</div>
                   </div>
                 )}
                 {j.external_url && (
@@ -343,7 +343,7 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
                     {j.external_url}
                   </a>
                 )}
-                {j.error && <div className="text-[11px] text-ink-300 mt-1">{j.error}</div>}
+                {j.error && <div className="text-xs text-ink-300 mt-1">{j.error}</div>}
                 {j.external_id && j.state !== "uploading" && j.state !== "failed" && (
                   <button type="button" className="btn-ghost text-xs mt-2 mr-2 disabled:opacity-50" disabled={checking === j.id}
                           onClick={() => checkOnYouTube(j.id)}>
@@ -353,12 +353,12 @@ export function PublishPanel({ projectId, renderId }: { projectId: number; rende
                 {j.status === "failed" && j.external_id && (
                   // YouTube has (and rejected) this video: a retry would be a
                   // new video. Publish… above uploads again on purpose.
-                  <div className="text-[11px] text-ink-400 mt-1">
+                  <div className="text-xs text-ink-400 mt-1">
                     YouTube has this upload already, so it can&apos;t be retried. Use Publish… to upload it again.
                   </div>
                 )}
                 {j.status === "failed" && !j.external_id && (live || inFlight) && (
-                  <div className="text-[11px] text-ink-400 mt-1">
+                  <div className="text-xs text-ink-400 mt-1">
                     {live ? "This version is already on YouTube" : "This version is uploading"} from another
                     attempt, so this one isn&apos;t retried.
                   </div>

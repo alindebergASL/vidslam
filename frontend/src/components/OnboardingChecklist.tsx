@@ -142,7 +142,7 @@ export function OnboardingChecklist() {
             <div className="flex items-center gap-2">
               <span
                 aria-hidden
-                className={`inline-flex w-5 h-5 items-center justify-center rounded-full text-[10px] ${
+                className={`inline-flex w-5 h-5 items-center justify-center rounded-full text-xs ${
                   s.done ? "bg-emerald-500/30 text-emerald-300" : "bg-ink-700 text-ink-300"
                 }`}
               >

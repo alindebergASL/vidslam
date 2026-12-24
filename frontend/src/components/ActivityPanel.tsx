@@ -155,7 +155,7 @@ export function ActivityPanel() {
                     </span>
                     {ev.detail && <span className="block text-xs text-ink-400 line-clamp-2 wrap-break-word">{ev.detail}</span>}
                   </span>
-                  <span className="shrink-0 text-[11px] text-ink-400 mt-0.5 whitespace-nowrap">
+                  <span className="shrink-0 text-xs text-ink-400 mt-0.5 whitespace-nowrap">
                     {relativeTime(ev.created_at)}
                   </span>
                   {unread && <span aria-hidden className="mt-1.5 w-1.5 h-1.5 shrink-0 rounded-full bg-iris-soft" />}
@@ -232,7 +232,7 @@ export function ActivityBell({ className }: { className?: string }) {
         {n.unread > 0 && (
           <span
             aria-hidden
-            className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-accent text-[10px] leading-4 font-semibold text-ink-950 text-center"
+            className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-accent text-xs leading-4 font-semibold text-ink-950 text-center"
           >
             {n.unread > 99 ? "99+" : n.unread}
           </span>
