@@ -17,6 +17,8 @@ const DARK_DEFAULT = 10;
 // "Night closes in" takes this long, at most half the time until it is dark
 // (services/story_compose.py NIGHT_SECONDS).
 const NIGHT_SECONDS = 300;
+// Measured on the server: about six minutes more for a five-minute night.
+const NIGHT_WORK = 1.2;
 
 /**
  * The finished story as a video: a picture for the first chapter, and for any
@@ -111,6 +113,9 @@ export function VideoPanel({
   const minutesOk = !dark || (Number.isInteger(minutes) && minutes >= 1 && minutes <= 600);
   const many = chapters.length > 1;
   const black = Math.min(minutes * 60, data.duration ?? Infinity);
+  const nightSeconds = Math.min(NIGHT_SECONDS, black / 2);
+  const extra = Math.max(1, Math.round((nightSeconds * NIGHT_WORK) / 60));
+  const longer = `${extra} minute${extra === 1 ? "" : "s"}`;
 
   /** What a chapter shows: its own picture, else the one before it (and
    *  before the first one chosen, that one). */
@@ -296,7 +301,7 @@ export function VideoPanel({
           )}
           <p className="text-xs text-ink-400">
             {dark && night && minutesOk
-              ? `It starts to get darker at ${fmtClock(black - Math.min(NIGHT_SECONDS, black / 2))} and is black at ${fmtClock(black)}${black < minutes * 60 ? ", when the story ends" : ". The story plays on"}. Making the video takes a few minutes longer.`
+              ? `It starts to get darker at ${fmtClock(black - nightSeconds)} and is black at ${fmtClock(black)}${black < minutes * 60 ? ", when the story ends" : ". The story plays on"}. Making the video takes about ${longer} longer.`
               : "Good for falling asleep: the screen fades to black and the story plays on."}
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-ink-800 pt-3">

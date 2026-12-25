@@ -249,7 +249,9 @@ def _check_models(db: Session, project: models.VideoProject) -> CheckResult:
 
 
 def _check_voice(db: Session, project: models.VideoProject) -> CheckResult:
-    """ElevenLabs needs a voice: the avatar's, or ELEVENLABS_DEFAULT_VOICE_ID.
+    """ElevenLabs needs a voice: the project's own, the avatar's
+    (fingerprints.tts_voice_id, as the render picks it), or
+    ELEVENLABS_DEFAULT_VOICE_ID.
     Without one the TTS call fails, and the render stops there (before any
     clip is paid for) — so this blocks rather than warns."""
     from . import fingerprints
@@ -268,16 +270,15 @@ def _check_voice(db: Session, project: models.VideoProject) -> CheckResult:
     if source != "tts" or s.mock_providers or reg.provider_for("tts") != "elevenlabs":
         return CheckResult(id="voice_selected", label="Voice", status="ok",
                            message="No voice needs to be chosen for this video.")
-    avatar = db.get(models.Avatar, project.primary_avatar_id) if project.primary_avatar_id else None
-    if (avatar and avatar.elevenlabs_voice_id) or s.elevenlabs_default_voice_id:
+    if fingerprints.tts_voice_id(db, project) or s.elevenlabs_default_voice_id:
         return CheckResult(id="voice_selected", label="Voice", status="ok",
                            message="A voice is chosen.")
     return CheckResult(
         id="voice_selected", label="Voice", status="fail",
         message="No voice is chosen, so the voiceover can't be made. "
                 "The video would stop before any clip is made.",
-        detail="Open Cast, tap the character and choose a voice. Or tap Silent under Audio, "
-               "or pick another voice model in Settings → Models.",
+        detail="Choose a voice for this video under Audio, or open Cast and give the character one. "
+               "Or tap Silent under Audio, or pick another voice model in Settings → Models.",
     )
 
 
