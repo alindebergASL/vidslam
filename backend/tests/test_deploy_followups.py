@@ -126,6 +126,14 @@ def test_preflight_blocks_when_elevenlabs_has_no_voice(auth_client, monkeypatch)
     assert _check(auth_client, pid, "voice_selected")["status"] == "ok"
 
 
+def test_preflight_knows_a_voice_chosen_only_for_the_project(auth_client, monkeypatch):
+    pid = _project(auth_client)
+    _live(monkeypatch, ELEVENLABS_API_KEY="el")
+    for voice, status in (("v-own", "ok"), (None, "fail")):  # None: back to the character's, who has none
+        assert auth_client.patch(f"/api/projects/{pid}", json={"voice_id": voice}).status_code == 200
+        assert _check(auth_client, pid, "voice_selected")["status"] == status
+
+
 # ---------- Studio: clip duration and real image metadata ----------
 
 
