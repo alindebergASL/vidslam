@@ -82,10 +82,13 @@ export function ShotPictureDialog({
   usePoll(load, { enabled: !!made?.some((j) => RUNNING.includes(j.status)), interval: 2500, liveInterval: 2500 });
 
   const refs = useMemo(() => shotReferences(shot, castAssets), [shot, castAssets]);
-  const picked = models.find((m) => m.id === model);
-  const editor = editorFor(picked, pictureIntent(refs), refs.length);
-  const price = modelPrice(editor ? editorPriceText(editor, refs.length) : picked?.price_text, refs.length > 0);
-  const priceText = price === null ? "" : price === 0 ? " · free" : ` · about ${usd(price)}`;
+  const priceOf = (m: ModelOption | undefined) => {
+    const editor = editorFor(m, pictureIntent(refs), refs.length);
+    return modelPrice(editor ? editorPriceText(editor, refs.length) : m?.price_text, refs.length > 0);
+  };
+  const shown = (p: number | null) => (p === null ? "" : p === 0 ? " · free" : ` · about ${usd(p)}`);
+  const price = priceOf(models.find((m) => m.id === model));
+  const priceText = shown(price);
 
   const make = async () => {
     setStarting(true);
@@ -206,6 +209,7 @@ export function ShotPictureDialog({
                 {models.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name}
+                    {shown(priceOf(m))}
                   </option>
                 ))}
               </select>
@@ -224,8 +228,7 @@ export function ShotPictureDialog({
         </div>
         {price === null && (
           <p className="text-xs text-ink-400">
-            You pay for each picture you make. This model&apos;s price isn&apos;t listed; a picture is usually a few
-            cents.
+            You pay for each picture you make. This model&apos;s price isn&apos;t listed; a picture is usually $0.03 to $0.15.
           </p>
         )}
       </div>

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -159,7 +160,40 @@ def _fetch_openrouter_models(client: httpx.Client) -> list[dict]:
                 })
     except httpx.HTTPError as e:
         log.info("images/models listing unavailable: %s", e)
+    _add_picture_prices(client, base, [e for e in out if e["kind"] == "image"])
     return out
+
+
+def _add_picture_prices(client: httpx.Client, base: str, entries: list[dict]) -> None:
+    """`picture_price` on each image entry whose endpoints (one public listing
+    per model) give a price per picture, at the settings the app asks for; the
+    models billed per token get the price measured with those settings, where
+    there is one. A listing that can't be read keeps the last known price."""
+    from ..providers.openrouter_image import merged_parameters
+    from . import ambient, image_settings, prices
+
+    before = {e.get("id"): e.get("picture_price") for e in (reg.get_setting(CATALOG_KEY) or {}).get("entries") or []
+              if e.get("kind") == "image" and e.get("provider") == "openrouter"}
+    headers = _or_headers()
+
+    def price(mid: str) -> Optional[dict]:
+        try:
+            r = client.get(f"{base}/images/models/{mid}/endpoints", headers=headers, timeout=15.0)
+            r.raise_for_status()
+            endpoints = r.json().get("endpoints") or []
+            found = prices.openrouter_image_price(
+                endpoints, image_settings.settings_from(merged_parameters(endpoints)))
+        except Exception as e:  # noqa: BLE001 — a price is only shown, never needed
+            log.info("picture price of %s unavailable: %s", mid, e)
+            found = before.get(mid)
+        measured = ambient.measured_still_cost(mid)
+        return found or ({"usd": measured, "up_to": False, "per_ref": 0.0} if measured else None)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for e, found in zip(entries, pool.map(price, [e["id"] for e in entries]), strict=True):
+            if found:
+                e["picture_price"] = found
+                e["price_text"] = prices.price_text(e, "image")
 
 
 def _fetch_openrouter_videos(client: httpx.Client) -> list[dict]:
@@ -493,6 +527,14 @@ def find(kind: str, model_id: str) -> Optional[dict]:
     for e in snap.get("entries") or []:
         if e["kind"] == kind and e["id"] == model_id:
             return e
+    return None
+
+
+def picture_usd(model_id: str) -> Optional[float]:
+    """An OpenRouter image model's price per picture at the last poll."""
+    for e in (reg.get_setting(CATALOG_KEY) or {}).get("entries") or []:
+        if e.get("kind") == "image" and e.get("id") == model_id:
+            return (e.get("picture_price") or {}).get("usd")
     return None
 
 
