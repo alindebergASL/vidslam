@@ -2144,6 +2144,8 @@ export type StoryVideo = {
   }[];
   duration: number | null;
   dark_after_minutes: number | null;
+  /** Gets darker little by little until then, instead of a short fade. */
+  night: boolean;
   /** Clips marked to check that are in the story's render. */
   flagged: number;
   error: string;
@@ -3218,6 +3220,7 @@ export const api = {
       sound_render_id: number;
       pictures: { chapter: number; kind: "studio" | "asset"; id: number }[];
       dark_after_minutes: number | null;
+      night: boolean;
     }
   ) =>
     req<{ project_id: number; job_id: string; status: string }>(`/api/sound/stories/${id}/video`, {
