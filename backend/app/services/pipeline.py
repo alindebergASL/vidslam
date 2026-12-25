@@ -782,13 +782,19 @@ def submit_shot_clip(
     elif purpose == "shot" and shot.starts_from_picture:
         # As the Studio's "Animate this": the clip starts on that picture,
         # which is the one picture sent.
-        try:
-            first = studio_first_frame(db, shot)
-        except ValueError:  # deleted since it was checked (picture_problem)
+        # Checked before (precheck_render), and again here: the picture may be
+        # gone since, or the shot's model changed while its clip waited for credit.
+        problem = picture_problem(db, [shot])
+        if problem is None:
+            try:
+                first = studio_first_frame(db, shot)
+            except ValueError:
+                problem = _picture_deleted(shot)
+        if problem:
             shot.status = "failed"
-            shot.error = _picture_deleted(shot)
+            shot.error = problem
             db.commit()
-            raise ValueError(shot.error) from None
+            raise ValueError(problem)
         refs, strategy = [first] if first is not None else [], "frame_images"
     else:
         refs = _resolve_references_for_shot(db, project, shot)

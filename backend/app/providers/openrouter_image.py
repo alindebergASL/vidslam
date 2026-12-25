@@ -26,6 +26,19 @@ def _error_reason(r: httpx.Response) -> str:
     return (r.reason_phrase or "error")[:300]
 
 
+def merged_parameters(endpoints: list[dict]) -> dict:
+    """What a model accepts, from its endpoints: enum values are merged."""
+    merged: dict = {}
+    for ep in endpoints:
+        for name, spec in (ep.get("supported_parameters") or {}).items():
+            if isinstance(spec, dict) and isinstance(spec.get("values"), list):
+                cur = merged.setdefault(name, {"type": "enum", "values": []})
+                cur["values"] += [v for v in spec["values"] if v not in cur["values"]]
+            else:
+                merged.setdefault(name, spec)
+    return merged
+
+
 class OpenRouterImageProvider(ImageProvider):
     """Thin adapter for OpenRouter's image generation endpoint.
 
@@ -69,15 +82,7 @@ class OpenRouterImageProvider(ImageProvider):
             r = client.get(url, headers=self._headers())
             r.raise_for_status()
             data = r.json()
-        merged: dict = {}
-        for ep in data.get("endpoints") or []:
-            for name, spec in (ep.get("supported_parameters") or {}).items():
-                if isinstance(spec, dict) and isinstance(spec.get("values"), list):
-                    cur = merged.setdefault(name, {"type": "enum", "values": []})
-                    cur["values"] += [v for v in spec["values"] if v not in cur["values"]]
-                else:
-                    merged.setdefault(name, spec)
-        return merged
+        return merged_parameters(data.get("endpoints") or [])
 
     def generate(
         self,

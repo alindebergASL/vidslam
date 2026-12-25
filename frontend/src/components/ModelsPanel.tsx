@@ -54,7 +54,8 @@ function priceChip(e: CatalogEntry): string | null {
     const lo = Math.min(...perSec), hi = Math.max(...perSec);
     return lo === hi ? `$${lo}/s` : `$${lo}–${hi}/s`;
   }
-  if (p.image) return `$${p.image}/image`;
+  // OpenRouter's is the price of a picture sent in, not of one made.
+  if (p.image && e.provider !== "openrouter") return `$${p.image}/image`;
   return null;
 }
 

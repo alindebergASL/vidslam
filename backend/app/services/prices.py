@@ -2,6 +2,7 @@
 image"), from what the model catalog knows. Empty text = price unknown."""
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 
@@ -62,16 +63,79 @@ def _per_second(entry: dict, audio: Optional[bool] = None) -> Optional[float]:
     return min(f for f, _ in rates)
 
 
+# A size, or a quality and a size, as OpenRouter names a price's variant:
+# "2k", "768", "high_2k", "ultra_high_resolution".
+_SIZED = re.compile(r"^(?:(?P<quality>[a-z_]+)_)?(?P<size>\d+(?:\.\d+)?k|\d+|resolution)$")
+
+
+def _endpoint_price(rows: list[dict], settings: dict) -> Optional[tuple[float, bool, float]]:
+    """One endpoint's price for a picture made with `settings`: (USD, whether
+    that is only the most it can be, USD more per reference picture). None:
+    not priced per picture (per token or megapixel)."""
+    plain: Optional[float] = None
+    sized: list[tuple[str, str, float]] = []
+    per_ref = 0.0
+    for row in rows:
+        what, unit = row.get("billable"), row.get("unit")
+        variant = str(row.get("variant") or "").lower()
+        try:
+            usd = float(row.get("cost_usd"))
+        except (TypeError, ValueError):
+            return None
+        if what in ("input_image", "input_reference") and unit in ("image", "request"):
+            per_ref = max(per_ref, usd)
+        elif what == "output_image" and variant and not _SIZED.match(variant):
+            continue  # an extra the app doesn't ask for (a style, more thinking)
+        elif what == "output_image" and unit != "image":
+            return None
+        elif what == "output_image" and not variant:
+            plain = usd
+        elif what == "output_image":
+            m = _SIZED.match(variant)
+            sized.append((m["quality"] or "", m["size"], usd))
+    size, quality = (str(settings.get(k) or "").lower() for k in ("resolution", "quality"))
+    # Sizes said in words ("high_resolution") don't say which size they are.
+    vague = any(s == "resolution" for _, s, _ in sized)
+    hits = {usd for q, s, usd in sized if s == size and (not q or not quality or q == quality)}
+    if len(hits) == 1:
+        return hits.pop(), False, per_ref
+    if not hits and plain is not None and not vague:
+        return plain, False, per_ref
+    most = hits or {usd for *_, usd in sized} | ({plain} if plain is not None else set())
+    return (max(most), True, per_ref) if most else None
+
+
+def openrouter_image_price(endpoints: list[dict], settings: dict) -> Optional[dict]:
+    """What a picture made with `settings` costs on an OpenRouter model, from
+    its published endpoints: {"usd", "up_to", "per_ref"}. The dearest endpoint
+    counts, since any may serve it. None when one isn't priced per picture."""
+    found = [_endpoint_price(ep.get("pricing") or [], settings) for ep in endpoints]
+    if not found or any(f is None or f[0] <= 0 for f in found):
+        return None
+    usd, up_to, _ = max(found)
+    return {"usd": usd, "up_to": up_to, "per_ref": max(f[2] for f in found)}
+
+
+def _openrouter_image_text(price: dict) -> str:
+    usd, shown = price["usd"], money(price["usd"])
+    if not shown:
+        return ""
+    word = "up to" if price.get("up_to") else "about"
+    with_ref = money(usd + (price.get("per_ref") or 0))
+    refs = f"; {word} {with_ref} with reference pictures" if with_ref != shown else ""
+    return f"{word} {shown} per image{refs}"
+
+
 def image_price(entry: dict) -> Optional[float]:
     """Price of one OUTPUT picture, or None when the catalog doesn't say.
 
-    OpenRouter's `pricing.image` is the price per INPUT image, and its output
-    pictures are billed through completion / image tokens (per-token keys such
-    as `image_output`), so neither is a per-picture price: OpenRouter entries
-    get no price here rather than a figure ~30x too low. Only entries built
-    locally (Runware, Sogni) carry a real per-picture `image` price."""
+    OpenRouter's `pricing.image` is the price per INPUT image, and
+    `image_output` is per token, so neither is a per-picture price: its
+    entries carry the one read from the model's endpoints as `picture_price`
+    (openrouter_image_price), or none. Entries built locally (Runware, Sogni)
+    have a real per-picture `image` price."""
     if (entry.get("provider") or "") == "openrouter":
-        return None
+        return (entry.get("picture_price") or {}).get("usd")
     pricing = entry.get("pricing") or {}
     for key in ("image", "per_image"):
         v = pricing.get(key)
@@ -121,6 +185,8 @@ def price_text(entry: Optional[dict], kind: str, *, audio: Optional[bool] = None
         return str(entry["price_text"])
     if (entry.get("provider") or "") == "sogni" and entry.get("id") and kind in ("image", "video"):
         return _sogni_price_text(str(entry.get("id") or ""), kind)
+    if kind == "image" and entry.get("picture_price"):
+        return _openrouter_image_text(entry["picture_price"])
     if kind == "image":
         usd = image_price(entry)
         shown = money(usd) if usd else ""

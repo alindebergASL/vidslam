@@ -75,6 +75,11 @@ def best_image_settings(model: str, aspect_ratio: str = "16:9") -> dict:
     params = _fetch_parameters(model)
     if params is None:
         return _builtin(model, aspect_ratio)
+    return settings_from(params, aspect_ratio)
+
+
+def settings_from(params: dict, aspect_ratio: str = "16:9") -> dict:
+    """The settings asked for of a model that accepts `params`."""
     out: dict = {}
     ratios = _values(params, "aspect_ratio")
     if not ratios or aspect_ratio in ratios:

@@ -579,6 +579,11 @@ SOGNI_VIDEO_CHOICES: list[ModelChoiceOut] = [
 _STILL_COST = {c.id: c.est_cost for c in STILL_MODEL_CHOICES if c.est_cost is not None}
 
 
+def measured_still_cost(model: str) -> Optional[float]:
+    """What a picture on `model` cost at the settings the app asks for, where that was measured."""
+    return _STILL_COST.get(model)
+
+
 def _offered(choices: list[ModelChoiceOut], kind: str) -> list[ModelChoiceOut]:
     """Choices whose provider isn't switched off in Settings → API keys."""
     from .model_registry import provider_for
@@ -741,7 +746,12 @@ def _still_model_cost(model: str) -> float:
         return _sogni.image_spend_usd(model)
     if _runware.is_runware(model):
         return _runware.image_cost_usd(model)
-    return _STILL_COST.get(model, s.cost_image_per_item)
+    measured = _STILL_COST.get(model)
+    if measured is None:
+        from . import model_catalog
+
+        measured = model_catalog.picture_usd(model)
+    return s.cost_image_per_item if measured is None else measured
 
 
 def _video_rate(model: str) -> float:

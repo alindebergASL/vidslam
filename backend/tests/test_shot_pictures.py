@@ -195,6 +195,35 @@ def test_a_model_that_cannot_start_from_a_picture_is_refused(auth_client, monkey
     assert submits == []
 
 
+def test_a_waiting_clip_whose_shot_got_such_a_model_is_not_sent(auth_client, monkeypatch, submits):
+    """Its clip waited for credit, so no check ran when the model was changed."""
+    from app import providers
+    from app.db import SessionLocal
+    from app.models import VideoJob, VideoShot
+    from app.providers.base import VideoCapabilities
+    from app.services import pipeline
+
+    pid, _ = _planned(auth_client)
+    shot = _shot(auth_client, pid)
+    pic = _make(auth_client, pid, shot["id"])
+    _choose(auth_client, pid, shot["id"], studio_job_id=pic["id"])
+    monkeypatch.setattr(providers, "video_capabilities", lambda m: VideoCapabilities(durations=[5], first_frame=False))
+    with SessionLocal() as db:
+        # As the credit check leaves it before asking for the clip again.
+        old = VideoJob(project_id=pid, ref_id=shot["id"], purpose="shot", provider="openrouter", status="failed",
+                       context_json={"after": "none", "fingerprint": "before the model was changed"})
+        db.add(old)
+        db.commit()
+        pipeline.make_waiting_clip_again(db, old, {})
+    now = _shot(auth_client, pid)
+    assert now["status"] == "failed" and "Choose another model for the shot" in now["error"]
+    with SessionLocal() as db:
+        row = db.get(VideoShot, shot["id"])
+        with pytest.raises(ValueError, match="starts from a picture"):
+            pipeline.submit_shot_clip(db, row.project, row)
+    assert submits == []
+
+
 def test_which_shots_and_pictures_are_allowed(auth_client, monkeypatch):
     pid, asset = _planned(auth_client)
     shot = _shot(auth_client, pid)
