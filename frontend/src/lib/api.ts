@@ -239,6 +239,8 @@ export type Shot = {
   clip_aspect_ratio?: string;
   /** Clips kept for this shot, the current one included (0 = no clip). */
   takes_count?: number;
+  /** The picture the clip starts from; null = made from the prompt and references. */
+  start_picture?: { kind: "studio" | "asset"; id: number; url: string; missing: boolean } | null;
   /** The clip check's verdict on the current clip; null = not checked. */
   inspection?: Inspection | null;
 };
@@ -2690,6 +2692,18 @@ export const api = {
     req<ShotEdit>(`/api/projects/${projectId}/shots/${shotId}/duplicate`, { method: "POST" }),
   deleteShot: (projectId: number, shotId: number) =>
     req<ShotEdit>(`/api/projects/${projectId}/shots/${shotId}`, { method: "DELETE" }),
+  /** The pictures made for this shot, newest first. */
+  shotPictures: (projectId: number, shotId: number) =>
+    req<StudioJob[]>(`/api/projects/${projectId}/shots/${shotId}/pictures`),
+  /** Make a still picture of the shot (paid). Not used until it is chosen. */
+  makeShotPicture: (projectId: number, shotId: number, body: { prompt?: string; model?: string }) =>
+    req<StudioJob>(`/api/projects/${projectId}/shots/${shotId}/pictures`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  /** The picture the shot's next clip starts from; {} = none. */
+  chooseShotPicture: (projectId: number, shotId: number, body: { studio_job_id?: number; asset_id?: number }) =>
+    req<Shot>(`/api/projects/${projectId}/shots/${shotId}/picture`, { method: "PUT", body: JSON.stringify(body) }),
   shotTakes: (projectId: number, shotId: number) =>
     req<{ takes: Take[]; keep: number }>(`/api/projects/${projectId}/shots/${shotId}/takes`),
   useTake: (projectId: number, shotId: number, takeId: number) =>

@@ -585,6 +585,8 @@ def duplicate_shot(project_id: int, shot_id: int, db: Session = Depends(get_db))
         reference_asset_ids_json=list(src.reference_asset_ids_json or []),
         reference_strategy=src.reference_strategy, caption_text=src.caption_text,
         camera_direction=src.camera_direction, model_override=src.model_override, status="pending",
+        first_frame_job_id=src.first_frame_job_id, first_frame_asset_id=src.first_frame_asset_id,
+        picture_job_ids_json=list(src.picture_job_ids_json or []) or None,
     )
     project.shots.append(shot)
     _place(project, shot, src)

@@ -13,6 +13,7 @@ import { useToast } from "@/components/Toaster";
 import { EnhanceButton } from "@/components/EnhanceButton";
 import { ProjectSettingsCard } from "@/components/ProjectSettingsCard";
 import { AddShotDialog, DeleteShotDialog, DuplicateShotDialog, TakesDialog } from "@/components/ShotEditing";
+import { ShotPictureDialog } from "@/components/ShotPicture";
 import { checkBlockedWhy, checkCostText, InspectionChip, useClipCheckSettings } from "@/components/InspectionChip";
 import { formatDuration, modeLabel, shotTypeLabel } from "@/lib/labels";
 import { api, Asset, ClipCheckSettings, CostEstimate, Project, RenderPlan, RenderPlanShot, Shot, ShotEdit, ShotEditImpact, Render, ApiError, errorText, waitsForCredit } from "@/lib/api";
@@ -68,6 +69,7 @@ function Inner() {
   // "New clip": which shots, waiting for a yes (each clip is paid).
   const [newClips, setNewClips] = useState<NewClips | null>(null);
   const [takesFor, setTakesFor] = useState<Shot | null>(null);
+  const [pictureFor, setPictureFor] = useState<Shot | null>(null);
   const [duplicating, setDuplicating] = useState<{ shot: Shot; impact: ShotEditImpact | null } | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [selected, setSelected] = useState<number[]>([]);
@@ -836,6 +838,7 @@ function Inner() {
                 onDuplicate={() => duplicateShot(s)}
                 onDelete={() => setDeleting(s)}
                 onTakes={() => setTakesFor(s)}
+                onPicture={() => setPictureFor(s)}
                 onNewClip={(recompose) => setNewClips({ shots: [s], recompose, bulk: false })}
                 planRow={planRows.get(s.id)}
                 clipCheck={clipCheck}
@@ -977,6 +980,17 @@ function Inner() {
         />
       )}
 
+      {pictureFor && (
+        <ShotPictureDialog
+          project={project}
+          shot={project.shots.find((x) => x.id === pictureFor.id) || pictureFor}
+          castAssets={castAssets}
+          clipCost={planRows.get(pictureFor.id)?.new_clip_cost ?? null}
+          locked={canEditShots ? null : editLockedWhy}
+          onClose={() => setPictureFor(null)}
+          onChanged={refresh}
+        />
+      )}
       {takesFor && (
         <TakesDialog
           project={project}
@@ -1343,6 +1357,7 @@ function ShotRow({
   onDuplicate,
   onDelete,
   onTakes,
+  onPicture,
   onNewClip,
   planRow,
   clipCheck,
@@ -1369,6 +1384,8 @@ function ShotRow({
   onDuplicate: () => void;
   onDelete: () => void;
   onTakes: () => void;
+  /** Opens the shot's picture: make one, or pick the one the clip starts from. */
+  onPicture: () => void;
   /** Asks first, then makes a new clip (paid); with `recompose` the video is put together again after it. */
   onNewClip: (recompose: boolean) => void;
   planRow?: RenderPlanShot;
@@ -1400,6 +1417,8 @@ function ShotRow({
 
   const [checkBusy, setCheckBusy] = useState(false);
   const hasClip = shot.status === "completed" && !!shot.clip_path && shot.shot_type !== "end_card";
+  // Once the clip made from it is there, the clip shows it.
+  const showPicture = !!shot.start_picture && (!hasClip || !!shot.clip_stale);
   const autoChecking = checkPending && !shot.inspection;
   const checkBlocked =
     checkBlockedWhy(clipCheck) ||
@@ -1505,23 +1524,45 @@ function ShotRow({
             )}
           </div>
           <div className="flex gap-3">
-            {shot.status === "completed" && shot.clip_path && shot.shot_type !== "end_card" && (
-              <video
-                key={shot.clip_path}
-                src={`${api.shotClip(projectId, shot.id)}?v=${encodeURIComponent(shot.clip_path.split("/").pop() || "")}#t=0.1`}
-                preload="metadata"
-                className="w-20 sm:w-24 shrink-0 rounded-sm bg-black aspect-9/16 object-cover"
-                muted
-                loop
-                playsInline
-                onMouseEnter={(e) => (e.currentTarget as HTMLVideoElement).play()}
-                onMouseLeave={(e) => {
-                  const v = e.currentTarget as HTMLVideoElement;
-                  v.pause();
-                  v.currentTime = 0;
-                }}
-                title="Hover to preview this shot's clip"
-              />
+            {(hasClip || showPicture) && (
+              <div className="w-20 sm:w-24 shrink-0 space-y-2">
+                {hasClip && (
+                  <video
+                    key={shot.clip_path}
+                    src={`${api.shotClip(projectId, shot.id)}?v=${encodeURIComponent(shot.clip_path.split("/").pop() || "")}#t=0.1`}
+                    preload="metadata"
+                    className="w-full rounded-sm bg-black aspect-9/16 object-cover"
+                    muted
+                    loop
+                    playsInline
+                    onMouseEnter={(e) => (e.currentTarget as HTMLVideoElement).play()}
+                    onMouseLeave={(e) => {
+                      const v = e.currentTarget as HTMLVideoElement;
+                      v.pause();
+                      v.currentTime = 0;
+                    }}
+                    title="Hover to preview this shot's clip"
+                  />
+                )}
+                {showPicture && shot.start_picture && (
+                  <button type="button" onClick={onPicture} className="block w-full text-left text-xs text-ink-300">
+                    {shot.start_picture.missing ? (
+                      <span className="text-amber-300">Its picture was deleted. Choose another.</span>
+                    ) : (
+                      <>
+                        <img
+                          src={api.mediaUrl(shot.start_picture.url)}
+                          alt=""
+                          className="w-full rounded-sm bg-black"
+                          loading="lazy"
+                        />
+                        <span className="block mt-1">{hasClip ? "New clip starts here" : "Starts from this picture"}</span>
+                      </>
+                    )}
+                    <span className="sr-only"> (shot {shot.shot_order})</span>
+                  </button>
+                )}
+              </div>
             )}
             <AutoTextarea
               value={prompt}
@@ -1632,6 +1673,16 @@ function ShotRow({
                 .then(onChange)
             }
           />
+          {/* A talking shot is made from the character's own picture. */}
+          {shot.shot_type !== "end_card" && shot.shot_type !== "talking_head" && (
+            <button
+              className="btn-ghost w-full text-xs"
+              onClick={onPicture}
+              title="See the shot as a still picture before you pay for its clip. The clip starts from the one you choose."
+            >
+              {shot.start_picture ? "Change the picture" : "Make a picture first"}
+            </button>
+          )}
           {/* The end card is drawn, not filmed: a clip bought for it never shows. */}
           {shot.shot_type !== "end_card" && (
             <>

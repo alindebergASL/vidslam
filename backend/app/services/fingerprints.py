@@ -108,15 +108,22 @@ def reference_ids(project: models.VideoProject, shot: models.VideoShot) -> list[
 
 def video_fingerprint(project: models.VideoProject, shot: models.VideoShot) -> str:
     """A clip from the video model: prompt, avoid text, references, the
-    shot's own model choice and duration."""
+    shot's own model choice and duration. A clip that starts from a picture
+    is made from that picture instead of the references."""
+    picture = shot.starts_from_picture
     return _digest({
         "kind": "video",
         "prompt": shot.prompt or "",
         "avoid": shot.negative_prompt or "",
-        "references": reference_ids(project, shot),
-        "strategy": shot.reference_strategy or "input_references",
+        "references": [] if picture else reference_ids(project, shot),
+        "strategy": "frame_images" if picture else shot.reference_strategy or "input_references",
         "model": shot.model_override or "",
         "duration": round(float(shot.duration_seconds or 5.0), 3),
+        # Only when there is one: a clip made before shots had pictures keeps
+        # its fingerprint. A deleted Cast picture (its id made negative) is
+        # still the picture the clip was made from.
+        **({"picture": (["studio", shot.first_frame_job_id] if shot.first_frame_job_id is not None
+                        else ["cast", abs(shot.first_frame_asset_id or 0)])} if picture else {}),
     })
 
 

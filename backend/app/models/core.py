@@ -19,7 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
     false,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, object_session, relationship
 
 from ..db import Base
 
@@ -270,6 +270,15 @@ class VideoShot(Base):
     # clip from before this was kept, filled in by migration 0006). A clip
     # whose aspect differs from the project's is out of date.
     clip_aspect_ratio: Mapped[str] = mapped_column(String(10), default="", server_default="")
+    # The picture the clip starts from, when one was chosen: a finished
+    # Studio picture or a Cast picture (at most one of the two). A deleted
+    # Cast picture's id is kept as a negative number
+    # (pipeline.remember_deleted_pictures), so it is never mistaken for a
+    # later picture given the same id. Migration 0016.
+    first_frame_job_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    first_frame_asset_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # The Studio jobs of the pictures made for this shot, oldest first.
+    picture_job_ids_json: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
@@ -298,6 +307,29 @@ class VideoShot(Base):
             if t.clip_path == self.clip_path:
                 return t.inspection_json
         return None
+
+    @property
+    def starts_from_picture(self) -> bool:
+        """The clip starts from a chosen picture. Never for a talking head:
+        its clip is made from the character's portrait and the voiceover."""
+        return (self.shot_type not in ("talking_head", "end_card")
+                and (self.first_frame_job_id is not None or self.first_frame_asset_id is not None))
+
+    @property
+    def start_picture(self) -> Optional[dict]:
+        """The picture the clip starts from, for the page: {kind, id, url,
+        missing}. None when the shot has none."""
+        if not self.starts_from_picture:
+            return None
+        db = object_session(self)
+        if self.first_frame_job_id is not None:
+            job = db.get(AssetGenerationJob, self.first_frame_job_id) if db is not None else None
+            gone = job is None or not job.result_path  # a deleted one's row stays, without its file
+            return {"kind": "studio", "id": self.first_frame_job_id, "missing": gone,
+                    "url": "" if gone else f"/api/studio/jobs/{self.first_frame_job_id}/preview"}
+        asset = db.get(Asset, self.first_frame_asset_id) if db is not None else None
+        return {"kind": "asset", "id": abs(self.first_frame_asset_id or 0), "missing": asset is None,
+                "url": "" if asset is None else f"/api/public-assets/{asset.public_token}"}
 
     @property
     def clip_stale(self) -> bool:

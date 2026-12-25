@@ -19,6 +19,7 @@ from . import (
     providers,
     publishing,
     settings_keys,
+    shot_pictures,
     sound,
     spend,
     studio,
@@ -35,6 +36,7 @@ api_router.include_router(ingredients.router, prefix="/api", tags=["ingredients"
 api_router.include_router(brand_kits.router, prefix="/api", tags=["brand-kits"])
 api_router.include_router(assets.router, prefix="/api", tags=["assets"])
 api_router.include_router(projects.router, prefix="/api", tags=["projects"])
+api_router.include_router(shot_pictures.router, prefix="/api", tags=["shot-pictures"])
 api_router.include_router(project_audio.router, prefix="/api", tags=["project-audio"])
 api_router.include_router(generation.router, prefix="/api", tags=["generation"])
 api_router.include_router(hook_lab.router, prefix="/api", tags=["hook-lab"])

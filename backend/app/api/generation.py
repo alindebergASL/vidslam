@@ -237,6 +237,15 @@ def _check_shot_prompts(shots) -> None:  # noqa: ANN001 — VideoShot rows
         explicit_check.check_prompts_or_422(*(s.prompt for s in shots if s.shot_type != "end_card"))
 
 
+def _check_shot_pictures(db: Session, shots) -> None:  # noqa: ANN001 — VideoShot rows
+    """409 when a shot that will be made can't start from its picture."""
+    from ..services.pipeline import picture_problem
+
+    problem = picture_problem(db, shots)
+    if problem:
+        raise HTTPException(409, problem)
+
+
 @router.post("/projects/{project_id}/generate-video", status_code=202, dependencies=[Depends(rate_limit("generation")), Depends(budget_guard)])
 def generate_video(
     project_id: int,
@@ -252,6 +261,9 @@ def generate_video(
     provider_gate.require_project(db, project)  # even with force: a switched-off provider is refused
     _check_own_voiceover(project)
     _check_shot_prompts(project.shots)
+    from ..services.pipeline import shots_to_make
+
+    _check_shot_pictures(db, shots_to_make(db, project))
     if not force:
         result = run_preflight(db, project)
         if not result["ok"]:
@@ -649,6 +661,7 @@ def regenerate_shots_bulk(
     _refuse_stale_voice_reroll(db, project, [s for s in project.shots if s.id in set(targets)])
     provider_gate.require_project(db, project, shot_ids=set(targets))
     _check_shot_prompts([s for s in project.shots if s.id in set(targets)])
+    _check_shot_pictures(db, [s for s in project.shots if s.id in set(targets)])
     _check_own_voiceover(project, db, recompose=True)  # the re-rolls end in a recompose
     _require_openrouter_headroom(db, project, _reroll_plan(db, project, targets), "these clips")
     job_id = enqueue(regenerate_shots_bulk_job, project_id, targets)
@@ -716,6 +729,7 @@ def regenerate_shot(
     _refuse_stale_voice_reroll(db, shot.project, [shot], recompose=recompose)
     provider_gate.require_model("video", shot.model_override or None, db)
     _check_shot_prompts([shot])
+    _check_shot_pictures(db, [shot])
     if recompose:
         _check_own_voiceover(shot.project, db, recompose=True)
     job_id = enqueue(regenerate_shot_job, project_id, shot_id, recompose)
