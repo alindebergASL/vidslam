@@ -212,6 +212,14 @@ class InspectionOut(BaseModel):
     cost_estimate: float = 0.0
 
 
+class StartPictureOut(BaseModel):
+    """The picture a shot's clip starts from."""
+    kind: Literal["studio", "asset"]  # a Studio picture or a Cast picture
+    id: int
+    url: str = ""  # "" when it was deleted
+    missing: bool = False
+
+
 class ShotOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -236,6 +244,8 @@ class ShotOut(BaseModel):
     clip_aspect_ratio: str = ""
     # Clips kept for this shot (the current one included).
     takes_count: int = 0
+    # The picture the clip starts from; None = made from the prompt and references.
+    start_picture: Optional[StartPictureOut] = None
     # The clip check's verdict on the current clip; None = not checked.
     inspection: Optional[InspectionOut] = None
 
@@ -262,6 +272,20 @@ class ShotUpdate(BaseModel):
     # Raw provider model id or `custom:<id>` trained-LoRA selector; empty
     # string clears the override back to the provider default.
     model_override: Optional[str] = None
+
+
+class ShotPictureMakeIn(BaseModel):
+    """Body for POST /api/projects/{id}/shots/{shot_id}/pictures. Left out:
+    the shot's own prompt, and the picture model chosen in Settings."""
+    prompt: Optional[str] = Field(None, max_length=8000)
+    model: Optional[str] = None
+
+
+class ShotPictureChoiceIn(BaseModel):
+    """Body for PUT /api/projects/{id}/shots/{shot_id}/picture: a finished
+    Studio picture or a Cast picture; neither = no picture."""
+    studio_job_id: Optional[int] = None
+    asset_id: Optional[int] = None
 
 
 class PlanEditIn(BaseModel):

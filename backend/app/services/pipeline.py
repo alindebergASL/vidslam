@@ -381,6 +381,10 @@ def remember_deleted_pictures(db: Session, assets: list[models.Asset]) -> None:
         options[DELETED_PICTURES] = {**(record if isinstance(record, dict) else {}),
                                      **{str(x): gone[x] for x in used}}
         clip.options_json = options
+    # A storyboard shot starting from one keeps saying so (its clip is still
+    # made from it), but never finds another picture under that id.
+    for shot in db.query(models.VideoShot).filter(models.VideoShot.first_frame_asset_id.in_(list(gone))):
+        shot.first_frame_asset_id = -int(shot.first_frame_asset_id or 0)
 
 
 def _deleted_picture(clip: models.AssetGenerationJob, asset_id: int) -> list[tuple[int, Optional[int]]]:
@@ -772,7 +776,22 @@ def submit_shot_clip(
     lip-sync shot fell back to the video model)."""
     from . import video_jobs
 
-    refs = references if references is not None else _resolve_references_for_shot(db, project, shot)
+    strategy = shot.reference_strategy or "input_references"
+    if references is not None:
+        refs = references
+    elif purpose == "shot" and shot.starts_from_picture:
+        # As the Studio's "Animate this": the clip starts on that picture,
+        # which is the one picture sent.
+        try:
+            first = studio_first_frame(db, shot)
+        except ValueError:  # deleted since it was checked (picture_problem)
+            shot.status = "failed"
+            shot.error = _picture_deleted(shot)
+            db.commit()
+            raise ValueError(shot.error) from None
+        refs, strategy = [first] if first is not None else [], "frame_images"
+    else:
+        refs = _resolve_references_for_shot(db, project, shot)
     # Per-shot override (raw id or custom:<id> trained-LoRA selector) wins
     # over the deployment-wide default.
     model = _resolve_model(db, shot.model_override or _active_model("video"))
@@ -814,7 +833,7 @@ def submit_shot_clip(
         return video.submit(
             model=model, prompt=shot.prompt, references=refs,
             negative_prompt=negative,
-            reference_strategy=shot.reference_strategy or "input_references",
+            reference_strategy=strategy,
             duration_seconds=shot.duration_seconds or 5.0, settings=settings_extra,
         )
 
@@ -1562,6 +1581,38 @@ def lipsync_explicit(motion: str, script: str) -> None:
     explicit_check.check(script or "")
 
 
+def _picture_deleted(shot: models.VideoShot) -> str:
+    return (f"Shot {shot.shot_order}'s picture was deleted. Choose another one for it, or make the clip "
+            "without a picture.")
+
+
+def picture_problem(db: Session, shots: list[models.VideoShot]) -> Optional[str]:
+    """Why one of these shots' clips can't start from its picture (deleted,
+    or the video model can't start from one), or None. Asked before
+    anything is paid for; pass only the shots that will be made."""
+    from ..providers import video_capabilities
+
+    for shot in shots:
+        if not shot.starts_from_picture:
+            continue
+        if (shot.start_picture or {}).get("missing"):
+            return _picture_deleted(shot)
+        model = _resolve_model(db, shot.model_override or _active_model("video"))
+        if not video_capabilities(model).first_frame:
+            return (f"Shot {shot.shot_order} starts from a picture, and {model or 'its video model'} can't do "
+                    "that. Choose another model for the shot, or make the clip without a picture.")
+    return None
+
+
+def shots_to_make(db: Session, project: models.VideoProject) -> list[models.VideoShot]:
+    """The shots "Generate video" would ask a new clip for: no clip, or one
+    out of date, and none being made."""
+    return [s for s in _body_shots(project)
+            if not (s.status == "completed" and s.clip_path and Path(s.clip_path).exists()
+                    and not fingerprints.shot_is_stale(s))
+            and _active_job_for(db, s.id) is None]
+
+
 def precheck_render(db: Session, project: models.VideoProject, plan: StoryboardPlan) -> None:
     """The safety checks every paid step of a render will meet, run before
     anything is paid for (the voiceover first of all): each body shot's clip
@@ -1573,6 +1624,9 @@ def precheck_render(db: Session, project: models.VideoProject, plan: StoryboardP
     from .safety import check_prompt
 
     ambient = project.mode == "ambient_loop"
+    problem = None if ambient else picture_problem(db, shots_to_make(db, project))
+    if problem:
+        raise ValueError(problem)
     avatar = None
     seen: set[tuple[str, str, str]] = set()
 
@@ -3307,8 +3361,9 @@ def studio_failed_alert(error: str) -> None:
     alerts.send("studio-failed", "Studio job failed", (error or "")[:600])
 
 
-def studio_first_frame(db: Session, job: models.AssetGenerationJob) -> Optional[ImageRef]:
-    """The picture an "Animate this" clip starts from, at a URL the provider
+def studio_first_frame(db: Session, job: Union[models.AssetGenerationJob, models.VideoShot]) -> Optional[ImageRef]:
+    """The picture an "Animate this" clip (or a storyboard shot's clip, when
+    one was chosen for it) starts from, at a URL the provider
     can fetch, or None when the job has none. Raises ValueError when the
     picture is gone."""
     if job.first_frame_job_id:
