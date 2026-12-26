@@ -24,13 +24,34 @@ export function priceFromText(text?: string | null): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/** The part of a price text for a picture with, or without, reference pictures.
+ *  "" = only the other one is known (with them, the plain price stands in). */
+function pricePart(text: string | null | undefined, withRefs: boolean): string {
+  const parts = (text || "").split(/;\s*/);
+  const refs = parts.find((p) => /with reference pictures/.test(p));
+  const plain = parts.find((p) => p !== refs) || "";
+  return (withRefs && refs) || plain;
+}
+
+/** "about", or "up to" where the price is only the most it can be. */
+export function priceWord(text: string | null | undefined, withRefs = false): "about" | "up to" {
+  return /^up to\b/.test(pricePart(text, withRefs)) ? "up to" : "about";
+}
+
+/** " · about $0.04", " · up to $0.08", " · free", or "" when the price isn't known. */
+export function priceSuffix(text: string | null | undefined, withRefs = false): string {
+  const p = modelPrice(text, withRefs);
+  if (p === null) return "";
+  if (p === 0) return " · free";
+  return ` · ${priceWord(text, withRefs)} ${usd(p)}`;
+}
+
 /** A model's price for one picture or 5 s of clip from its price text:
  *  "free (Free Spark)" is 0, and with reference pictures picked, a part
  *  "…; about $0.15 with reference pictures" (or "; free with …") is used
  *  instead. null = unknown. */
 export function modelPrice(text: string | null | undefined, withRefs = false): number | null {
-  const [plain, refs] = (text || "").split(/;\s*/);
-  const part = withRefs && refs && /with reference pictures/.test(refs) ? refs : plain;
+  const part = pricePart(text, withRefs);
   return /^free\b/i.test(part) ? 0 : priceFromText(part);
 }
 

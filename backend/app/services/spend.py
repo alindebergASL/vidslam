@@ -26,6 +26,7 @@ import contextvars
 import logging
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from statistics import median_high
 from typing import Any, Iterator, Optional
 
 import httpx
@@ -139,6 +140,51 @@ def record_openrouter(kind: str, model: str, *, cost: Optional[float], generatio
     else:
         record(provider="openrouter", kind=kind, model=model, cost=estimate, is_estimate=True,
                source="rate_card", note=note)
+
+
+PICTURE_PRICE_DAYS = 90  # older charges may be from before a price change
+PICTURE_PRICE_LAST = 5
+_WITHOUT_PICTURES = "made without reference pictures"
+_WITH_PICTURES = "made with reference pictures"
+
+
+def picture_note(references: int) -> str:
+    """Kept with a picture's charge, so what that model costs with and
+    without reference pictures can be told apart (picture_charges)."""
+    return f"{_WITH_PICTURES}: {references}" if references else _WITHOUT_PICTURES
+
+
+def picture_charges() -> dict[tuple[str, bool], float]:
+    """What one picture really cost lately on each OpenRouter model, without
+    (False) and with (True) reference pictures: the middle one of the last few
+    charges OpenRouter reported. One whose picture is unknown (made before the
+    note, and not in Studio any more) isn't counted."""
+    db = SessionLocal()
+    try:
+        e, job = models.SpendEntry, models.AssetGenerationJob
+        rows = (db.query(e.model, e.cost_usd, e.note, e.ref)
+                .filter(e.kind == "image", e.provider == "openrouter", e.is_estimate.is_(False), e.cost_usd > 0,
+                        e.created_at >= datetime.utcnow() - timedelta(days=PICTURE_PRICE_DAYS))
+                .order_by(e.id.desc()).limit(1000).all())
+        prefix = "studio_job:"
+        linked = {int(r.ref[len(prefix):]) for r in rows
+                  if r.ref.startswith(prefix) and r.ref[len(prefix):].isdigit()}
+        with_refs = {f"{prefix}{i}": bool(refs) for i, refs in
+                     db.query(job.id, job.reference_asset_ids_json).filter(job.id.in_(linked)).all()} if linked else {}
+    finally:
+        db.close()
+    last: dict[tuple[str, bool], list[float]] = {}
+    for r in rows:
+        if r.note.startswith((_WITH_PICTURES, _WITHOUT_PICTURES)):
+            refs = r.note.startswith(_WITH_PICTURES)
+        elif r.ref in with_refs:
+            refs = with_refs[r.ref]
+        else:
+            continue
+        costs = last.setdefault((r.model, refs), [])
+        if len(costs) < PICTURE_PRICE_LAST:
+            costs.append(float(r.cost_usd))
+    return {k: median_high(v) for k, v in last.items()}
 
 
 def record_rate_card(provider: str, kind: str, model: str, cost: float, note: str = "") -> None:
