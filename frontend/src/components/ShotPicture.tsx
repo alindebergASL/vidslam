@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/Toaster";
 import { AutoTextarea } from "@/components/AutoTextarea";
-import { modelPrice, usd, withKnownPrice } from "@/components/ImageOps";
+import { priceSuffix, usd, withKnownPrice } from "@/components/ImageOps";
 import { editorFor, editorPriceText, ModelOption, pictureIntent } from "@/components/StudioLibrary";
 import { PicturePicker } from "@/components/ambient/ScenePicture";
 import { api, Asset, errorText, Project, Shot, StudioJob } from "@/lib/api";
@@ -84,11 +84,9 @@ export function ShotPictureDialog({
   const refs = useMemo(() => shotReferences(shot, castAssets), [shot, castAssets]);
   const priceOf = (m: ModelOption | undefined) => {
     const editor = editorFor(m, pictureIntent(refs), refs.length);
-    return modelPrice(editor ? editorPriceText(editor, refs.length) : m?.price_text, refs.length > 0);
+    return priceSuffix(editor ? editorPriceText(editor, refs.length) : m?.price_text, refs.length > 0);
   };
-  const shown = (p: number | null) => (p === null ? "" : p === 0 ? " · free" : ` · about ${usd(p)}`);
-  const price = priceOf(models.find((m) => m.id === model));
-  const priceText = shown(price);
+  const priceText = priceOf(models.find((m) => m.id === model));
 
   const make = async () => {
     setStarting(true);
@@ -209,7 +207,7 @@ export function ShotPictureDialog({
                 {models.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name}
-                    {shown(priceOf(m))}
+                    {priceOf(m)}
                   </option>
                 ))}
               </select>
@@ -226,7 +224,7 @@ export function ShotPictureDialog({
             Use one I have
           </button>
         </div>
-        {price === null && (
+        {!priceText && (
           <p className="text-xs text-ink-400">
             You pay for each picture you make. This model&apos;s price isn&apos;t listed; a picture is usually $0.03 to $0.15.
           </p>

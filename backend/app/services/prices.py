@@ -116,14 +116,39 @@ def openrouter_image_price(endpoints: list[dict], settings: dict) -> Optional[di
     return {"usd": usd, "up_to": up_to, "per_ref": max(f[2] for f in found)}
 
 
+def known_picture_price(published: Optional[dict], billed: Optional[float], billed_with_refs: Optional[float],
+                        measured: Optional[float]) -> Optional[dict]:
+    """The best price for a picture on an OpenRouter model: the published one
+    where it is exact, else what one really cost lately, else the most it can
+    be, else what was measured. `with_refs`: what one with reference pictures
+    really cost, None when unknown."""
+    if published and not published.get("up_to"):
+        out = dict(published)
+    elif billed:
+        out = {"usd": billed, "up_to": False, "per_ref": (published or {}).get("per_ref") or 0.0}
+    elif published:
+        out = dict(published)
+    elif measured:
+        out = {"usd": measured, "up_to": False, "per_ref": 0.0}
+    elif billed_with_refs:
+        out = {"usd": None, "up_to": False, "per_ref": 0.0}
+    else:
+        return None
+    return {**out, "with_refs": billed_with_refs or None}
+
+
 def _openrouter_image_text(price: dict) -> str:
-    usd, shown = price["usd"], money(price["usd"])
-    if not shown:
-        return ""
+    usd, real = price.get("usd"), price.get("with_refs")
     word = "up to" if price.get("up_to") else "about"
-    with_ref = money(usd + (price.get("per_ref") or 0))
-    refs = f"; {word} {with_ref} with reference pictures" if with_ref != shown else ""
-    return f"{word} {shown} per image{refs}"
+    plain = f"{word} {money(usd)}" if usd and money(usd) else ""
+    if real:
+        refs = f"about {money(real)}" if money(real) else ""
+    else:
+        refs = f"{word} {money(usd + (price.get('per_ref') or 0))}" if plain else ""
+    parts = [f"{plain} per image"] if plain else []
+    if refs and refs != plain:
+        parts.append(f"{refs} with reference pictures")
+    return "; ".join(parts)
 
 
 def image_price(entry: dict) -> Optional[float]:

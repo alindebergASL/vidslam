@@ -16,6 +16,7 @@ import {
   UpscaleDialog,
   modelPrice,
   priceFromText,
+  priceWord,
   removeBgLabel,
   sourceChipText,
   useOpModels,
@@ -684,7 +685,7 @@ function Studio() {
     if (p === null) return "";
     // Clips are priced per 5 s in the picker.
     const n = job.output_kind === "video_clip" && !job.operation ? p * ((job.duration_seconds || 5) / 5) : p;
-    return `about ${usd(n)}`;
+    return `${priceWord(priceText, withRefs)} ${usd(n)}`;
   };
 
   // Stop waiting for a running job. The provider may still finish (and
@@ -2138,10 +2139,11 @@ function PromptBar({
   // editor's price; any other model's price text may say what it costs with them.
   const pickedEditor = editorFor(pickedModel, refIntent, refCount);
   const pickedPrice = pickedEditor ? editorPriceText(pickedEditor, refCount) : pickedModel?.price_text;
-  const unitPrice = modelPrice(pickedPrice, outputKind === "image" && selectedRefs.length > 0);
+  const withRefs = outputKind === "image" && selectedRefs.length > 0;
+  const unitPrice = modelPrice(pickedPrice, withRefs);
   const total =
     unitPrice === null ? null : outputKind === "image" ? unitPrice * variations : unitPrice * (clipSeconds / 5);
-  const aboutText = total === null ? "" : total === 0 ? "Free" : `About ${usd(total)}`;
+  const aboutText = total === null ? "" : total === 0 ? "Free" : `${priceWord(pickedPrice, withRefs) === "up to" ? "Up to" : "About"} ${usd(total)}`;
   // An editor is sent at most max_refs of the pictures.
   const unsent =
     pickedEditor && refCount > pickedEditor.max_refs ? ` · uses ${pickedEditor.max_refs} of your ${refCount} pictures` : "";
