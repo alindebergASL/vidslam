@@ -276,7 +276,7 @@ export function SpendPanel() {
                     })}
                   </td>
                   <td className="py-1 pr-3 text-ink-200">{KIND_LABEL[e.kind] || e.kind}</td>
-                  <td className="py-1 pr-3 text-ink-300 max-w-20 sm:max-w-36 lg:max-w-56 truncate" title={e.note || e.model}>
+                  <td className="py-1 pr-3 text-ink-300 max-w-20 sm:max-w-36 lg:max-w-56 truncate" title={[e.model, e.note].filter(Boolean).join(" · ")}>
                     {e.model || e.provider}
                   </td>
                   <td className="py-1 pr-3">

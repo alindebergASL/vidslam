@@ -126,6 +126,7 @@ class OpenRouterImageProvider(ImageProvider):
 
         spend.record_openrouter("image", body["model"], cost=spend.usage_cost(data),
                                 generation_id=str(data.get("id") or ""),
+                                note=spend.picture_note(len(references)),
                                 estimate=get_settings().cost_image_per_item)
         item = (data.get("data") or [{}])[0]
         if "b64_json" in item:

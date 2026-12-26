@@ -166,11 +166,10 @@ def _fetch_openrouter_models(client: httpx.Client) -> list[dict]:
 
 def _add_picture_prices(client: httpx.Client, base: str, entries: list[dict]) -> None:
     """`picture_price` on each image entry whose endpoints (one public listing
-    per model) give a price per picture, at the settings the app asks for; the
-    models billed per token get the price measured with those settings, where
-    there is one. A listing that can't be read keeps the last known price."""
+    per model) give a price per picture, at the settings the app asks for. A
+    listing that can't be read keeps the last known price."""
     from ..providers.openrouter_image import merged_parameters
-    from . import ambient, image_settings, prices
+    from . import image_settings, prices
 
     before = {e.get("id"): e.get("picture_price") for e in (reg.get_setting(CATALOG_KEY) or {}).get("entries") or []
               if e.get("kind") == "image" and e.get("provider") == "openrouter"}
@@ -181,19 +180,16 @@ def _add_picture_prices(client: httpx.Client, base: str, entries: list[dict]) ->
             r = client.get(f"{base}/images/models/{mid}/endpoints", headers=headers, timeout=15.0)
             r.raise_for_status()
             endpoints = r.json().get("endpoints") or []
-            found = prices.openrouter_image_price(
+            return prices.openrouter_image_price(
                 endpoints, image_settings.settings_from(merged_parameters(endpoints)))
         except Exception as e:  # noqa: BLE001 — a price is only shown, never needed
             log.info("picture price of %s unavailable: %s", mid, e)
-            found = before.get(mid)
-        measured = ambient.measured_still_cost(mid)
-        return found or ({"usd": measured, "up_to": False, "per_ref": 0.0} if measured else None)
+            return before.get(mid)
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         for e, found in zip(entries, pool.map(price, [e["id"] for e in entries]), strict=True):
             if found:
                 e["picture_price"] = found
-                e["price_text"] = prices.price_text(e, "image")
 
 
 def _fetch_openrouter_videos(client: httpx.Client) -> list[dict]:
@@ -453,6 +449,28 @@ def _alert_missing_active(snap: dict, prev_entries: list[dict]) -> None:
             )
 
 
+def _with_picture_prices(snap: Optional[dict]) -> Optional[dict]:
+    """Each OpenRouter image entry's price (prices.known_picture_price): what
+    was published at the poll, with what pictures really cost since."""
+    if not snap:
+        return snap
+    from . import ambient, prices, spend
+
+    billed = spend.picture_charges()
+    entries = []
+    for e in snap.get("entries") or []:
+        if e.get("kind") == "image" and e.get("provider") == "openrouter":
+            mid = e.get("id") or ""
+            price = prices.known_picture_price(e.get("picture_price"), billed.get((mid, False)),
+                                               billed.get((mid, True)), ambient.measured_still_cost(mid))
+            e = {k: v for k, v in e.items() if k not in ("picture_price", "price_text")}
+            if price:
+                e["picture_price"] = price
+                e["price_text"] = prices.price_text(e, "image")
+        entries.append(e)
+    return {**snap, "entries": entries}
+
+
 def _live_usable(snap: Optional[dict]) -> Optional[dict]:
     """`usable` is baked in at poll time; re-derive it from the keys now
     configured, so a key saved in Settings → API keys (or cleared) shows at
@@ -519,7 +537,7 @@ def _clean(snap: Optional[dict]) -> Optional[dict]:
 
 
 def get_snapshot() -> Optional[dict]:
-    return _live_usable(_clean(_with_sogni(reg.get_setting(CATALOG_KEY))))
+    return _live_usable(_clean(_with_sogni(_with_picture_prices(reg.get_setting(CATALOG_KEY)))))
 
 
 def find(kind: str, model_id: str) -> Optional[dict]:
@@ -531,8 +549,8 @@ def find(kind: str, model_id: str) -> Optional[dict]:
 
 
 def picture_usd(model_id: str) -> Optional[float]:
-    """An OpenRouter image model's price per picture at the last poll."""
-    for e in (reg.get_setting(CATALOG_KEY) or {}).get("entries") or []:
+    """An OpenRouter image model's price per picture, as the pickers show it."""
+    for e in (_with_picture_prices(reg.get_setting(CATALOG_KEY)) or {}).get("entries") or []:
         if e.get("kind") == "image" and e.get("id") == model_id:
             return (e.get("picture_price") or {}).get("usd")
     return None
