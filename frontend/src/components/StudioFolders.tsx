@@ -51,7 +51,7 @@ export function FolderBar({
       className={clsx("chip text-xs shrink-0", place === target && "chip-active")}
     >
       <span className="max-w-[180px] truncate">{name}</span>
-      <span className="text-ink-400">{count}</span>
+      <span className={place === target ? "opacity-70" : "text-ink-400"}>{count}</span>
     </button>
   );
   const remove = async (f: StudioFolder) => {
