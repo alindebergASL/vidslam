@@ -76,7 +76,6 @@ import {
 import { byDay } from "@/lib/days";
 import {
   byName,
-  cover,
   GROUPS,
   remember,
   remembered,
@@ -263,7 +262,8 @@ function Studio() {
       root.style.removeProperty("--studio-head-h");
     };
   }, []);
-  // The stacks of versions that are open (by their first tile).
+  // The stacks of versions that are open (by their heading and what was asked for,
+  // so one stays open when a new version lands in it).
   const [openStacks, setOpenStacks] = useState<string[]>([]);
   // Multi-select.
   const [selectMode, setSelectMode] = useState(false);
@@ -828,16 +828,30 @@ function Studio() {
   const viewKeyRef = useRef(viewKey);
   viewKeyRef.current = viewKey;
   // The results under their headings.
-  const sections = useMemo<{ title: string; items: Tile[] }[]>(() => {
-    const folderName = (id?: number | null) => folders?.folders.find((f) => f.id === id)?.name || "";
+  const today = new Date().toDateString();
+  const sections = useMemo<{ key: string; title: string; items: Tile[] }[]>(() => {
     if (groupBy === "who")
-      return byName(jobTiles, (t) => (t.job ? ownerName(jobFor(t.job), avatars, ingredients) || "" : ""), "Not assigned").map(
-        (g) => ({ title: g.name, items: g.items })
-      );
+      return byName(
+        jobTiles,
+        (t) => {
+          const who = t.job ? jobFor(t.job) : NOBODY;
+          const name = who === NOBODY ? "" : ownerName(who, avatars, ingredients);
+          return name ? { key: who, name } : null;
+        },
+        "Not assigned"
+      ).map((g) => ({ key: `who-${g.key}`, title: g.name, items: g.items }));
     if (groupBy === "folder")
-      return byName(jobTiles, (t) => folderName(t.job?.folder_id), "Not in a folder").map((g) => ({ title: g.name, items: g.items }));
-    return byDay(jobTiles, (t) => t.job?.created_at, new Date()).map((g) => ({ title: g.day, items: g.items }));
-  }, [jobTiles, groupBy, avatars, ingredients, folders]);
+      return byName(
+        jobTiles,
+        (t) => {
+          const f = folders?.folders.find((x) => x.id === t.job?.folder_id);
+          return f ? { key: String(f.id), name: f.name } : null;
+        },
+        "Not in a folder"
+      ).map((g) => ({ key: `folder-${g.key}`, title: g.name, items: g.items }));
+    // `today` (this device's date): after midnight "Today" is another day.
+    return byDay(jobTiles, (t) => t.job?.created_at, new Date(today)).map((g) => ({ key: `day-${g.day}`, title: g.day, items: g.items }));
+  }, [jobTiles, groupBy, avatars, ingredients, folders, today]);
   // The viewer steps through the results in the order they are shown.
   const viewItems = useMemo(
     () => [...sections.flatMap((g) => g.items), ...assetTiles].filter((t) => t.imageUrl || t.videoUrl),
@@ -1206,22 +1220,21 @@ function Studio() {
 
   // Versions of one request show as one tile until opened. While selecting,
   // every result shows, so nothing is picked unseen.
-  const renderStacked = (items: Tile[]) =>
-    (selectMode ? items.map((t) => [t]) : stacks(items, (t) => stackKey(t.job, t.job ? jobFor(t.job) : ""))).flatMap(
-      (stack) => {
-        if (stack.length === 1) return [renderTile(stack[0])];
-        const id = stack[0].key;
-        const open = openStacks.includes(id);
-        const info: StackInfo = {
-          count: stack.length,
-          open,
-          onToggle: () => setOpenStacks((cur) => (open ? cur.filter((k) => k !== id) : [...cur, id])),
-        };
-        return open
-          ? stack.map((t, i) => renderTile(t, i === 0 ? info : undefined))
-          : [renderTile(cover(stack, (t) => Boolean(t.job?.favorite)), info)];
-      }
-    );
+  const renderStacked = (section: string, items: Tile[]) => {
+    const keyOf = (t: Tile) => stackKey(t.job, t.job ? jobFor(t.job) : "");
+    return (selectMode ? items.map((t) => [t]) : stacks(items, keyOf)).flatMap((stack) => {
+      if (stack.length === 1) return [renderTile(stack[0])];
+      const id = `${section}|${keyOf(stack[0])}`;
+      const open = openStacks.includes(id);
+      const info: StackInfo = {
+        count: stack.length,
+        open,
+        onToggle: () => setOpenStacks((cur) => (open ? cur.filter((k) => k !== id) : [...cur, id])),
+      };
+      // The newest is on top, and the badge stays on it when the stack opens.
+      return open ? stack.map((t, i) => renderTile(t, i === 0 ? info : undefined)) : [renderTile(stack[0], info)];
+    });
+  };
 
   const moreButton = showResults && hasMore && (
     <div className="flex justify-center py-4">
@@ -1511,11 +1524,11 @@ function Studio() {
           )
         ) : (
           <>
-            {sections.map(({ title: day, items }) => {
+            {sections.map(({ key: sectionKey, title: day, items }) => {
               const ids = items.map((t) => t.jobId!);
               const all = ids.every((id) => checked.includes(id));
               return (
-                <section key={`${groupBy}-${items[0].key}`} className={tileSize === "small" ? "mb-3" : "mb-5"}>
+                <section key={sectionKey} className={tileSize === "small" ? "mb-3" : "mb-5"}>
                   <div className="mb-2 flex items-center gap-3">
                     <h2 className="text-sm font-medium text-ink-200">{day}</h2>
                     {selectMode && (
@@ -1530,7 +1543,7 @@ function Studio() {
                       </button>
                     )}
                   </div>
-                  <div className={gridCls}>{renderStacked(items)}</div>
+                  <div className={gridCls}>{renderStacked(sectionKey, items)}</div>
                 </section>
               );
             })}
@@ -1983,7 +1996,8 @@ function TileCard({
             const im = e.currentTarget;
             if (im.naturalWidth && im.naturalHeight) setWide(im.naturalWidth / im.naturalHeight > 0.62);
           }}
-          className={clsx("w-full h-full", contain && !small ? "object-contain" : "object-cover", checker && "checker")}
+          // Small tiles keep the top of an upright picture, where faces are.
+          className={clsx("w-full h-full", contain && !small ? "object-contain" : "object-cover", small && "object-top", checker && "checker")}
         />
       )}
       {tile.videoUrl && (
@@ -2270,9 +2284,10 @@ function PromptBar({
     if (window.innerHeight < 800) setFolded(true);
     const list = document.querySelector<HTMLElement>("[data-studio-results]");
     if (!list) return;
-    let from = list.scrollTop;
+    // Never below 0: Safari's elastic pull at the top reports negative positions.
+    let from = Math.max(0, list.scrollTop);
     const onScroll = () => {
-      const now = list.scrollTop;
+      const now = Math.max(0, list.scrollTop);
       if (now < from) from = now; // scrolling back up never folds it
       if (now - from > 48 && !barRef.current?.contains(document.activeElement)) setFolded(true);
     };
@@ -2479,8 +2494,10 @@ function PromptBar({
     <div
       ref={barRef}
       data-folded={tucked || undefined}
+      // Opens on a finished tap or on focus, never while the finger is still down:
+      // the row would move under it.
       onFocusCapture={() => setFolded(false)}
-      onPointerDownCapture={() => setFolded(false)}
+      onClickCapture={() => setFolded(false)}
       className="fixed bottom-0 left-0 md:left-56 right-0 z-10 bg-ink-900/95 border-t border-ink-800 backdrop-blur-sm"
     >
       <div className={clsx("max-w-5xl mx-auto px-3 sm:px-6", tucked ? "py-1.5" : "py-3")}>

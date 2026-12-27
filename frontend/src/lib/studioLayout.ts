@@ -18,17 +18,34 @@ type Stackable = {
   operation?: string | null;
   folder_id?: number | null;
   provider_model?: string | null;
-  favorite?: boolean;
+  negative_prompt?: string | null;
+  duration_seconds?: number | null;
+  reference_asset_ids?: number[] | null;
+  first_frame_job_id?: number | null;
+  first_frame_asset_id?: number | null;
 };
 
 const DONE = ["completed", "saved"];
 
-/** What makes two finished results versions of one request: the same words,
- *  kind, shape, model and folder, for the same owner. null: never stacked
- *  (still being made, failed, or the result of an operation on a picture). */
+/** What makes two finished results versions of one request: everything that
+ *  was asked for is the same (the words and what to avoid, kind, shape, model,
+ *  the reference pictures, and a clip's length and starting picture), in the
+ *  same folder, for the same owner. null: never stacked (still being made,
+ *  failed, or the result of an operation on a picture). */
 export function stackKey(job: Stackable | undefined, who: string): string | null {
   if (!job || job.operation || !DONE.includes(job.status) || !job.prompt.trim()) return null;
-  return JSON.stringify([job.output_kind, job.prompt, job.aspect_ratio || "", job.provider_model || "", who, job.folder_id ?? null]);
+  const clip = job.output_kind === "video_clip";
+  return JSON.stringify([
+    job.output_kind,
+    job.prompt,
+    job.negative_prompt || "",
+    job.aspect_ratio || "",
+    job.provider_model || "",
+    [...(job.reference_asset_ids || [])].sort((a, b) => a - b),
+    clip ? [job.duration_seconds ?? null, job.first_frame_job_id ?? null, job.first_frame_asset_id ?? null] : null,
+    who,
+    job.folder_id ?? null,
+  ]);
 }
 
 /** Neighbours with the same key, together, in the order given. An item
@@ -45,22 +62,25 @@ export function stacks<T>(items: T[], key: (item: T) => string | null): T[][] {
   return out;
 }
 
-/** The one shown for a closed stack: its first favourite, else its first. */
-export function cover<T>(stack: T[], favorite: (item: T) => boolean): T {
-  return stack.find(favorite) || stack[0];
-}
-
-/** Items under a heading each, in the order given inside a group. Groups go
- *  by name, with the one for nothing (`rest`, e.g. "Not assigned") last. */
-export function byName<T>(items: T[], name: (item: T) => string, rest: string): { name: string; items: T[] }[] {
-  const groups = new Map<string, T[]>();
+/** Items under a heading each, in the order given inside a group. `group`
+ *  says which one an item belongs to (`key`: two with the same name stay
+ *  apart) or null for none. Groups go by name, with the one for nothing
+ *  (`rest`, e.g. "Not assigned") last. */
+export function byName<T>(
+  items: T[],
+  group: (item: T) => { key: string; name: string } | null,
+  rest: string
+): { key: string; name: string; items: T[] }[] {
+  const groups = new Map<string, { key: string; name: string; items: T[] }>();
   for (const item of items) {
-    const n = name(item) || rest;
-    groups.set(n, [...(groups.get(n) || []), item]);
+    const g = group(item) || { key: "", name: rest };
+    const have = groups.get(g.key);
+    if (have) have.items.push(item);
+    else groups.set(g.key, { ...g, items: [item] });
   }
-  return [...groups.entries()]
-    .sort(([a], [b]) => (a === rest ? 1 : 0) - (b === rest ? 1 : 0) || a.localeCompare(b, undefined, { sensitivity: "base" }))
-    .map(([n, list]) => ({ name: n, items: list }));
+  return [...groups.values()].sort(
+    (a, b) => (a.key === "" ? 1 : 0) - (b.key === "" ? 1 : 0) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.key.localeCompare(b.key)
+  );
 }
 
 /** A choice kept on this device (the tile size, the grouping). */
