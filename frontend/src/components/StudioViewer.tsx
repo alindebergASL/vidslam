@@ -54,6 +54,8 @@ export type ViewerActions = {
   removeBackgroundLabel?: string;
   /** Finished pictures: open the Upscale dialog. */
   onUpscale?: (item: ViewerItem) => void;
+  /** Finished pictures: open "Change this…". */
+  onChange?: (item: ViewerItem) => void;
   /** Operation results: the picture it was made from (null = gone or unknown). */
   sourceUrl?: (job: StudioJob) => string | null;
   /** Operation results: show the picture it was made from. */
@@ -557,6 +559,15 @@ export function StudioViewer({
               title="Make a copy with the background cut out (transparent PNG); the original stays"
             >
               {actions.removeBackgroundLabel || "Remove background"}
+            </button>
+          )}
+          {isPicture && actions.onChange && (
+            <button
+              onClick={closeThen(() => actions.onChange!(item))}
+              className={act}
+              title="Say what should be different; a new version is made from this picture and the original stays"
+            >
+              Change this…
             </button>
           )}
           {isPicture && actions.onUpscale && (

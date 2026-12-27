@@ -36,6 +36,7 @@ import {
   parseOwner,
 } from "@/components/StudioOwner";
 import { FolderBar, MoveDialog, useStudioFolders, type StudioPlace } from "@/components/StudioFolders";
+import { changeModels, ChangePictureDialog } from "@/components/ChangePicture";
 import { ContinueClipDialog, clipPriceText, soundPriced } from "@/components/ContinueClipDialog";
 import { JoinClipsDialog } from "@/components/JoinClipsDialog";
 import {
@@ -226,6 +227,7 @@ function Studio() {
   const [assigning, setAssigning] = useState<{ jobs: StudioJob[]; preset?: { owner: string; slot: string } } | null>(null);
   const [load, setLoad] = useState<PromptLoad | null>(null);
   const [imageModels, setImageModels] = useState<ModelOption[]>([]);
+  const [imageModelsLoaded, setImageModelsLoaded] = useState(false);
   const [videoModels, setVideoModels] = useState<VideoModelOption[]>([]);
   // "Animate this": the picture the next clip starts from.
   const [firstFrame, setFirstFrame] = useState<FirstFrame | null>(null);
@@ -517,7 +519,11 @@ function Studio() {
 
   useEffect(() => {
     reload();
-    api.imageModels().then((ms) => setImageModels(ms.map(withKnownPrice))).catch(() => setImageModels([]));
+    api
+      .imageModels()
+      .then((ms) => setImageModels(ms.map(withKnownPrice)))
+      .catch(() => setImageModels([]))
+      .finally(() => setImageModelsLoaded(true));
     api.videoModels().then((ms) => setVideoModels(ms.map(withKnownPrice))).catch(() => setVideoModels([]));
     // Cast → "Open in Studio" lands here with ?job=<id>: open that result.
     const linked = Number(new URLSearchParams(window.location.search).get("job"));
@@ -640,6 +646,15 @@ function Studio() {
       toast.error(errorText(e, "Couldn't remove the background"));
     }
   };
+  // "Change this…": a new version of a finished picture, made from it and a sentence.
+  const [changing, setChanging] = useState<{ source: ImageOpSource; url: string; label: string; model?: string } | null>(
+    null
+  );
+  const startChange = (item: { job?: StudioJob; assetId?: number; label: string; imageUrl?: string }) => {
+    const source = opSource(item);
+    if (source && item.imageUrl)
+      setChanging({ source, url: item.imageUrl, label: item.label, model: item.job?.provider_model || undefined });
+  };
   const startUpscale = (item: { job?: StudioJob; assetId?: number; label: string }) => {
     const source = opSource(item);
     if (source) setUpscaling({ source, label: item.job ? `#${item.job.id}` : item.label });
@@ -684,6 +699,8 @@ function Studio() {
   const modelOptionsFor = (job: StudioJob): ModelOption[] =>
     job.operation === "extract_frame" || job.operation === "join_clips" || job.operation === "upload_video"
       ? [] // a saved frame, joined clips or an uploaded video have no model to pick
+      : job.operation === "edit"
+      ? changeModels(imageModels) // "Change this" runs again on a model that takes a picture
       : job.operation
       ? opModels[job.operation].map((m) => withKnownPrice({ id: m.id, name: m.name, price_text: m.free ? "free" : m.price_text }))
       : job.output_kind === "image"
@@ -700,13 +717,16 @@ function Studio() {
     // With reference pictures a Sogni model runs again on its Sogni editor,
     // at that editor's price (as in Try another model); any other model's
     // price text may say what it costs with reference pictures.
+    // A changed picture is made from its original: one picture goes along.
+    const isChange = job.operation === "edit";
     const { intent, count } = jobPictures(job);
     const editor = editorFor(m, intent, count);
     const priceText = editor ? editorPriceText(editor, count) : m?.price_text;
     if (!priceText) return "";
     // Deleted reference pictures aren't sent: with none left it runs without any.
-    const withRefs = job.output_kind === "image" && liveReferenceIds(job).length > 0;
-    if (priceText === "free" || (!job.operation && modelPrice(priceText, withRefs) === 0)) return "free";
+    const withRefs = isChange || (job.output_kind === "image" && liveReferenceIds(job).length > 0);
+    const made = !job.operation || isChange; // priced as a picture or clip, not as an operation
+    if (priceText === "free" || (made && modelPrice(priceText, withRefs) === 0)) return "free";
     // An upscale is priced by its source's size (the catalog price is for
     // 1 MP), so it shows the server's estimate for this picture, and no
     // price until that has arrived.
@@ -714,7 +734,7 @@ function Studio() {
       const est = upscaleEstimates[job.id];
       return est === undefined || est === null ? "" : est === 0 ? "free" : `about ${usd(est)}`;
     }
-    const p = job.operation ? priceFromText(priceText) : modelPrice(priceText, withRefs);
+    const p = made ? modelPrice(priceText, withRefs) : priceFromText(priceText);
     if (p === null) return "";
     // Clips are priced per 5 s in the picker.
     const n = job.output_kind === "video_clip" && !job.operation ? p * ((job.duration_seconds || 5) / 5) : p;
@@ -1203,6 +1223,7 @@ function Studio() {
       opModels={opModels}
       onRemoveBackground={() => removeBackground(t)}
       onUpscale={() => startUpscale(t)}
+      onChange={() => startChange(t)}
       onOpenSource={() => t.job && openSource(t.job)}
       onSaveFrame={(at) => t.job && saveFrame(t.job, at)}
       onJoinWith={() => t.job && joinWith(t.job)}
@@ -1590,6 +1611,7 @@ function Studio() {
             onRemoveBackground: removeBackground,
             removeBackgroundLabel: removeBgLabel(opModels),
             onUpscale: startUpscale,
+            onChange: startChange,
             sourceUrl,
             onOpenSource: openSource,
             onSaveFrame: saveFrame,
@@ -1696,6 +1718,23 @@ function Studio() {
         />
       )}
 
+      {changing && (
+        <ChangePictureDialog
+          source={changing.source}
+          pictureUrl={changing.url}
+          label={changing.label}
+          ownModel={changing.model}
+          models={imageModels}
+          modelsLoaded={imageModelsLoaded}
+          onClose={() => setChanging(null)}
+          onStarted={(j) => {
+            setChanging(null);
+            addCreated(batchPlaceholders(j));
+            toast.success("Making the changed picture… It lands next to the original.");
+          }}
+        />
+      )}
+
       {upscaling && (
         <UpscaleDialog
           source={upscaling.source}
@@ -1789,6 +1828,7 @@ function TileCard({
   opModels,
   onRemoveBackground,
   onUpscale,
+  onChange,
   onOpenSource,
   onSaveFrame,
   onJoinWith,
@@ -1822,6 +1862,8 @@ function TileCard({
   opModels: OpModels;
   onRemoveBackground: () => void;
   onUpscale: () => void;
+  /** Finished pictures: open "Change this…". */
+  onChange: () => void;
   onOpenSource: () => void;
   /** Finished clips: save a frame as a new picture. */
   onSaveFrame: (at: FrameAt) => void;
@@ -1854,6 +1896,11 @@ function TileCard({
   const contain = wide === true || checker;
   const opMenu: TileMenuItem[] = [
     {
+      label: "Change this…",
+      onSelect: onChange,
+      title: "Say what should be different; a new version is made from this picture and the original stays",
+    },
+    {
       label: removeBgLabel(opModels),
       onSelect: onRemoveBackground,
       title: "Make a copy with the background cut out (transparent PNG); the original stays",
@@ -1881,6 +1928,8 @@ function TileCard({
             ? "Save the same frame of the clip again"
             : job.operation === "join_clips"
             ? "Join the same clips again (free)"
+            : job.operation === "edit"
+            ? "Change the same picture again, the same way"
             : job.operation
             ? "Run this step again on the same picture"
             : "Run this generation again with the same settings",
