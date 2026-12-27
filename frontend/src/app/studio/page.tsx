@@ -1883,6 +1883,13 @@ function TileCard({
 }) {
   const finished = tile.status === "completed" || tile.status === "saved";
   const videoRef = useRef<HTMLVideoElement>(null);
+  // A small copy fills the tile. One that can't be had: the file itself.
+  const [noSmall, setNoSmall] = useState(false);
+  const url = tile.imageUrl || tile.videoUrl;
+  const smallUrl = url && !noSmall ? api.small(url, small ? "s" : "m") : undefined;
+  // A clip is its still image; the clip itself is there only under a mouse, or without a still.
+  const [hovered, setHovered] = useState(false);
+  const plays = Boolean(tile.videoUrl) && (hovered || noSmall);
   const near = useNear(videoRef);
   const viewable = Boolean(tile.imageUrl || tile.videoUrl);
   const failed = tile.status === "failed";
@@ -2040,30 +2047,44 @@ function TileCard({
       )}
       onClick={selectMode ? onToggleChecked : undefined}
       // Clips preview on hover with a mouse (a tap would start it behind the viewer).
-      onPointerEnter={(e) => e.pointerType === "mouse" && videoRef.current?.play().catch(() => {})}
-      onPointerLeave={() => videoRef.current?.pause()}
+      onPointerEnter={(e) => {
+        if (e.pointerType !== "mouse") return;
+        setHovered(true);
+        videoRef.current?.play().catch(() => {});
+      }}
+      onPointerLeave={() => {
+        setHovered(false);
+        videoRef.current?.pause();
+      }}
     >
-      {tile.imageUrl && (
+      {url && (tile.imageUrl || smallUrl) && (
         <img
-          src={tile.imageUrl}
+          src={smallUrl || url}
+          onError={() => setNoSmall(true)}
           alt={tile.label}
           loading="lazy"
           decoding="async"
           onLoad={(e) => {
             const im = e.currentTarget;
-            if (im.naturalWidth && im.naturalHeight) setWide(im.naturalWidth / im.naturalHeight > 0.62);
+            if (tile.imageUrl && im.naturalWidth && im.naturalHeight) setWide(im.naturalWidth / im.naturalHeight > 0.62);
           }}
           // Small tiles keep the top of an upright picture, where faces are.
-          className={clsx("w-full h-full", contain && !small ? "object-contain" : "object-cover", small && "object-top", checker && "checker")}
+          className={clsx(
+            "w-full h-full",
+            tile.imageUrl && contain && !small ? "object-contain" : "object-cover",
+            tile.imageUrl && small && "object-top",
+            checker && "checker"
+          )}
         />
       )}
-      {tile.videoUrl && (
+      {plays && (
         <video
           ref={videoRef}
           // #t=0.1: iOS Safari shows the first frame instead of a blank tile.
           // Nothing is fetched until the tile comes near the screen.
           src={near ? `${tile.videoUrl}#t=0.1` : undefined}
-          className="w-full h-full object-cover"
+          autoPlay={hovered}
+          className={clsx("w-full h-full object-cover", !noSmall && "absolute inset-0")}
           muted
           loop
           playsInline

@@ -165,7 +165,7 @@ export function AssignDialog({
                       pickedJobId === j.id ? "border-accent" : "border-ink-700 hover:border-ink-500"
                     )}
                   >
-                    <img src={api.studioPreview(j.id)} alt={j.prompt || "Studio image"} className="w-full h-full object-cover" loading="lazy" />
+                    <img src={api.small(api.studioPreview(j.id), "s")} alt={j.prompt || "Studio image"} className="w-full h-full object-cover" loading="lazy" />
                   </button>
                 </li>
               ))}

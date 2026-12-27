@@ -46,7 +46,7 @@ from ..schemas.api import (
     StudioSkipped,
     StudioUpscaleRequest,
 )
-from ..services import provider_gate
+from ..services import provider_gate, thumbs
 from ..services.image_ops import NOBODY, beside, kept_with, live_folder, owner_exists
 from ..services.model_registry import LOCAL_PREFIX
 from ..services.pictures import picture_response
@@ -404,16 +404,20 @@ def update_job(job_id: int, body: StudioJobUpdate, db: Session = Depends(get_db)
 
 @router.get("/jobs/{job_id}/preview")
 def preview_job(job_id: int, ext: Optional[Literal["jpg", "png"]] = Query(None, alias="as"),
-                db: Session = Depends(get_db)) -> Response:
+                thumb: Optional[Literal["s", "m"]] = None, db: Session = Depends(get_db)) -> Response:
     """The result's file as it is stored; `?as=jpg` or `?as=png` converts a
-    picture."""
+    picture. `?thumb=s` or `m`: a small copy of the picture, or a still
+    image of the clip (services/thumbs)."""
     j = _live_job(db, job_id)
     if j is None or not j.result_path or not Path(j.result_path).exists():
         raise HTTPException(404, "result not ready")
     if ext and j.output_kind != "image":
         raise HTTPException(400, "Only pictures can be converted")
     path, mime = Path(j.result_path), media_type_of(j.result_path, j.output_kind)
+    clip = j.output_kind != "image"
     db.close()  # a conversion can wait for its turn: not with a connection
+    if thumb:
+        return thumbs.response(path, thumb, clip=clip)
     return picture_response(path, mime, ext)
 
 
@@ -537,6 +541,7 @@ def _remove_files(db: Session, paths: list[str]) -> None:
         if db.query(models.Asset).filter(models.Asset.file_path == p).first():
             continue
         drop_reference_copy(Path(p))
+        thumbs.drop(Path(p))
         try:
             Path(p).unlink(missing_ok=True)
         except OSError:
