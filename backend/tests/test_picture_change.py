@@ -194,3 +194,25 @@ def test_a_model_that_only_takes_words_is_refused(auth_client, sent, monkeypatch
     r = _change(auth_client, "jobs", src["id"])
     assert r.status_code == 422 and "Settings" in r.json()["detail"]
     assert sent == []
+
+
+def test_pretend_mode_is_asked_of_the_models_own_provider(auth_client, monkeypatch):
+    """No OpenRouter key, but Runware is real: its models are judged by what they take."""
+    from app import config
+    from app.providers import runware
+    from app.services import picture_change, provider_keys
+
+    monkeypatch.setenv("MOCK_PROVIDERS", "false")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setenv("RUNWARE_API_KEY", "rw-test-key-0123456789")
+    config.get_settings.cache_clear()
+    provider_keys.invalidate()
+    try:
+        ids = [f"runware/{a}" for a, sch in runware.bundle()["schemas"].items()
+               if "imageInference" in str(sch.get("request"))]
+        by_refs = {m: runware.takes_reference_pictures(m) for m in ids}
+        assert True in by_refs.values() and False in by_refs.values()  # the bundle has both kinds
+        assert picture_change.takers(ids) == {m for m, takes in by_refs.items() if takes}
+    finally:
+        config.get_settings.cache_clear()
+        provider_keys.invalidate()

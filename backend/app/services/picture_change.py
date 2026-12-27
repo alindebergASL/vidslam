@@ -13,7 +13,6 @@ from typing import Iterable, Optional
 from sqlalchemy.orm import Session
 
 from .. import models
-from ..config import get_settings
 from . import image_ops
 from . import model_registry as reg
 
@@ -27,8 +26,8 @@ def _takes(model: str, catalog: dict) -> bool:
 
     if not model or model.startswith("custom:"):
         return False  # a trained model makes its character from words
-    if get_settings().image_is_mocked() or model.startswith("mock/"):
-        return True
+    if reg.provider_for("image", model) == "mock":
+        return True  # the pretend provider draws what it is told; asked of this model's own provider
     if sogni.is_sogni(model):
         return sogni.can_use_references(model)
     if runware.is_runware(model):
