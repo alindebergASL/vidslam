@@ -257,7 +257,7 @@ export function OldGuesses({
   }, []);
   if (ids.length === 0) return null;
   return (
-    <div className="card mb-3 flex flex-wrap items-center gap-2 p-3 text-sm" role="region" aria-label="Old results">
+    <div className="card mb-3 flex flex-wrap items-center gap-2 p-2 sm:p-3 text-xs sm:text-sm" role="region" aria-label="Old results">
       <p className="min-w-0 flex-1 basis-64">
         {results(ids.length)} {ids.length === 1 ? "is" : "are"} probably only under a character or scene because Studio had to pick someone.
       </p>

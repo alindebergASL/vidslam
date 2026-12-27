@@ -250,6 +250,19 @@ function Studio() {
     setTileSize(remembered<TileSize>("studio.tiles", ["large", "small"], "large"));
     setGroupBy(remembered<GroupBy>("studio.group", GROUPS.map((g) => g.id), "day"));
   }, []);
+  // The header's height, for what sticks below it (the select bar).
+  const headRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = headRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const root = document.documentElement;
+    const ro = new ResizeObserver(() => root.style.setProperty("--studio-head-h", `${el.offsetHeight}px`));
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      root.style.removeProperty("--studio-head-h");
+    };
+  }, []);
   // The stacks of versions that are open (by their first tile).
   const [openStacks, setOpenStacks] = useState<string[]>([]);
   // Multi-select.
@@ -1187,7 +1200,8 @@ function Studio() {
 
   const gridCls =
     tileSize === "small"
-      ? "grid grid-cols-4 sm:grid-cols-5 lg:grid-cols-8 2xl:grid-cols-10 gap-2"
+      ? // As many as fit, whatever the screen: a folded phone, a tablet, a laptop.
+        "grid grid-cols-[repeat(auto-fill,minmax(6rem,1fr))] gap-2"
       : "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3";
 
   // Versions of one request show as one tile until opened. While selecting,
@@ -1219,58 +1233,67 @@ function Studio() {
 
   return (
     <div className="flex flex-col h-screen">
-      {/* One row where there is room: the title, what to list, and adding from a video. */}
-      <header className="border-b border-ink-800 px-3 sm:px-6 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <h1 className="text-xl sm:text-2xl leading-7 sm:leading-7 font-semibold tracking-tight shrink-0">Studio</h1>
-        <div
-          className="order-last basis-full lg:order-none lg:basis-auto flex gap-2 overflow-x-auto max-lg:-mx-3 max-lg:px-3 sm:max-lg:-mx-6 sm:max-lg:px-6 [scrollbar-width:none]"
-          role="group"
-          aria-label="What to list"
-        >
-          {VIEWS.map((v) => (
-            <button
-              key={v.id}
-              onClick={() => setView(v.id)}
-              aria-pressed={view === v.id}
-              className={clsx("chip shrink-0", view === v.id && "chip-active")}
-            >
-              {v.label}
-            </button>
-          ))}
-        </div>
-        <div className="ml-auto shrink-0">
-          <TileMenu
-            text="From a video ▾"
-            label="Add from a video on this device"
-            className="btn-ghost text-xs whitespace-nowrap px-3 sm:px-4"
-            items={[
-              {
-                label: "Upload a video…",
-                onSelect: () => setUploadingVideo(true),
-                title:
-                  "Add a video from this device as a clip you can continue or join (its safety check costs a fraction of a cent)",
-              },
-              {
-                label: "Frame from a video…",
-                onSelect: () => setFraming(true),
-                title: "Save a frame of a video from this device as a picture (its safety check costs a fraction of a cent)",
-              },
-            ]}
-          />
-        </div>
-      </header>
-
       {/* The bottom padding follows the prompt bar's real height (it grows with the prompt), so the last row of tiles stays visible above it. */}
-      <div data-studio-results="" className="flex-1 overflow-y-auto px-3 sm:px-6 py-3 pb-[calc(var(--studio-bar-h,10rem)+1rem)]">
+      <div data-studio-results="" className="flex-1 overflow-y-auto px-3 sm:px-6 pb-[calc(var(--studio-bar-h,10rem)+1rem)]">
+        {/* One row where there is room: the title, what to list, and adding from a video.
+            It stays at the top while the results scroll, except on a short screen (a phone, or a
+            tablet held sideways), where it scrolls away with them and the results get the room. */}
+        <header
+          ref={headRef}
+          className="-mx-3 sm:-mx-6 mb-3 z-30 bg-ink-950 border-b border-ink-800 px-3 sm:px-6 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 [@media(min-height:701px)]:sticky [@media(min-height:701px)]:top-0"
+        >
+          <h1 className="text-xl sm:text-2xl leading-7 sm:leading-7 font-semibold tracking-tight shrink-0">Studio</h1>
+          <div
+            className="order-last basis-full lg:order-none lg:basis-auto flex gap-2 overflow-x-auto max-lg:-mx-3 max-lg:px-3 sm:max-lg:-mx-6 sm:max-lg:px-6 [scrollbar-width:none]"
+            role="group"
+            aria-label="What to list"
+          >
+            {VIEWS.map((v) => (
+              <button
+                key={v.id}
+                onClick={() => setView(v.id)}
+                aria-pressed={view === v.id}
+                className={clsx("chip shrink-0", view === v.id && "chip-active")}
+              >
+                {v.label}
+              </button>
+            ))}
+          </div>
+          <div className="ml-auto shrink-0">
+            <TileMenu
+              text="From a video ▾"
+              label="Add from a video on this device"
+              className="btn-ghost text-xs whitespace-nowrap px-3 sm:px-4"
+              items={[
+                {
+                  label: "Upload a video…",
+                  onSelect: () => setUploadingVideo(true),
+                  title:
+                    "Add a video from this device as a clip you can continue or join (its safety check costs a fraction of a cent)",
+                },
+                {
+                  label: "Frame from a video…",
+                  onSelect: () => setFraming(true),
+                  title: "Save a frame of a video from this device as a picture (its safety check costs a fraction of a cent)",
+                },
+              ]}
+            />
+          </div>
+        </header>
         {showResults && (
-          <div className="mb-3 flex flex-wrap items-center gap-2" role="toolbar" aria-label="Studio results">
+          <div
+            // On a narrow screen Select sits beside the search box, where it is always in reach.
+            className="mb-3 flex flex-wrap items-center gap-2 max-sm:*:order-3"
+            role="toolbar"
+            aria-label="Studio results"
+          >
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search prompts and labels"
               aria-label="Search Studio results"
-              className="input text-sm py-1.5 w-full sm:w-auto sm:flex-1 sm:min-w-40 sm:max-w-64"
+              className="input text-sm py-1.5 flex-1 min-w-32 max-sm:order-1! sm:min-w-40 sm:max-w-64"
             />
             <button
               onClick={() => setFavorites((on) => !on)}
@@ -1282,7 +1305,7 @@ function Studio() {
             <select
               value={ownerFilter}
               onChange={(e) => setOwnerFilter(e.target.value)}
-              className="chip text-xs bg-ink-800 max-w-[130px] sm:max-w-[180px] truncate"
+              className="chip text-xs bg-ink-800 max-w-[110px] sm:max-w-[180px] truncate"
               aria-label="Filter by who it is for"
             >
               <option value="">For: anyone</option>
@@ -1333,7 +1356,7 @@ function Studio() {
             >
               Small tiles
             </button>
-            <div className="flex flex-wrap gap-2 sm:ml-auto">
+            <div className="flex flex-wrap gap-2 max-sm:order-2! sm:ml-auto">
               {lastSheet && sheetReady && (
                 <button
                   onClick={selectSheet}
@@ -1379,7 +1402,7 @@ function Studio() {
         )}
 
         {selectMode && showResults && (
-          <div className="sticky top-0 z-20 mb-3 card flex flex-wrap items-center gap-2 p-2 text-xs">
+          <div className="sticky top-0 [@media(min-height:701px)]:top-[calc(var(--studio-head-h,0px)+0.25rem)] z-20 mb-3 card flex flex-wrap items-center gap-2 p-2 text-xs">
             <span className="font-medium px-1" aria-live="polite">
               {checked.length} selected
             </span>
@@ -2097,7 +2120,7 @@ function TileCard({
             label={`Actions for ${tile.label}`}
             className={clsx(
               "transition md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 pointer-coarse:opacity-100",
-              small && "bg-ink-900/60! border-transparent! pointer-coarse:w-9! pointer-coarse:h-9!"
+              small && "bg-black/35! border-transparent! pointer-coarse:w-9! pointer-coarse:h-9!"
             )}
           />
         </div>
@@ -2243,6 +2266,8 @@ function PromptBar({
   // and opens again when it is touched: the results get the room.
   const [folded, setFolded] = useState(false);
   useEffect(() => {
+    // A short screen (a phone or tablet held sideways) starts with it folded.
+    if (window.innerHeight < 800) setFolded(true);
     const list = document.querySelector<HTMLElement>("[data-studio-results]");
     if (!list) return;
     let from = list.scrollTop;
