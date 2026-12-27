@@ -319,6 +319,49 @@ def test_the_words_behind_a_picture(auth_client):
         assert words(999999) == [] and picture_change.words_behind(db, None) == []
 
 
+def test_a_history_too_long_to_read_keeps_the_filter_on(auth_client, sent):
+    """The walk reads the newest steps: what it leaves unread is the oldest
+    part, which says who is in the picture."""
+    from app.db import SessionLocal
+    from app.models import AssetGenerationJob as Job
+    from app.services import picture_change, pipeline
+
+    aid = _avatar(auth_client)
+    first = _made(auth_client, aid, WOMAN)
+
+    def chain(db, steps: int) -> int:
+        """`steps` changes, one after another, from the first picture; the last one's id."""
+        last = first["id"]
+        for i in range(steps):
+            row = Job(owner_kind="avatar", owner_id=aid, output_kind="image", prompt=f"change {i}",
+                      operation=picture_change.OP, source_job_id=last, status="completed",
+                      result_path=first["result_path"])
+            db.add(row)
+            db.flush()
+            last = row.id
+        db.commit()
+        return last
+
+    def run(db, source: int):
+        job = picture_change.new_job(db, "make the sky stormy", None, source_job_id=source)
+        db.add(job)
+        db.commit()
+        pipeline.run_studio_job(db, job.id)
+        return sent[-1]["references"][0]
+
+    with SessionLocal() as db:
+        # The bound counts the first picture too: one step fewer is read to its start.
+        whole = chain(db, picture_change.HISTORY_JOBS - 1)
+        words, complete = picture_change.history(db, db.get(Job, whole))
+        assert complete and words[0] == WOMAN and len(words) == picture_change.HISTORY_JOBS
+        assert run(db, whole).cast_picture is False
+        longer = chain(db, picture_change.HISTORY_JOBS)
+        words, complete = picture_change.history(db, db.get(Job, longer))
+        assert not complete and WOMAN not in words
+        ref = run(db, longer)
+        assert (ref.cast_picture, ref.adult_ok) == (True, False)
+
+
 def test_over_the_cap_nothing_is_checked_or_queued(auth_client, sent, monkeypatch):
     from fastapi import HTTPException
 

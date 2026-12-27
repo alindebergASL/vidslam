@@ -94,13 +94,18 @@ def pick_model(db: Session, asked: Optional[str], source: Optional[models.AssetG
 HISTORY_JOBS = 40
 
 
-def words_behind(db: Session, job: Optional[models.AssetGenerationJob]) -> list[str]:
-    """The words every step of a Studio picture's history was made from,
-    oldest first: the prompt it was made from, each change's sentence, and
-    for a frame of a clip the clip's words and those behind the picture it
-    started from, the clip it continues or the clips it joins. A cutout, an
-    upscale or a saved frame adds no words of its own. A Cast picture has
-    none (it was uploaded, or saved without its history)."""
+def history(db: Session, job: Optional[models.AssetGenerationJob]) -> tuple[list[str], bool]:
+    """(the words every step of a Studio picture's history was made from,
+    oldest first; whether all of it was read). The words: the prompt it was
+    made from, each change's sentence, and for a frame of a clip the clip's
+    words and those behind the picture it started from, the clip it
+    continues or the clips it joins. A cutout, an upscale or a saved frame
+    adds no words of its own. A Cast picture has none (it was uploaded, or
+    saved without its history).
+
+    The walk goes from the newest step back and stops after HISTORY_JOBS:
+    what is left unread then is the oldest part, which says who is in the
+    picture, so the caller must treat the history as unknown (False)."""
     from . import video_ops
 
     Job = models.AssetGenerationJob
@@ -120,7 +125,21 @@ def words_behind(db: Session, job: Optional[models.AssetGenerationJob]) -> list[
         before = [step.source_job_id, step.first_frame_job_id, (step.options_json or {}).get(video_ops.CONTINUES)]
         todo += [db.get(Job, int(i)) for i in before if isinstance(i, int) or (isinstance(i, str) and i.isdigit())]
     words = [w for w in reversed(out) if w]
-    return [w for i, w in enumerate(words) if i == 0 or w != words[i - 1]]  # a retry repeats its words
+    words = [w for i, w in enumerate(words) if i == 0 or w != words[i - 1]]  # a retry repeats its words
+    return words, not any(s is not None and s.id not in seen for s in todo)
+
+
+def words_behind(db: Session, job: Optional[models.AssetGenerationJob]) -> list[str]:
+    """The words of history(); see there for when they aren't all of it."""
+    return history(db, job)[0]
+
+
+def history_unread(db: Session, job: models.AssetGenerationJob) -> bool:
+    """A "Change this" job whose source picture has more history than is
+    read: who is in the picture isn't known, so the content filter must
+    stay on for it."""
+    src = db.get(models.AssetGenerationJob, job.source_job_id) if job.source_job_id else None
+    return not history(db, src)[1]
 
 
 def whole_request(db: Session, job: models.AssetGenerationJob) -> str:

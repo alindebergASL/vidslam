@@ -3512,7 +3512,8 @@ def _run_picture_change(db: Session, job: models.AssetGenerationJob) -> models.A
     made from, then the sentence), as it would read one prompt saying both.
     When that names a minor, the picture is sent as a Cast picture nobody's
     tick covers, which turns the provider's own content check on, as a
-    prompt naming one does."""
+    prompt naming one does. The same when the picture's history is longer
+    than is read (picture_change.history)."""
     from dataclasses import replace
 
     from ..providers import get_image
@@ -3526,7 +3527,9 @@ def _run_picture_change(db: Session, job: models.AssetGenerationJob) -> models.A
     if whole != job.prompt:
         check_generation(whole, "", kind="image")
     ref = change_source(db, job)
-    if safety.mentions_minor(whole):
+    if safety.mentions_minor(whole) or picture_change.history_unread(db, job):
+        # Named in the words, or a history too long to read to its start
+        # (who is in the picture isn't known): the filter stays on.
         ref = replace(ref, cast_picture=True, adult_ok=False)
     model = _resolve_model(db, job.provider_model or _active_model("image"))
     if (_runware.is_runware(model) and provider_label("image", model) == "runware"
