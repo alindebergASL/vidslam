@@ -991,8 +991,14 @@ def _queue_change(db: Session, prompt: str, model: Optional[str], *, source_job_
         raise HTTPException(e.status, e.message) from e
     if not owner_exists(db, job.owner_kind, job.owner_id):
         raise HTTPException(404, "owner not found")
+    budget_guard()  # before the check, which costs a little
+    # The sentence, and the whole request (the words the picture was made
+    # from, then the sentence): as the worker checks them, so its checks are
+    # cache hits.
     _check_safety(job.prompt, "", "image", avoid_defaults=False)
-    budget_guard()
+    whole = picture_change.whole_request(db, job)
+    if whole != job.prompt:
+        _check_safety(whole, "", "image", avoid_defaults=False)
     _enqueue_jobs(db, [job])
     out = _with_costs(db, [job])[0]
     out.batch_ids = [job.id]

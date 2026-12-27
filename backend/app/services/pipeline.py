@@ -3505,13 +3505,35 @@ def _run_picture_change(db: Session, job: models.AssetGenerationJob) -> models.A
     """A new version of the job's source picture, changed as its prompt says
     (picture_change). The prompt is checked like any picture's (in the API
     before it is queued, and by the provider); no avoid list is added, so
-    the sentence stays what the user wrote."""
-    from ..providers import get_image
-    from ..providers import sogni as _sogni
-    from .image_settings import best_image_settings
+    the sentence stays what the user wrote.
 
+    The picture holds half of what is asked for, so the check also reads the
+    whole request (picture_change.whole_request: the words the picture was
+    made from, then the sentence), as it would read one prompt saying both.
+    When that names a minor, the picture is sent as a Cast picture nobody's
+    tick covers, which turns the provider's own content check on, as a
+    prompt naming one does."""
+    from dataclasses import replace
+
+    from ..providers import get_image
+    from ..providers import runware as _runware
+    from ..providers import sogni as _sogni
+    from . import image_ops, picture_change, safety
+    from .image_settings import best_image_settings, nearest_listed_aspect
+    from .minor_check import check_generation
+
+    whole = picture_change.whole_request(db, job)
+    if whole != job.prompt:
+        check_generation(whole, "", kind="image")
     ref = change_source(db, job)
+    if safety.mentions_minor(whole):
+        ref = replace(ref, cast_picture=True, adult_ok=False)
     model = _resolve_model(db, job.provider_model or _active_model("image"))
+    if (_runware.is_runware(model) and provider_label("image", model) == "runware"
+            and not _runware.takes_reference_pictures(model, fetch=True)):
+        # Its own description, read now, says it works from words only:
+        # nothing is paid for a picture that would ignore the original.
+        raise ValueError(f"{model} can't work from a picture; try another model")
     image = get_image(model) if routes_per_model("image", model) else get_image()
     job.provider = provider_label("image", model)
     job.provider_model = model
@@ -3520,6 +3542,16 @@ def _run_picture_change(db: Session, job: models.AssetGenerationJob) -> models.A
     if _sogni.is_sogni(model):
         # Its editor changes this picture as told, keeping the picture's own shape.
         settings["reference_intent"] = "same_place"
+    else:
+        # The shape nearest the picture's own that the model offers (a 3:4
+        # picture stays 3:4 where it can), not only Studio's three.
+        try:
+            w, h = image_ops.source_dims(db, source_job_id=job.source_job_id, source_asset_id=job.source_asset_id)
+        except image_ops.OpError:
+            w, h = 0, 0
+        near = nearest_listed_aspect(model, w, h)
+        if near:
+            settings["aspect_ratio"] = near
     data = image.generate(model=model, prompt=job.prompt, references=[ref], negative_prompt="",
                           settings=settings or None)
     return _finish_studio_image(db, job, data, ran_on=_ran_on(image))

@@ -28,6 +28,7 @@ export function ChangePictureDialog({
   ownModel,
   models,
   modelsLoaded,
+  modelsFailed = false,
   onClose,
   onStarted,
 }: {
@@ -39,8 +40,10 @@ export function ChangePictureDialog({
   ownModel?: string;
   /** Every picture model; only those that take a picture are offered. */
   models: ModelOption[];
-  /** The models list was asked for: none after this means none can. */
+  /** The models list has arrived (or failed): until then nothing can be sent. */
   modelsLoaded: boolean;
+  /** The models list couldn't be loaded: the server picks the model. */
+  modelsFailed?: boolean;
   onClose: () => void;
   onStarted: (job: StudioJob) => void;
 }) {
@@ -57,7 +60,10 @@ export function ChangePictureDialog({
 
   const picked = offered.find((m) => m.id === model);
   const price = changePrice(picked);
-  const none = modelsLoaded && offered.length === 0;
+  // No list (it couldn't be loaded): the picture's own model or your default one
+  // makes the change, as the server picks. A list with nothing in it: none can.
+  const none = modelsLoaded && !modelsFailed && offered.length === 0;
+  const ready = modelsLoaded && !none && (modelsFailed || Boolean(model));
   const start = async () => {
     setBusy(true);
     setError(null);
@@ -71,7 +77,8 @@ export function ChangePictureDialog({
   };
 
   return (
-    <Dialog title="Change this picture" onClose={onClose}>
+    // While it is being sent the window stays: the answer (or a refusal) belongs to this picture.
+    <Dialog title="Change this picture" onClose={busy ? () => undefined : onClose}>
       <div className="flex gap-3">
         <img src={pictureUrl} alt={label} className="h-28 w-20 shrink-0 rounded-md border border-ink-800 object-cover" />
         <p className="text-xs text-ink-300">
@@ -89,11 +96,15 @@ export function ChangePictureDialog({
           value={what}
           onChange={(e) => setWhat(e.target.value)}
           maxLength={2000}
-          autoFocus
           placeholder="e.g. make the coat red · put her on a beach at sunset · remove the cup"
         />
       </div>
-      {none ? (
+      {modelsFailed ? (
+        <p className="text-xs text-ink-300">
+          The list of models couldn&apos;t be loaded. The picture&apos;s own model makes the change when it can work from
+          a picture, else your default picture model, at its usual price for one picture.
+        </p>
+      ) : none ? (
         <p className="text-xs text-amber-200">
           None of your picture models can change a picture. Pick one that takes a picture in{" "}
           <a href="/settings#models" className="underline">
@@ -126,14 +137,14 @@ export function ChangePictureDialog({
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2">
-        <button type="button" className="btn-ghost text-sm" onClick={onClose}>
+        <button type="button" className="btn-ghost text-sm disabled:opacity-50" onClick={onClose} disabled={busy}>
           Cancel
         </button>
         <button
           type="button"
           className="btn-primary text-sm disabled:opacity-50"
           onClick={start}
-          disabled={busy || none || !what.trim()}
+          disabled={busy || !ready || !what.trim()}
         >
           {busy ? "Sending…" : `Make the change${price}`}
         </button>

@@ -228,6 +228,7 @@ function Studio() {
   const [load, setLoad] = useState<PromptLoad | null>(null);
   const [imageModels, setImageModels] = useState<ModelOption[]>([]);
   const [imageModelsLoaded, setImageModelsLoaded] = useState(false);
+  const [imageModelsFailed, setImageModelsFailed] = useState(false);
   const [videoModels, setVideoModels] = useState<VideoModelOption[]>([]);
   // "Animate this": the picture the next clip starts from.
   const [firstFrame, setFirstFrame] = useState<FirstFrame | null>(null);
@@ -522,7 +523,10 @@ function Studio() {
     api
       .imageModels()
       .then((ms) => setImageModels(ms.map(withKnownPrice)))
-      .catch(() => setImageModels([]))
+      .catch(() => {
+        setImageModels([]);
+        setImageModelsFailed(true);
+      })
       .finally(() => setImageModelsLoaded(true));
     api.videoModels().then((ms) => setVideoModels(ms.map(withKnownPrice))).catch(() => setVideoModels([]));
     // Cast → "Open in Studio" lands here with ?job=<id>: open that result.
@@ -1726,11 +1730,12 @@ function Studio() {
           ownModel={changing.model}
           models={imageModels}
           modelsLoaded={imageModelsLoaded}
+          modelsFailed={imageModelsFailed}
           onClose={() => setChanging(null)}
           onStarted={(j) => {
             setChanging(null);
             addCreated(batchPlaceholders(j));
-            toast.success("Making the changed picture… It lands next to the original.");
+            toast.success("Making the changed picture… It shows up as your newest result.");
           }}
         />
       )}

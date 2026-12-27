@@ -839,14 +839,19 @@ def _bases(sch: dict, task_type: str, model_air: str, prompt: str, negative: str
     return out
 
 
-def takes_reference_pictures(model: str) -> bool:
+def takes_reference_pictures(model: str, *, fetch: bool = False) -> bool:
     """Whether a picture model takes reference pictures (as build_image_task
     sends them). A model that only takes a seed image isn't counted: it
-    starts from a place picture, never from a person's."""
-    sch = schema(model, fetch=False)
-    if sch is None:
-        return False
-    return "referenceImages" in ((_sub(_props(sch), "inputs") or {}).get("properties") or {})
+    starts from a place picture, never from a person's. `fetch`: read the
+    model's own description when it isn't known here yet (before a paid
+    run); without, Runware's index answers for such a model."""
+    sch = schema(model, fetch=fetch)
+    if sch is not None:
+        return "referenceImages" in ((_sub(_props(sch), "inputs") or {}).get("properties") or {})
+    # Not read yet: Runware's index says which models edit a picture (every
+    # bundled model with that capability takes reference pictures).
+    a = air(model)
+    return any(r.get("air") == a and "edit" in (r.get("caps") or []) for r in index_rows())
 
 
 def build_image_task(model: str, prompt: str, references: list[ImageRef], *, negative_prompt: str = "",

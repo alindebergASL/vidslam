@@ -21,12 +21,21 @@ LABEL = "Changed"
 NO_MODEL = "None of your picture models can change a picture. Pick one that takes a picture in Settings → Models."
 
 
-def _takes(model: str, catalog: dict) -> bool:
+def _route(model: str) -> str:
+    """What decides a model's provider: its prefix, or "" for every model the
+    active provider serves (one routing lookup each, however many models)."""
+    return model.split("/", 1)[0] + "/" if model.startswith(("sogni/", "runware/", "mock/")) else ""
+
+
+def _takes(model: str, catalog: dict, mocked: dict[str, bool]) -> bool:
     from ..providers import runware, sogni
 
     if not model or model.startswith("custom:"):
         return False  # a trained model makes its character from words
-    if reg.provider_for("image", model) == "mock":
+    route = _route(model)
+    if route not in mocked:
+        mocked[route] = reg.provider_for("image", model) == "mock"
+    if mocked[route]:
         return True  # the pretend provider draws what it is told; asked of this model's own provider
     if sogni.is_sogni(model):
         return sogni.can_use_references(model)
@@ -52,13 +61,13 @@ def _catalog() -> dict:
 def takes_pictures(model: str) -> bool:
     """Whether a picture model makes its picture from one sent along (an
     edit), rather than from words alone."""
-    return _takes(model, _catalog())
+    return _takes(model, _catalog(), {})
 
 
 def takers(model_ids: Iterable[str]) -> set[str]:
     """Those of `model_ids` that take a picture (one catalog read for all)."""
-    catalog = _catalog()
-    return {m for m in model_ids if _takes(m, catalog)}
+    catalog, mocked = _catalog(), {}
+    return {m for m in model_ids if _takes(m, catalog, mocked)}
 
 
 def pick_model(db: Session, asked: Optional[str], source: Optional[models.AssetGenerationJob]) -> str:
@@ -80,6 +89,50 @@ def pick_model(db: Session, asked: Optional[str], source: Optional[models.AssetG
     raise image_ops.OpError(422, NO_MODEL)
 
 
+# How far back a picture's history is read (words_behind): enough for any
+# real chain of changes, and a bound on what one check costs.
+HISTORY_JOBS = 40
+
+
+def words_behind(db: Session, job: Optional[models.AssetGenerationJob]) -> list[str]:
+    """The words every step of a Studio picture's history was made from,
+    oldest first: the prompt it was made from, each change's sentence, and
+    for a frame of a clip the clip's words and those behind the picture it
+    started from, the clip it continues or the clips it joins. A cutout, an
+    upscale or a saved frame adds no words of its own. A Cast picture has
+    none (it was uploaded, or saved without its history)."""
+    from . import video_ops
+
+    Job = models.AssetGenerationJob
+    out: list[str] = []
+    seen: set[int] = set()
+    todo: list[Optional[models.AssetGenerationJob]] = [job]
+    while todo and len(seen) < HISTORY_JOBS:
+        step = todo.pop()
+        if step is None or step.id in seen:
+            continue
+        seen.add(step.id)
+        if step.operation == video_ops.JOIN_OP:
+            todo += [db.get(Job, i) for i in video_ops.join_options(step)[0]]
+            continue
+        if not step.operation or step.operation == OP:
+            out.append((step.prompt or "").strip())  # newest first; turned round below
+        before = [step.source_job_id, step.first_frame_job_id, (step.options_json or {}).get(video_ops.CONTINUES)]
+        todo += [db.get(Job, int(i)) for i in before if isinstance(i, int) or (isinstance(i, str) and i.isdigit())]
+    words = [w for w in reversed(out) if w]
+    return [w for i, w in enumerate(words) if i == 0 or w != words[i - 1]]  # a retry repeats its words
+
+
+def whole_request(db: Session, job: models.AssetGenerationJob) -> str:
+    """What a "Change this" job asks for as one text: the words behind its
+    source picture, then its own sentence. The safety check reads this as
+    well as the sentence, so a rule that needs two facts (who is in the
+    picture, and what they are changed to) sees both, as it would in one
+    prompt. The sentence alone when the source has no words."""
+    src = db.get(models.AssetGenerationJob, job.source_job_id) if job.source_job_id else None
+    return "\n".join([*words_behind(db, src), job.prompt])
+
+
 def _aspect(w: int, h: int) -> str:
     """The shape Studio offers that is nearest the picture's own."""
     if not w or not h:
@@ -99,6 +152,9 @@ def new_job(db: Session, prompt: str, model: Optional[str], *, source_job_id: Op
         raise image_ops.OpError(422, "Say what to change")
     src = None
     if source_job_id is not None:
+        found = db.get(models.AssetGenerationJob, source_job_id)
+        if found is not None and found.output_kind != "image":
+            raise image_ops.OpError(422, "Only a picture can be changed this way, not a clip")
         src = image_ops.source_job(db, source_job_id)
         owner_kind, owner_id = src.owner_kind, src.owner_id
         place = image_ops.beside(src)
