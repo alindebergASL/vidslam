@@ -814,7 +814,22 @@ function Studio() {
   // For handlers that finish after the viewer closed.
   const viewKeyRef = useRef(viewKey);
   viewKeyRef.current = viewKey;
-  const viewItems = useMemo(() => tiles.filter((t) => t.imageUrl || t.videoUrl), [tiles]);
+  // The results under their headings.
+  const sections = useMemo<{ title: string; items: Tile[] }[]>(() => {
+    const folderName = (id?: number | null) => folders?.folders.find((f) => f.id === id)?.name || "";
+    if (groupBy === "who")
+      return byName(jobTiles, (t) => (t.job ? ownerName(jobFor(t.job), avatars, ingredients) || "" : ""), "Not assigned").map(
+        (g) => ({ title: g.name, items: g.items })
+      );
+    if (groupBy === "folder")
+      return byName(jobTiles, (t) => folderName(t.job?.folder_id), "Not in a folder").map((g) => ({ title: g.name, items: g.items }));
+    return byDay(jobTiles, (t) => t.job?.created_at, new Date()).map((g) => ({ title: g.day, items: g.items }));
+  }, [jobTiles, groupBy, avatars, ingredients, folders]);
+  // The viewer steps through the results in the order they are shown.
+  const viewItems = useMemo(
+    () => [...sections.flatMap((g) => g.items), ...assetTiles].filter((t) => t.imageUrl || t.videoUrl),
+    [sections, assetTiles]
+  );
 
   const toggleRef = (assetId: number) => {
     setSelectedRefs((cur) =>
@@ -1175,16 +1190,6 @@ function Studio() {
       ? "grid grid-cols-4 sm:grid-cols-5 lg:grid-cols-8 2xl:grid-cols-10 gap-2"
       : "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3";
 
-  // The results under their headings.
-  const folderName = (id?: number | null) => folders?.folders.find((f) => f.id === id)?.name || "";
-  const sections: { title: string; items: Tile[] }[] =
-    groupBy === "who"
-      ? byName(jobTiles, (t) => (t.job ? ownerName(jobFor(t.job), avatars, ingredients) || "" : ""), "Not assigned").map(
-          (g) => ({ title: g.name, items: g.items })
-        )
-      : groupBy === "folder"
-        ? byName(jobTiles, (t) => folderName(t.job?.folder_id), "Not in a folder").map((g) => ({ title: g.name, items: g.items }))
-        : byDay(jobTiles, (t) => t.job?.created_at, new Date()).map((g) => ({ title: g.day, items: g.items }));
   // Versions of one request show as one tile until opened. While selecting,
   // every result shows, so nothing is picked unseen.
   const renderStacked = (items: Tile[]) =>
