@@ -758,6 +758,14 @@ class StudioUpscaleRequest(BaseModel):
     model: Optional[str] = Field(None, max_length=300)
 
 
+class StudioChangeRequest(BaseModel):
+    """Body for POST .../change: what to change in the picture, in a
+    sentence ("make the coat red"); no model = the picture's own when it
+    can change a picture, else the active one."""
+    prompt: str = Field(..., min_length=1, max_length=2000)
+    model: Optional[str] = Field(None, max_length=300)
+
+
 class StudioFrameRequest(BaseModel):
     """Body for POST .../frame-to-picture: which frame of the clip to save,
     "first", "last" or a time in seconds (kept within the clip)."""

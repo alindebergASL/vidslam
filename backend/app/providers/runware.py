@@ -839,6 +839,16 @@ def _bases(sch: dict, task_type: str, model_air: str, prompt: str, negative: str
     return out
 
 
+def takes_reference_pictures(model: str) -> bool:
+    """Whether a picture model takes reference pictures (as build_image_task
+    sends them). A model that only takes a seed image isn't counted: it
+    starts from a place picture, never from a person's."""
+    sch = schema(model, fetch=False)
+    if sch is None:
+        return False
+    return "referenceImages" in ((_sub(_props(sch), "inputs") or {}).get("properties") or {})
+
+
 def build_image_task(model: str, prompt: str, references: list[ImageRef], *, negative_prompt: str = "",
                      settings: Optional[dict] = None, check_content: Optional[bool] = None) -> dict:
     """The imageInference task for one still (validated)."""

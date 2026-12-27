@@ -1,0 +1,196 @@
+"""Change this: a new version of a finished picture, made from the picture
+and a sentence saying what to change."""
+from __future__ import annotations
+
+import pytest
+
+from .test_image_ops import _avatar, _picture, _upload
+from .test_minor_check import MINOR_SEXUAL
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Every picture asked of the (mock) picture provider: its keyword arguments."""
+    from app.providers import mock_image
+
+    seen: list[dict] = []
+    real = mock_image.MockImageProvider.generate
+
+    def generate(self, **kw):
+        seen.append(kw)
+        return real(self, **kw)
+
+    monkeypatch.setattr(mock_image.MockImageProvider, "generate", generate)
+    return seen
+
+
+def _change(client, what: str, target: int, **body):
+    return client.post(f"/api/studio/{what}/{target}/change", json={"prompt": "make the coat red", **body})
+
+
+def _done(client, r) -> dict:
+    assert r.status_code == 202, r.text
+    job = client.get(f"/api/studio/jobs/{r.json()['id']}").json()
+    assert job["status"] == "completed", job
+    return job
+
+
+def test_a_studio_picture_is_changed_into_a_new_one_beside_it(auth_client, sent):
+    aid = _avatar(auth_client)
+    src = _picture(auth_client, aid)
+    folder = auth_client.post("/api/studio/folders", json={"name": "Coats"}).json()["id"]
+    auth_client.post("/api/studio/jobs/bulk-move", json={"ids": [src["id"]], "folder_id": folder})
+    sent.clear()
+    r = _change(auth_client, "jobs", src["id"], prompt="  make the coat\n red ")
+    assert r.json()["batch_ids"] == [r.json()["id"]]
+    job = _done(auth_client, r)
+    assert (job["operation"], job["source_job_id"], job["source_asset_id"]) == ("edit", src["id"], None)
+    assert (job["prompt"], job["label"], job["output_kind"]) == ("make the coat red", "Changed", "image")
+    assert (job["owner_kind"], job["owner_id"], job["folder_id"]) == ("avatar", aid, folder)
+    assert job["aspect_ratio"] == "1:1"  # the source's own shape (mock pictures are square)
+    assert job["id"] != src["id"] and auth_client.get(f"/api/studio/jobs/{src['id']}").json()["status"] == "completed"
+    # The picture itself went along, with the sentence as written and no avoid list.
+    (call,) = sent
+    assert call["prompt"] == "make the coat red" and call["negative_prompt"] == ""
+    (ref,) = call["references"]
+    assert ref.url and ref.role == "scene" and ref.frame_type is None and ref.adult_ok is False
+
+
+def test_a_changed_cast_picture_is_still_that_characters(auth_client, sent):
+    """The likeness follows the picture through every change, so the content
+    filter treats a changed picture as it treats the original."""
+    from app.db import SessionLocal
+    from app.models import AssetGenerationJob
+    from app.services import pipeline
+
+    aid = _avatar(auth_client)
+    asset = _upload(auth_client, aid)
+    first = _done(auth_client, _change(auth_client, "assets", asset))
+    assert (first["source_asset_id"], first["source_job_id"], first["owner_kind"], first["owner_id"]) == (
+        asset, None, "avatar", aid)
+    assert sent[-1]["references"][0].role == "character"
+    second = _done(auth_client, _change(auth_client, "jobs", first["id"], prompt="now make it blue"))
+    assert sent[-1]["references"][0].role == "character"
+    with SessionLocal() as db:
+        for job_id in (first["id"], second["id"]):
+            assert pipeline.studio_cast_source(db, db.get(AssetGenerationJob, job_id)) == (aid, asset)
+    # A clip animated from the changed picture starts from that character's picture too.
+    r = auth_client.post("/api/studio/generate-clip", json={
+        "owner_kind": "avatar", "owner_id": aid, "output_kind": "video_clip", "prompt": "she turns",
+        "first_frame_job_id": second["id"]})
+    assert r.status_code == 202, r.text
+    with SessionLocal() as db:
+        assert pipeline.studio_first_frame(db, db.get(AssetGenerationJob, r.json()["id"])).role == "character"
+        # A picture made from words is a new picture, and so is a change of it.
+        plain = _picture(auth_client, aid)
+        changed = _done(auth_client, _change(auth_client, "jobs", plain["id"]))
+        assert pipeline.studio_cast_source(db, db.get(AssetGenerationJob, changed["id"])) == (None, None)
+
+
+def test_what_cannot_be_changed(auth_client, sent):
+    aid = _avatar(auth_client)
+    src = _picture(auth_client, aid)
+    clip = auth_client.post("/api/studio/generate-clip", json={
+        "owner_kind": "avatar", "owner_id": aid, "output_kind": "video_clip", "prompt": "a walk"}).json()["id"]
+    sent.clear()
+    assert _change(auth_client, "jobs", src["id"], prompt="   ").status_code == 422
+    assert _change(auth_client, "jobs", clip).status_code == 422
+    assert _change(auth_client, "jobs", 999999).status_code == 404
+    assert _change(auth_client, "assets", 999999).status_code == 404
+    # The words are checked before anything is queued or paid for.
+    r = _change(auth_client, "jobs", src["id"], prompt=MINOR_SEXUAL)
+    assert r.status_code == 422, r.text
+    first = _done(auth_client, _change(auth_client, "jobs", src["id"]))
+    assert auth_client.post(f"/api/studio/jobs/{first['id']}/retry", json={"prompt": MINOR_SEXUAL}).status_code == 422
+    assert len(sent) == 1
+    assert [j["operation"] for j in auth_client.get("/api/studio/jobs").json() if j["operation"]] == ["edit"]
+
+
+def test_the_original_deleted_before_it_runs_fails_in_plain_words(auth_client, sent, monkeypatch):
+    from app.db import SessionLocal
+    from app.models import AssetGenerationJob
+    from app.services import picture_change, pipeline
+
+    aid = _avatar(auth_client)
+    src = _picture(auth_client, aid)
+    with SessionLocal() as db:
+        job = picture_change.new_job(db, "make the coat red", None, source_job_id=src["id"])
+        db.add(job)
+        db.commit()
+        job_id = job.id
+    assert auth_client.delete(f"/api/studio/jobs/{src['id']}").status_code == 204
+    sent.clear()
+    with SessionLocal() as db:
+        with pytest.raises(ValueError, match="original picture was deleted"):
+            pipeline.run_studio_job(db, job_id)
+        row = db.get(AssetGenerationJob, job_id)
+        assert row.status == "failed" and "original picture was deleted" in row.error
+    assert sent == []
+
+
+def test_run_again_changes_the_same_picture(auth_client, sent):
+    aid = _avatar(auth_client)
+    src = _picture(auth_client, aid)
+    first = _done(auth_client, _change(auth_client, "jobs", src["id"]))
+    again = _done(auth_client, auth_client.post(f"/api/studio/jobs/{first['id']}/retry"))
+    assert (again["operation"], again["source_job_id"], again["prompt"]) == ("edit", src["id"], "make the coat red")
+    other = _done(auth_client, auth_client.post(f"/api/studio/jobs/{first['id']}/retry", json={"prompt": "make it green"}))
+    assert (other["source_job_id"], other["prompt"]) == (src["id"], "make it green")
+    assert [c["prompt"] for c in sent[-2:]] == ["make the coat red", "make it green"]
+    assert all(len(c["references"]) == 1 for c in sent[-3:])
+
+
+def test_which_models_can_change_a_picture(auth_client, monkeypatch):
+    from app import config
+    from app.services import model_catalog, model_registry, picture_change
+
+    # With pretend providers every model can (the mock draws what it is told).
+    rows = auth_client.get("/api/providers/openrouter/image-models").json()
+    assert rows and all(m["takes_pictures"] is True for m in rows)
+
+    monkeypatch.setenv("MOCK_PROVIDERS", "false")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    config.get_settings.cache_clear()
+    model_registry.put_setting(model_catalog.CATALOG_KEY, {"entries": [
+        {"id": "made/edits", "kind": "image", "provider": "openrouter", "input_modalities": ["text", "image"]},
+        {"id": "made/words", "kind": "image", "provider": "openrouter", "input_modalities": ["text"]},
+        # What its own listing said at the last poll wins.
+        {"id": "made/listed-no", "kind": "image", "provider": "openrouter", "input_modalities": ["text", "image"],
+         "takes_pictures": False},
+        {"id": "made/listed-yes", "kind": "image", "provider": "openrouter", "takes_pictures": True},
+        {"id": "made/edits", "kind": "video", "provider": "openrouter"},
+    ]})
+    assert picture_change.takers(["made/edits", "made/words", "made/listed-no", "made/listed-yes", "made/unknown",
+                                  "custom:3", ""]) == {"made/edits", "made/listed-yes"}
+    assert picture_change.takes_pictures("made/edits") and not picture_change.takes_pictures("made/words")
+
+
+def test_a_model_that_only_takes_words_is_refused(auth_client, sent, monkeypatch):
+    from app import config
+    from app.services import model_catalog, model_registry
+
+    aid = _avatar(auth_client)
+    src = _picture(auth_client, aid)
+    monkeypatch.setenv("MOCK_PROVIDERS", "false")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    config.get_settings.cache_clear()
+    model_registry.put_setting(model_catalog.CATALOG_KEY, {"entries": [
+        {"id": "made/words", "kind": "image", "provider": "openrouter", "input_modalities": ["text"]}]})
+    from app.db import SessionLocal
+    from app.models import AssetGenerationJob
+
+    with SessionLocal() as db:
+        db.get(AssetGenerationJob, src["id"]).provider_model = "made/words"
+        db.commit()
+    sent.clear()
+    r = _change(auth_client, "jobs", src["id"], model="made/words")
+    assert r.status_code == 422 and "words only" in r.json()["detail"]
+    # None asked for: the active picture model makes it when the picture's own can't.
+    job = _done(auth_client, _change(auth_client, "jobs", src["id"]))
+    assert job["provider_model"] == "mock/image-default"
+    # Neither the picture's own model nor the active one can.
+    assert auth_client.put("/api/models/active", json={"kind": "image", "model": "made/words"}).status_code == 200
+    sent.clear()
+    r = _change(auth_client, "jobs", src["id"])
+    assert r.status_code == 422 and "Settings" in r.json()["detail"]
+    assert sent == []
