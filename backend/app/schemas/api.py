@@ -534,6 +534,8 @@ class StudioJobOut(BaseModel):
     owner_kind: str  # "avatar" | "ingredient" | "none" (made for nobody, owner_id 0)
     owner_id: int
     output_kind: str
+    name: str = ""  # the owner's own name for it
+    binned_at: Optional[datetime] = None  # in the bin since
     prompt: str
     # The user's own "avoid" text (defaults are added when the job runs).
     negative_prompt: str = ""
@@ -643,11 +645,17 @@ class StudioJobUpdate(BaseModel):
     """Body for PATCH /api/studio/jobs/{id}; a field left out stays as is."""
     favorite: Optional[bool] = None
     label: Optional[str] = Field(None, max_length=80)
+    name: Optional[str] = Field(None, max_length=80)  # the owner's own name for it; "" takes it off
 
     @field_validator("label", mode="before")
     @classmethod
     def _strip(cls, v):
         return v.strip() if isinstance(v, str) else v
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _one_line(cls, v):
+        return " ".join(v.split()) if isinstance(v, str) else v
 
 
 class StudioBulkIds(BaseModel):
@@ -663,6 +671,15 @@ class StudioBulkIds(BaseModel):
 
 class StudioBulkMove(StudioBulkIds):
     folder_id: Optional[int]  # null = out of its folder
+
+
+class StudioBulkBin(StudioBulkIds):
+    binned: bool  # false = put back
+
+
+class StudioBulkBinOut(BaseModel):
+    changed: list[int]  # what this request moved, for Undo
+    missing: list[int]  # deleted, still being made, or there already
 
 
 class StudioMoved(BaseModel):
@@ -715,6 +732,8 @@ class StudioFoldersOut(BaseModel):
     folders: list[StudioFolderOut]  # by name
     everything: int
     unsorted: int
+    binned: int = 0
+    bin_days: int = 0  # how long the bin keeps something
 
 
 class StudioBulkFavorite(StudioBulkIds):

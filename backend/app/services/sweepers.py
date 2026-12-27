@@ -354,6 +354,9 @@ def run_once(*, now: Optional[datetime] = None) -> dict:
                 from . import storage
 
                 result["pruned_reference_copies"] = storage.prune_reference_cache()
+                from ..api.studio import purge_bin
+
+                result["emptied_from_bin"] = purge_bin(db)
             except Exception:  # noqa: BLE001
                 db.rollback()
                 log.exception("event retention failed")

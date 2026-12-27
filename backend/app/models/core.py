@@ -490,6 +490,11 @@ class AssetGenerationJob(Base):
     # picture (at most one of the two). Migration 0009.
     first_frame_job_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     first_frame_asset_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # The name its owner gave it ("" = none), and when it was put in the
+    # Studio's bin (None = it isn't): hidden from Studio's lists, and deleted
+    # after BIN_DAYS. Migration 0017.
+    name: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    binned_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     # A clip's real size and length, probed once when it lands (None for
     # older jobs and images: show the requested values). Migration 0009.
     result_width: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

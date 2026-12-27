@@ -14,6 +14,8 @@ type Stackable = {
   status: string;
   output_kind: string;
   prompt: string;
+  /** The owner's own name for it. */
+  name?: string | null;
   aspect_ratio?: string | null;
   operation?: string | null;
   folder_id?: number | null;
@@ -31,9 +33,9 @@ const DONE = ["completed", "saved"];
  *  was asked for is the same (the words and what to avoid, kind, shape, model,
  *  the reference pictures, and a clip's length and starting picture), in the
  *  same folder, for the same owner. null: never stacked (still being made,
- *  failed, or the result of an operation on a picture). */
+ *  failed, named by its owner, or the result of an operation on a picture). */
 export function stackKey(job: Stackable | undefined, who: string): string | null {
-  if (!job || job.operation || !DONE.includes(job.status) || !job.prompt.trim()) return null;
+  if (!job || job.operation || job.name || !DONE.includes(job.status) || !job.prompt.trim()) return null;
   const clip = job.output_kind === "video_clip";
   return JSON.stringify([
     job.output_kind,
@@ -60,6 +62,13 @@ export function stacks<T>(items: T[], key: (item: T) => string | null): T[][] {
     last = k;
   }
   return out;
+}
+
+/** `items` with the named ones of each stack in front of it, so that one the
+ *  owner named stands on its own and the others still stack. `key` is what
+ *  each would stack by without its name. */
+export function namedFirst<T>(items: T[], key: (item: T) => string | null, named: (item: T) => boolean): T[] {
+  return stacks(items, key).flatMap((s) => (s.some(named) ? [...s.filter(named), ...s.filter((x) => !named(x))] : s));
 }
 
 /** Items under a heading each, in the order given inside a group. `group`

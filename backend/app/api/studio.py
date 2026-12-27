@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -21,6 +22,8 @@ from ..schemas.api import (
     StudioAssigned,
     StudioBulkAssign,
     StudioBulkAssignOut,
+    StudioBulkBin,
+    StudioBulkBinOut,
     StudioBulkDeleteOut,
     StudioBulkFavorite,
     StudioBulkFavoriteOut,
@@ -300,6 +303,8 @@ def _live_job(db: Session, job_id: int) -> Optional[models.AssetGenerationJob]:
     return None if j is None or j.status == STUDIO_DELETED else j
 
 
+BIN_DAYS = 30  # how long the bin keeps a result before it is deleted
+
 # Statuses a job leaves for good; anything else is still being worked on.
 _TERMINAL = ("completed", "saved", "failed", STUDIO_DELETED)
 
@@ -316,6 +321,7 @@ def list_jobs(
     unsorted: bool = False,
     for_kind: Optional[Literal["avatar", "ingredient", "none"]] = None,
     for_id: int = 0,
+    binned: bool = False,
     limit: int = Query(50, ge=1, le=200),
     before_id: Optional[int] = None,
     ids: Optional[str] = Query(None, description="comma-separated job ids (max 200); ignores other filters"),
@@ -323,7 +329,8 @@ def list_jobs(
 ) -> list[StudioJobOut]:
     """Newest first (by id). Every filter is optional and they combine;
     `before_id` pages back from the last id the caller has. `ids` fetches
-    just those jobs (the page's batched poll), whatever the other filters."""
+    just those jobs (the page's batched poll), whatever the other filters.
+    What is in the bin is only listed with `binned`, and then alone."""
     Job = models.AssetGenerationJob
     # `unsorted`: kept with nobody and in no folder (_unsorted). `for_kind`
     # and `for_id`: kept with them, or saved as one of their Cast pictures.
@@ -346,11 +353,12 @@ def list_jobs(
         return _with_costs(db, rows)
     if (owner_kind is None) != (owner_id is None):
         raise HTTPException(422, "owner_kind and owner_id go together")
-    query = db.query(Job).filter(Job.status != STUDIO_DELETED)
+    query = db.query(Job).filter(Job.status != STUDIO_DELETED,
+                                 Job.binned_at.is_not(None) if binned else Job.binned_at.is_(None))
     text = (q or "").strip()
     if text:
         pattern = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        query = query.filter(or_(Job.prompt.ilike(pattern, escape="\\"), Job.label.ilike(pattern, escape="\\")))
+        query = query.filter(or_(*(c.ilike(pattern, escape="\\") for c in (Job.name, Job.prompt, Job.label))))
     if favorite:
         query = query.filter(Job.favorite.is_(True))
     if output_kind:
@@ -397,6 +405,8 @@ def update_job(job_id: int, body: StudioJobUpdate, db: Session = Depends(get_db)
         j.favorite = body.favorite
     if body.label is not None:
         j.label = body.label
+    if body.name is not None:
+        j.name = body.name
     db.commit()
     db.refresh(j)
     return _with_costs(db, [j])[0]
@@ -633,12 +643,15 @@ def list_folders(db: Session = Depends(get_db)) -> StudioFoldersOut:
     """Every folder by name with how many results it holds, and the counts
     of everything and of what is waiting to be sorted."""
     Job = models.AssetGenerationJob
-    live = db.query(Job.folder_id, func.count(Job.id)).filter(Job.status != STUDIO_DELETED)
+    live = db.query(Job.folder_id, func.count(Job.id)).filter(Job.status != STUDIO_DELETED, Job.binned_at.is_(None))
     counts = dict(live.group_by(Job.folder_id).all())
     folders = sorted(db.query(models.StudioFolder).all(), key=lambda f: (f.name.casefold(), f.id))
-    unsorted = db.query(func.count(Job.id)).filter(Job.status != STUDIO_DELETED, *_unsorted()).scalar()
+    unsorted = (db.query(func.count(Job.id))
+                .filter(Job.status != STUDIO_DELETED, Job.binned_at.is_(None), *_unsorted()).scalar())
+    binned = db.query(func.count(Job.id)).filter(Job.status != STUDIO_DELETED, Job.binned_at.is_not(None)).scalar()
     return StudioFoldersOut(folders=[StudioFolderOut(id=f.id, name=f.name, count=counts.get(f.id, 0)) for f in folders],
-                            everything=sum(counts.values()), unsorted=unsorted or 0)
+                            everything=sum(counts.values()), unsorted=unsorted or 0, binned=binned or 0,
+                            bin_days=BIN_DAYS)
 
 
 @router.post("/folders", response_model=StudioFolderOut, status_code=201)
@@ -655,12 +668,13 @@ def rename_folder(folder_id: int, body: StudioFolderIn, db: Session = Depends(ge
     folder.name = _folder_name(db, body.name, folder_id)
     db.commit()
     Job = models.AssetGenerationJob
-    count = db.query(func.count(Job.id)).filter(Job.folder_id == folder_id, Job.status != STUDIO_DELETED).scalar()
+    count = (db.query(func.count(Job.id))
+             .filter(Job.folder_id == folder_id, Job.status != STUDIO_DELETED, Job.binned_at.is_(None)).scalar())
     return StudioFolderOut(id=folder.id, name=folder.name, count=count or 0)
 
 
 def _move(db: Session, which, **place) -> None:  # noqa: ANN001 — a filter
-    """Set where results are (folder_id, for_avatar_id, for_ingredient_id).
+    """Set where results are (folder_id, for_avatar_id, for_ingredient_id, binned_at).
     `updated_at` is kept: the sweepers read it as activity."""
     Job = models.AssetGenerationJob
     db.query(Job).filter(which).update({**place, "updated_at": Job.updated_at}, synchronize_session=False)
@@ -687,6 +701,35 @@ def bulk_move(body: StudioBulkMove, db: Session = Depends(get_db)) -> StudioBulk
     db.commit()
     return StudioBulkMoveOut(moved=[StudioMoved(id=i, from_folder_id=was[i]) for i in body.ids if i in was],
                              missing=[i for i in body.ids if i not in was])
+
+
+@router.post("/jobs/bulk-bin", response_model=StudioBulkBinOut)
+def bulk_bin(body: StudioBulkBin, db: Session = Depends(get_db)) -> StudioBulkBinOut:
+    """Put finished results in the bin, or take them out. Nothing is deleted
+    until purge_bin does, BIN_DAYS later; a project that uses one keeps
+    working. One still being made can't go in."""
+    Job = models.AssetGenerationJob
+    which = [Job.id.in_(body.ids), Job.status.in_(("completed", "saved", "failed"))]
+    which.append(Job.binned_at.is_(None) if body.binned else Job.binned_at.is_not(None))
+    found = {i for (i,) in db.query(Job.id).filter(*which)}
+    _move(db, Job.id.in_(found), binned_at=datetime.utcnow() if body.binned else None)
+    db.commit()
+    return StudioBulkBinOut(changed=[i for i in body.ids if i in found],
+                            missing=[i for i in body.ids if i not in found])
+
+
+def purge_bin(db: Session, now: Optional[datetime] = None) -> int:
+    """Delete what has been in the bin for BIN_DAYS (the sweeper's daily
+    step). A picture a storyboard shot starts from stays while it does."""
+    Job, Shot = models.AssetGenerationJob, models.VideoShot
+    used = db.query(Shot.first_frame_job_id).filter(Shot.first_frame_job_id.is_not(None))
+    old = (db.query(Job).filter(Job.status != STUDIO_DELETED,
+                                Job.binned_at < (now or datetime.utcnow()) - timedelta(days=BIN_DAYS),
+                                Job.id.not_in(used)).limit(500).all())
+    files = [f for j in old for f in _tombstone(db, j)]
+    db.commit()
+    _remove_files(db, files)
+    return len(old)
 
 
 @router.post("/jobs/bulk-assign", response_model=StudioBulkAssignOut)

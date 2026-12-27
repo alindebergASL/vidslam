@@ -43,7 +43,7 @@ def test_folders_are_named_counted_renamed_and_deleted(auth_client):
     loose, his = _made(auth_client), _made(auth_client, owner_kind="avatar", owner_id=bob)
     out = auth_client.get("/api/studio/folders").json()
     assert out == {"folders": [{"id": art, "name": "art", "count": 0}, {"id": beach, "name": "Beach ideas", "count": 2}],
-                   "everything": 4, "unsorted": 1}
+                   "everything": 4, "unsorted": 1, "binned": 0, "bin_days": 30}
     assert _ids(auth_client, folder_id=beach) == [b, a]
     assert _ids(auth_client, unsorted=True) == [loose]
     # Names: not blank, not twice (whatever the capitals), but a folder may keep its own.

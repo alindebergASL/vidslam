@@ -6,8 +6,8 @@ import { api, errorText, type StudioFolder, type StudioFolders } from "@/lib/api
 import { Dialog } from "./Dialog";
 import { useToast } from "./Toaster";
 
-/** What the page shows: everything, results nobody has sorted yet, or one folder. */
-export type StudioPlace = "all" | "unsorted" | number;
+/** What the page shows: everything, results nobody has sorted yet, the bin, or one folder. */
+export type StudioPlace = "all" | "unsorted" | "bin" | number;
 
 /** The folders with their counts. `changed` is anything that changes when a count may have. */
 export function useStudioFolders(changed: string) {
@@ -74,7 +74,14 @@ export function FolderBar({
         <button type="button" className="chip text-xs shrink-0" onClick={() => setNaming("new")}>
           + New folder
         </button>
+        {(data.binned > 0 || place === "bin") &&
+          chip("bin", "bin", "Bin", data.binned, `Put aside; deleted ${data.bin_days} days after it went in`)}
       </div>
+      {place === "bin" && (
+        <p className="text-xs text-ink-300">
+          What is here is deleted {data.bin_days} days after it went in. Until then you can put it back.
+        </p>
+      )}
       {open && (
         <div className="flex gap-2">
           <button type="button" className="btn-ghost text-xs" onClick={() => setNaming(open)}>

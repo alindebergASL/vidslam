@@ -550,6 +550,8 @@ export type StudioJob = {
   owner_kind: StudioOwnerKind;
   owner_id: number;
   output_kind: "image" | "video_clip";
+  /** The owner's own name for it ("" = none). */
+  name?: string;
   prompt: string;
   duration_seconds: number;
   provider: string;
@@ -731,6 +733,9 @@ export type StudioFolders = {
   everything: number;
   /** Kept with nobody, in no folder, and not failed. */
   unsorted: number;
+  /** In the bin, and how many days it keeps something. */
+  binned: number;
+  bin_days: number;
 };
 
 export type StudioMoved = { id: number; from_folder_id: number | null };
@@ -743,8 +748,10 @@ export type StudioJobsQuery = {
   /** Kept with them, or saved as one of their Cast pictures ("none", 0 = with nobody). */
   for_kind?: StudioOwnerKind;
   for_id?: number;
-  /** Case-insensitive substring of the prompt or label. */
+  /** Case-insensitive substring of the name, the prompt or the label. */
   q?: string;
+  /** Only what is in the bin (left out: only what isn't). */
+  binned?: boolean;
   favorite?: boolean;
   output_kind?: "image" | "video_clip";
   /** "active" = still pending/running; "completed" includes saved ones. */
@@ -2947,7 +2954,7 @@ export const api = {
     const qs = q.toString();
     return req<StudioJob[]>(`/api/studio/jobs${qs ? `?${qs}` : ""}`);
   },
-  updateStudioJob: (id: number, body: { favorite?: boolean; label?: string }) =>
+  updateStudioJob: (id: number, body: { favorite?: boolean; label?: string; name?: string }) =>
     req<StudioJob>(`/api/studio/jobs/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   // The bulk endpoints take at most STUDIO_BULK_MAX ids, so bigger
   // selections go in several requests and the answers are merged.
@@ -2972,6 +2979,15 @@ export const api = {
         body: JSON.stringify({ ids: part, folder_id }),
       });
       return r.moved;
+    }),
+  /** Put finished results in the bin, or (false) back. Answers the ids it changed. As bulkMoveStudioJobs. */
+  bulkBinStudioJobs: (ids: number[], binned: boolean) =>
+    inParts(ids, async (part) => {
+      const r = await req<{ changed: number[] }>("/api/studio/jobs/bulk-bin", {
+        method: "POST",
+        body: JSON.stringify({ ids: part, binned }),
+      });
+      return r.changed;
     }),
   /** Keep results with a character or scene ("none", 0 = with nobody): only a label. As bulkMoveStudioJobs. */
   bulkAssignStudioJobs: (ids: number[], to: { kind: StudioOwnerKind; id: number }) =>
