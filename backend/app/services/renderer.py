@@ -1010,10 +1010,26 @@ def _make_thumbnail(src: Path, dst: Path) -> str:
     return log
 
 
+def still_frame(src: Path, dst: Path, *, timeout: float) -> None:
+    """The start of the clip `src` as a JPEG in its true colours (a page's
+    still image of it), about 720 px on its short side at most. RuntimeError
+    when it can't be read in `timeout` seconds."""
+    # 0.1 s in, as a player shows it: some clips open on a blank frame. A clip
+    # shorter than that: its first frame.
+    fit = "scale='if(gt(iw,ih),-2,min(720,iw))':'if(gt(iw,ih),min(720,ih),-2)'"
+    log = ""
+    for source in (["-ss", "0.1", "-i", str(src)], ["-i", str(src)]):
+        rc, log = _jpeg_frame(src, dst, source, fit, timeout=timeout)
+        if rc == 0 and dst.is_file():
+            return
+    raise RuntimeError(f"no still image: {log[-500:]}")
+
+
 THUMBNAIL_BYTES = 2_000_000  # the most YouTube takes
 
 
-def _jpeg_frame(src: Path, dst: Path, source: list[str], vf: str = "null") -> tuple[int, str]:
+def _jpeg_frame(src: Path, dst: Path, source: list[str], vf: str = "null",
+                timeout: Optional[float] = None) -> tuple[int, str]:
     """One frame of `src` (`source`: its input arguments, with the seek) as
     a JPEG in its true colours, through RGB: FFmpeg's own JPEGs keep the
     video's BT.709 numbers, which every JPEG reader takes for BT.601."""
@@ -1022,7 +1038,7 @@ def _jpeg_frame(src: Path, dst: Path, source: list[str], vf: str = "null") -> tu
     png = dst.with_name(f".{dst.stem}_frame.png")
     try:
         rc, log = _run(["ffmpeg", "-y", *source, "-frames:v", "1", "-vf",
-                        f"{_with_colour(vf, src)},format=rgb24", "-update", "1", str(png)])
+                        f"{_with_colour(vf, src)},format=rgb24", "-update", "1", str(png)], timeout=timeout)
         if rc == 0 and png.is_file():
             with Image.open(png) as im:
                 for quality in (92, 85, 75):

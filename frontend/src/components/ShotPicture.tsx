@@ -247,7 +247,7 @@ export function ShotPictureDialog({
                   {ready ? (
                     <a href={api.studioPreview(j.id)} target="_blank" rel="noreferrer" title="Open it full size">
                       <img
-                        src={api.studioPreview(j.id)}
+                        src={api.small(api.studioPreview(j.id), "m")}
                         alt={j.prompt}
                         className="w-full h-56 rounded-sm bg-black object-contain"
                       />

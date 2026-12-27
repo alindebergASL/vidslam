@@ -1339,6 +1339,14 @@ def start_sweeper(interval: float = 5.0) -> bool:
                     spend.reconcile_pending()
                 except Exception:  # noqa: BLE001
                     log.exception("spend reconcile failed")
+                # Small copies of pictures and clips for Studio's tiles: a
+                # few seconds' worth, on their own thread (one at a time).
+                try:
+                    from . import thumbs
+
+                    thumbs.start_filling()
+                except Exception:  # noqa: BLE001
+                    log.exception("small copies failed")
                 # YouTube numbers for the results page: about every 6 hours,
                 # on its own thread (one at a time) so a slow YouTube never
                 # stalls job polling; never raises, no-op without YouTube.
