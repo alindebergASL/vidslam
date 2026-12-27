@@ -279,7 +279,8 @@ def test_bulk_delete_keeps_a_file_an_asset_still_uses(auth_client):
     assert r.json()["deleted"] == [a["id"]]
     assert Path(a["result_path"]).exists()
     with SessionLocal() as db:
-        assert db.query(models.Asset).one().generation_job_id is None
+        # The deleted result's row stays, hidden: the picture still says what it was made from.
+        assert db.query(models.Asset).one().generation_job_id == a["id"]
 
 
 def test_single_delete_still_works(auth_client):

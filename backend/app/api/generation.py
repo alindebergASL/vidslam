@@ -238,12 +238,22 @@ def _check_shot_prompts(shots) -> None:  # noqa: ANN001 — VideoShot rows
 
 
 def _check_shot_pictures(db: Session, shots) -> None:  # noqa: ANN001 — VideoShot rows
-    """409 when a shot that will be made can't start from its picture."""
-    from ..services.pipeline import picture_problem
+    """409 when a shot that will be made can't start from its picture; 422
+    when the words behind the picture and the shot's own are refused together."""
+    from ..services.pipeline import check_start_picture, picture_problem
+    from ..services.prompting import effective_negative
+    from ..services.safety import UnsafeScriptError
 
     problem = picture_problem(db, shots)
     if problem:
         raise HTTPException(409, problem)
+    for shot in shots:
+        if not shot.starts_from_picture:
+            continue
+        try:
+            check_start_picture(db, shot, effective_negative("video", shot.negative_prompt or ""))
+        except UnsafeScriptError as e:
+            raise HTTPException(422, f"Shot {shot.shot_order}: {e}") from None
 
 
 @router.post("/projects/{project_id}/generate-video", status_code=202, dependencies=[Depends(rate_limit("generation")), Depends(budget_guard)])

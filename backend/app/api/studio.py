@@ -152,6 +152,21 @@ def _check_safety(prompt: str, negative: str, output_kind: str, *, avoid_default
     check_or_422(prompt or "", effective_negative(kind, negative or "") if avoid_defaults else (negative or ""), kind=kind)
 
 
+def _check_start_picture(db: Session, row) -> None:  # noqa: ANN001 — a StudioRequest or a job
+    """A clip that starts from a picture: the words behind the picture and
+    the clip's own, checked together as the worker does. 422 when refused."""
+    if row.first_frame_job_id is None and row.first_frame_asset_id is None:
+        return
+    from ..services.pipeline import check_start_picture
+    from ..services.prompting import effective_negative
+    from ..services.safety import UnsafeScriptError
+
+    try:
+        check_start_picture(db, row, effective_negative("video", row.negative_prompt or ""))
+    except UnsafeScriptError as e:
+        raise HTTPException(422, str(e)) from None
+
+
 def _create_jobs(db: Session, body: StudioRequest, output_kind: str, count: int, *,
                  options: Optional[dict] = None, place: Optional[dict] = None) -> StudioJobOut:
     """`count` separate jobs for one request (same prompt, refs, model and
@@ -166,6 +181,7 @@ def _create_jobs(db: Session, body: StudioRequest, output_kind: str, count: int,
     provider_gate.require_model("image" if output_kind == "image" else "video", body.model or None, db)
     _check_first_frame(db, output_kind, body.model or None, body.first_frame_job_id, body.first_frame_asset_id)
     _check_safety(body.prompt, body.negative_prompt, output_kind)
+    _check_start_picture(db, body)
     place = place or {"folder_id": body.folder_id, **kept_with(body.owner_kind, body.owner_id)}
     jobs = _enqueue_jobs(db, [
         models.AssetGenerationJob(
@@ -492,11 +508,9 @@ def _tombstone(db: Session, j: models.AssetGenerationJob) -> list[str]:
     the files to clean up once committed: stale clip renders, and the job's
     own result (only removed when no asset still uses it)."""
     path = j.result_path
-    # Assets keep their file and just lose the provenance link; on Postgres
-    # the FK would otherwise refuse the job delete.
-    db.query(models.Asset).filter(models.Asset.generation_job_id == j.id).update(
-        {models.Asset.generation_job_id: None}, synchronize_session="fetch"
-    )
+    # Cast pictures saved from it keep their file, and the link to this row
+    # (it stays, hidden): the words they were made from are still read when
+    # one is changed or animated (picture_change.history).
     # SQLite hands a deleted max id to the next row, so a clip still being
     # rendered for this job would later fill whatever new job took the id.
     # Point it at id 0 (never used) so the completion handlers no-op; the
@@ -808,6 +822,7 @@ def retry_job(job_id: int, response: Response, body: Optional[StudioRetryRequest
         status="pending",
     )
     _check_safety(job.prompt, job.negative_prompt, job.output_kind)
+    _check_start_picture(db, job)
     _enqueue_jobs(db, [job])
     out = _with_costs(db, [job])[0]
     out.batch_ids = [job.id]

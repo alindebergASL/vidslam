@@ -795,6 +795,13 @@ def submit_shot_clip(
             shot.error = problem
             db.commit()
             raise ValueError(problem)
+        try:
+            check_start_picture(db, shot, effective_negative("video", shot.negative_prompt or ""))
+        except ValueError as e:  # refused (UnsafeScriptError)
+            shot.status = "failed"
+            shot.error = str(e)[:500]
+            db.commit()
+            raise
         refs, strategy = [first] if first is not None else [], "frame_images"
     else:
         refs = _resolve_references_for_shot(db, project, shot)
@@ -1650,6 +1657,8 @@ def precheck_render(db: Session, project: models.VideoProject, plan: StoryboardP
         if not ambient:
             negative = effective_negative("video", negative)
         once(shot.prompt or "", negative, "video")
+        if shot.starts_from_picture and not ambient:
+            check_start_picture(db, shot, negative)
         if shot.shot_type == "talking_head":
             if avatar is None:
                 avatar = get_avatar() or False
@@ -3367,11 +3376,37 @@ def studio_failed_alert(error: str) -> None:
     alerts.send("studio-failed", "Studio job failed", (error or "")[:600])
 
 
+def check_start_picture(db: Session, row, negative: str = "") -> None:  # noqa: ANN001
+    """The safety check of a clip that starts from a picture (a Studio clip
+    or a storyboard shot): the words behind the picture together with the
+    clip's own (picture_change.whole_request). The clip's own words are
+    checked on their own as well, as every prompt is. Raises
+    UnsafeScriptError."""
+    from .minor_check import check_generation
+    from .picture_change import whole_request
+
+    whole = whole_request(db, row)
+    if whole != (row.prompt or ""):
+        check_generation(whole, negative, kind="video")
+
+
 def studio_first_frame(db: Session, job: Union[models.AssetGenerationJob, models.VideoShot]) -> Optional[ImageRef]:
     """The picture an "Animate this" clip (or a storyboard shot's clip, when
     one was chosen for it) starts from, at a URL the provider
     can fetch, or None when the job has none. Raises ValueError when the
-    picture is gone."""
+    picture is gone. The content filter stays on for a picture whose words,
+    with the clip's, name a minor (picture_change.filter_on)."""
+    from dataclasses import replace
+
+    from .picture_change import filter_on
+
+    ref = _first_frame(db, job)
+    if ref is not None and filter_on(db, job):
+        ref = replace(ref, cast_picture=True, adult_ok=False)
+    return ref
+
+
+def _first_frame(db: Session, job: Union[models.AssetGenerationJob, models.VideoShot]) -> Optional[ImageRef]:
     if job.first_frame_job_id:
         src = db.get(models.AssetGenerationJob, job.first_frame_job_id)
         if (src is None or src.status == STUDIO_DELETED or src.output_kind != "image"
@@ -3519,7 +3554,7 @@ def _run_picture_change(db: Session, job: models.AssetGenerationJob) -> models.A
     from ..providers import get_image
     from ..providers import runware as _runware
     from ..providers import sogni as _sogni
-    from . import image_ops, picture_change, safety
+    from . import image_ops, picture_change
     from .image_settings import best_image_settings, nearest_listed_aspect
     from .minor_check import check_generation
 
@@ -3527,9 +3562,7 @@ def _run_picture_change(db: Session, job: models.AssetGenerationJob) -> models.A
     if whole != job.prompt:
         check_generation(whole, "", kind="image")
     ref = change_source(db, job)
-    if safety.mentions_minor(whole) or picture_change.history_unread(db, job):
-        # Named in the words, or a history too long to read to its start
-        # (who is in the picture isn't known): the filter stays on.
+    if picture_change.filter_on(db, job):
         ref = replace(ref, cast_picture=True, adult_ok=False)
     model = _resolve_model(db, job.provider_model or _active_model("image"))
     if (_runware.is_runware(model) and provider_label("image", model) == "runware"
@@ -3672,6 +3705,7 @@ def run_studio_job(db: Session, job_id: int) -> models.AssetGenerationJob:
             if job.aspect_ratio:  # unset: the model's own default, as before
                 settings_extra["aspect_ratio"] = job.aspect_ratio
             strategy = "input_references"
+            check_start_picture(db, job, negative)
             first = studio_first_frame(db, job)
             if first is not None:
                 # "Animate this": the clip starts on that picture. Frame

@@ -149,11 +149,11 @@ def test_delete_job_removes_its_file_but_saved_assets_keep_working(auth_client):
     assert job["id"] not in [j["id"] for j in auth_client.get("/api/studio/jobs").json()]
     assert auth_client.delete(f"/api/studio/jobs/{job['id']}").status_code == 404
 
-    # The asset survives, still previewable, with the provenance link cleared.
+    # The asset survives, still previewable, and still says what it was made from.
     assert auth_client.get(f"/api/assets/{asset['id']}/preview").status_code == 200
     kept = [a for a in auth_client.get(f"/api/avatars/{asset['avatar_id']}/assets").json()
             if a["id"] == asset["id"]]
-    assert kept and kept[0]["generation_job_id"] is None
+    assert kept and kept[0]["generation_job_id"] == job["id"]
 
 
 def test_delete_job_keeps_a_file_a_legacy_asset_still_uses(auth_client):

@@ -94,14 +94,23 @@ def pick_model(db: Session, asked: Optional[str], source: Optional[models.AssetG
 HISTORY_JOBS = 40
 
 
+def saved_from(db: Session, asset_id: int) -> Optional[models.AssetGenerationJob]:
+    """The Studio result a Cast picture was saved from; None for an upload."""
+    asset = db.get(models.Asset, asset_id)
+    if asset is None or not asset.generation_job_id:
+        return None
+    return db.get(models.AssetGenerationJob, asset.generation_job_id)
+
+
 def history(db: Session, job: Optional[models.AssetGenerationJob]) -> tuple[list[str], bool]:
     """(the words every step of a Studio picture's history was made from,
     oldest first; whether all of it was read). The words: the prompt it was
     made from, each change's sentence, and for a frame of a clip the clip's
     words and those behind the picture it started from, the clip it
     continues or the clips it joins. A cutout, an upscale or a saved frame
-    adds no words of its own. A Cast picture has none (it was uploaded, or
-    saved without its history).
+    adds no words of its own. A Cast picture saved from Studio leads to the
+    result it was saved from (also once that is deleted from Studio); an
+    uploaded one has none.
 
     The walk goes from the newest step back and stops after HISTORY_JOBS:
     what is left unread then is the oldest part, which says who is in the
@@ -124,6 +133,7 @@ def history(db: Session, job: Optional[models.AssetGenerationJob]) -> tuple[list
             out.append((step.prompt or "").strip())  # newest first; turned round below
         before = [step.source_job_id, step.first_frame_job_id, (step.options_json or {}).get(video_ops.CONTINUES)]
         todo += [db.get(Job, int(i)) for i in before if isinstance(i, int) or (isinstance(i, str) and i.isdigit())]
+        todo += [saved_from(db, i) for i in (step.source_asset_id, step.first_frame_asset_id) if i]
     words = [w for w in reversed(out) if w]
     words = [w for i, w in enumerate(words) if i == 0 or w != words[i - 1]]  # a retry repeats its words
     return words, not any(s is not None and s.id not in seen for s in todo)
@@ -134,22 +144,47 @@ def words_behind(db: Session, job: Optional[models.AssetGenerationJob]) -> list[
     return history(db, job)[0]
 
 
-def history_unread(db: Session, job: models.AssetGenerationJob) -> bool:
-    """A "Change this" job whose source picture has more history than is
-    read: who is in the picture isn't known, so the content filter must
-    stay on for it."""
-    src = db.get(models.AssetGenerationJob, job.source_job_id) if job.source_job_id else None
-    return not history(db, src)[1]
+def _picture_of(db: Session, row) -> Optional[models.AssetGenerationJob]:  # noqa: ANN001
+    """The Studio result behind the picture `row` is made from: a "Change
+    this" job's source, or the picture a clip starts from (a Studio clip, a
+    storyboard shot, or the request for one)."""
+    for name in ("source_job_id", "first_frame_job_id"):
+        if getattr(row, name, None):
+            return db.get(models.AssetGenerationJob, getattr(row, name))
+    for name in ("source_asset_id", "first_frame_asset_id"):
+        if getattr(row, name, None):
+            return saved_from(db, getattr(row, name))
+    return None
 
 
-def whole_request(db: Session, job: models.AssetGenerationJob) -> str:
-    """What a "Change this" job asks for as one text: the words behind its
-    source picture, then its own sentence. The safety check reads this as
-    well as the sentence, so a rule that needs two facts (who is in the
-    picture, and what they are changed to) sees both, as it would in one
-    prompt. The sentence alone when the source has no words."""
-    src = db.get(models.AssetGenerationJob, job.source_job_id) if job.source_job_id else None
-    return "\n".join([*words_behind(db, src), job.prompt])
+def history_unread(db: Session, row) -> bool:  # noqa: ANN001
+    """The picture `row` is made from has more history than is read: who is
+    in it isn't known, so the content filter must stay on for it."""
+    return not history(db, _picture_of(db, row))[1]
+
+
+def whole_request(db: Session, row) -> str:  # noqa: ANN001
+    """What a "Change this" job, or a clip that starts from a picture, asks
+    for as one text: the words behind the picture, then its own. The safety
+    check reads this as well as the row's own words, so a rule that needs
+    two facts (who is in the picture, and what they are to do) sees both,
+    as it would in one prompt. The own words alone when the picture has
+    none, or was made from the very same ones."""
+    own = row.prompt or ""
+    words = words_behind(db, _picture_of(db, row))
+    if words and words[-1] == own.strip():
+        words = words[:-1]
+    return "\n".join([*words, own])
+
+
+def filter_on(db: Session, row) -> bool:  # noqa: ANN001
+    """Whether the picture `row` is made from must be sent with the
+    provider's own content check on, whoever it shows: the whole request
+    names a minor (as a prompt naming one does), or the picture's history
+    is too long to read to its start."""
+    from . import safety
+
+    return safety.mentions_minor(whole_request(db, row)) or history_unread(db, row)
 
 
 def _aspect(w: int, h: int) -> str:
