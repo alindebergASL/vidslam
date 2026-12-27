@@ -3475,6 +3475,91 @@ def _finish_studio_image(db: Session, job: models.AssetGenerationJob, data: byte
     return job
 
 
+def change_source(db: Session, job: models.AssetGenerationJob) -> ImageRef:
+    """The picture a "Change this" job changes, at a URL the provider can
+    fetch. Sent as studio_first_frame sends a clip's starting picture: a
+    Cast character's picture, or a copy of one however many steps back, is
+    that character's likeness, and unless the character is marked "adult
+    content allowed" the content filter stays on for it. ValueError when
+    the picture is gone."""
+    if job.source_asset_id:
+        refs = _asset_refs(db, [job.source_asset_id])
+        if not refs:
+            raise ValueError("The original picture was deleted")
+        return refs[0]
+    src = db.get(models.AssetGenerationJob, job.source_job_id) if job.source_job_id else None
+    if (src is None or src.status == STUDIO_DELETED or src.output_kind != "image"
+            or not src.result_path or not Path(src.result_path).exists()):
+        raise ValueError("The original picture was deleted")
+    from . import public_media
+    from .content_mode import adult_ok_avatars
+
+    marked = adult_ok_avatars()
+    avatar_id, source_id = studio_cast_source(db, src, marked)
+    return ImageRef(url=public_media.publish(storage.reference_copy(Path(src.result_path))),
+                    role="scene" if avatar_id is None else "character",
+                    adult_ok=avatar_adult_ok(avatar_id, source_id, marked))
+
+
+def _run_picture_change(db: Session, job: models.AssetGenerationJob) -> models.AssetGenerationJob:
+    """A new version of the job's source picture, changed as its prompt says
+    (picture_change). The prompt is checked like any picture's (in the API
+    before it is queued, and by the provider); no avoid list is added, so
+    the sentence stays what the user wrote.
+
+    The picture holds half of what is asked for, so the check also reads the
+    whole request (picture_change.whole_request: the words the picture was
+    made from, then the sentence), as it would read one prompt saying both.
+    When that names a minor, the picture is sent as a Cast picture nobody's
+    tick covers, which turns the provider's own content check on, as a
+    prompt naming one does. The same when the picture's history is longer
+    than is read (picture_change.history)."""
+    from dataclasses import replace
+
+    from ..providers import get_image
+    from ..providers import runware as _runware
+    from ..providers import sogni as _sogni
+    from . import image_ops, picture_change, safety
+    from .image_settings import best_image_settings, nearest_listed_aspect
+    from .minor_check import check_generation
+
+    whole = picture_change.whole_request(db, job)
+    if whole != job.prompt:
+        check_generation(whole, "", kind="image")
+    ref = change_source(db, job)
+    if safety.mentions_minor(whole) or picture_change.history_unread(db, job):
+        # Named in the words, or a history too long to read to its start
+        # (who is in the picture isn't known): the filter stays on.
+        ref = replace(ref, cast_picture=True, adult_ok=False)
+    model = _resolve_model(db, job.provider_model or _active_model("image"))
+    if (_runware.is_runware(model) and provider_label("image", model) == "runware"
+            and not _runware.takes_reference_pictures(model, fetch=True)):
+        # Its own description, read now, says it works from words only:
+        # nothing is paid for a picture that would ignore the original.
+        raise ValueError(f"{model} can't work from a picture; try another model")
+    image = get_image(model) if routes_per_model("image", model) else get_image()
+    job.provider = provider_label("image", model)
+    job.provider_model = model
+    db.commit()
+    settings = dict(best_image_settings(model, job.aspect_ratio or "9:16") or {})
+    if _sogni.is_sogni(model):
+        # Its editor changes this picture as told, keeping the picture's own shape.
+        settings["reference_intent"] = "same_place"
+    else:
+        # The shape nearest the picture's own that the model offers (a 3:4
+        # picture stays 3:4 where it can), not only Studio's three.
+        try:
+            w, h = image_ops.source_dims(db, source_job_id=job.source_job_id, source_asset_id=job.source_asset_id)
+        except image_ops.OpError:
+            w, h = 0, 0
+        near = nearest_listed_aspect(model, w, h)
+        if near:
+            settings["aspect_ratio"] = near
+    data = image.generate(model=model, prompt=job.prompt, references=[ref], negative_prompt="",
+                          settings=settings or None)
+    return _finish_studio_image(db, job, data, ran_on=_ran_on(image))
+
+
 def _run_studio_operation(db: Session, job: models.AssetGenerationJob) -> models.AssetGenerationJob:
     """Remove the background of, or upscale, the job's source picture (a
     Studio result or a Cast picture), or save a frame of a Studio clip. No
@@ -3485,7 +3570,7 @@ def _run_studio_operation(db: Session, job: models.AssetGenerationJob) -> models
     uploaded video is checked before it is stored, in the API, and so is a
     frame of a clip with pictures of one: video_ops.checked_grab."""
     from ..providers import get_image_op
-    from . import image_ops, video_ops
+    from . import image_ops, picture_change, video_ops
     from . import model_registry as reg
 
     if job.operation == video_ops.OP:
@@ -3499,6 +3584,8 @@ def _run_studio_operation(db: Session, job: models.AssetGenerationJob) -> models
     if job.operation == video_ops.UPLOAD_OP:
         # Finished when it was uploaded; there is nothing to run again.
         raise ValueError("An uploaded video can't be made again; upload it again")
+    if job.operation == picture_change.OP:
+        return _run_picture_change(db, job)
     kind = image_ops.kind_for(job.operation)
     model = job.provider_model or reg.active_model(kind)
     provider = get_image_op(kind, model)

@@ -10,6 +10,7 @@ be read (mock mode, offline, a model OpenRouter doesn't describe)."""
 from __future__ import annotations
 
 import logging
+import math
 import re
 import threading
 import time
@@ -76,6 +77,26 @@ def best_image_settings(model: str, aspect_ratio: str = "16:9") -> dict:
     if params is None:
         return _builtin(model, aspect_ratio)
     return settings_from(params, aspect_ratio)
+
+
+def _ratio(text: str) -> float | None:
+    m = re.fullmatch(r"(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)", str(text))
+    return float(m[1]) / float(m[2]) if m and float(m[2]) else None
+
+
+def nearest_listed_aspect(model: str, width: int, height: int) -> str | None:
+    """The aspect ratio `model` lists that is nearest a picture of this size
+    (compared on a log scale, so 3:4 is as far from 1:1 as 4:3 is). None
+    when the size or the model's list isn't known: the caller keeps its own."""
+    if not width or not height or model.startswith(("sogni/", "runware/")):
+        return None
+    params = _fetch_parameters(model)
+    listed = [(v, _ratio(v)) for v in _values(params or {}, "aspect_ratio")]
+    listed = [(v, r) for v, r in listed if r]
+    if not listed:
+        return None
+    want = math.log(width / height)
+    return min(listed, key=lambda vr: abs(math.log(vr[1]) - want))[0]
 
 
 def settings_from(params: dict, aspect_ratio: str = "16:9") -> dict:

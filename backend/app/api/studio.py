@@ -29,6 +29,7 @@ from ..schemas.api import (
     StudioBulkMoveOut,
     StudioBulkSave,
     StudioBulkSaveOut,
+    StudioChangeRequest,
     StudioContinueInfo,
     StudioContinueRequest,
     StudioFolderIn,
@@ -139,14 +140,16 @@ def _check_first_frame(db: Session, output_kind: str, model: Optional[str],
         raise HTTPException(422, f"{resolved or 'This model'} can't start from a picture; pick another model")
 
 
-def _check_safety(prompt: str, negative: str, output_kind: str) -> None:
+def _check_safety(prompt: str, negative: str, output_kind: str, *, avoid_defaults: bool = True) -> None:
     """The safety check now, as the worker will run it (same avoid list,
-    so the worker's check is a cache hit): a refusal is a 422."""
+    so the worker's check is a cache hit): a refusal is a 422.
+    `avoid_defaults=False`: a job that is sent without the Settings avoid
+    list (a picture change) is checked without it too."""
     from ..services.minor_check import check_or_422
     from ..services.prompting import effective_negative
 
     kind = "image" if output_kind == "image" else "video"
-    check_or_422(prompt or "", effective_negative(kind, negative or ""), kind=kind)
+    check_or_422(prompt or "", effective_negative(kind, negative or "") if avoid_defaults else (negative or ""), kind=kind)
 
 
 def _create_jobs(db: Session, body: StudioRequest, output_kind: str, count: int, *,
@@ -758,6 +761,14 @@ def retry_job(job_id: int, response: Response, body: Optional[StudioRetryRequest
                 # A clip it joined was deleted since: it can't be made again.
                 raise HTTPException(409, f"{e.detail}, so these clips can't be joined again") from e
             raise
+    if src.operation == "edit":
+        # Changes the same picture again, with the same sentence unless the
+        # body has another; a model given replaces it.
+        if src.source_job_id is None and src.source_asset_id is None:
+            raise HTTPException(404, "The original picture was deleted")
+        return _beside(db, _queue_change(db, body.prompt if body.prompt is not None else src.prompt,
+                                         body.model or src.provider_model or None,
+                                         source_job_id=src.source_job_id, source_asset_id=src.source_asset_id), src)
     if src.operation:
         # Runs the same operation again on the same picture (the prompt,
         # avoid text and aspect don't apply); a model given replaces it.
@@ -966,6 +977,47 @@ def upscale_asset(asset_id: int, body: Optional[StudioUpscaleRequest] = Body(Non
     """A Cast (or ingredient) picture ×2 or ×4 larger, as a Studio job."""
     body = body or StudioUpscaleRequest()
     return _queue_operation(db, "upscale", body.model or None, body.factor, source_asset_id=asset_id)
+
+
+def _queue_change(db: Session, prompt: str, model: Optional[str], *, source_job_id: Optional[int] = None,
+                  source_asset_id: Optional[int] = None) -> StudioJobOut:
+    """Check and queue one "Change this" job: a new picture made from the
+    source and the sentence, beside the source."""
+    from ..services import image_ops, picture_change
+
+    try:
+        job = picture_change.new_job(db, prompt, model, source_job_id=source_job_id, source_asset_id=source_asset_id)
+    except image_ops.OpError as e:
+        raise HTTPException(e.status, e.message) from e
+    if not owner_exists(db, job.owner_kind, job.owner_id):
+        raise HTTPException(404, "owner not found")
+    budget_guard()  # before the check, which costs a little
+    # The sentence, and the whole request (the words the picture was made
+    # from, then the sentence): as the worker checks them, so its checks are
+    # cache hits.
+    _check_safety(job.prompt, "", "image", avoid_defaults=False)
+    whole = picture_change.whole_request(db, job)
+    if whole != job.prompt:
+        _check_safety(whole, "", "image", avoid_defaults=False)
+    _enqueue_jobs(db, [job])
+    out = _with_costs(db, [job])[0]
+    out.batch_ids = [job.id]
+    return out
+
+
+@router.post("/jobs/{job_id}/change", response_model=StudioJobOut, status_code=202,
+             dependencies=[Depends(rate_limit("generation"))])
+def change_job(job_id: int, body: StudioChangeRequest, db: Session = Depends(get_db)) -> StudioJobOut:
+    """A new job: this finished Studio picture, changed as `prompt` says."""
+    return _queue_change(db, body.prompt, body.model or None, source_job_id=job_id)
+
+
+@router.post("/assets/{asset_id}/change", response_model=StudioJobOut, status_code=202,
+             dependencies=[Depends(rate_limit("generation"))])
+def change_asset(asset_id: int, body: StudioChangeRequest, db: Session = Depends(get_db)) -> StudioJobOut:
+    """A Cast (or ingredient) picture, changed as `prompt` says; the result
+    is a Studio job owned by that cast member."""
+    return _queue_change(db, body.prompt, body.model or None, source_asset_id=asset_id)
 
 
 @router.get("/operations/estimate", response_model=ImageOpEstimateOut)

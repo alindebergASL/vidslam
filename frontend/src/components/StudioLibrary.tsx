@@ -20,7 +20,14 @@ import {
 
 /** A model in a Studio picker; price_text is the rough price in plain words ("" = unknown).
  *  with_pictures: the Sogni editor it runs as when it gets reference pictures. */
-export type ModelOption = { id: string; name: string; price_text?: string; with_pictures?: WithPictures | null };
+export type ModelOption = {
+  id: string;
+  name: string;
+  price_text?: string;
+  with_pictures?: WithPictures | null;
+  /** It can change a picture it is sent ("Change this"). */
+  takes_pictures?: boolean;
+};
 
 /** What reference pictures are for, as the server decides: a Cast
  *  character's picture (not its logo) keeps a likeness; anything else guides. */
@@ -72,6 +79,8 @@ export function liveReferenceIds(job: Pick<StudioJob, "reference_asset_ids" | "m
 export function jobPictures(
   job: Pick<StudioJob, "output_kind" | "operation" | "ref_intent" | "reference_asset_ids" | "missing_reference_ids">
 ): { intent: PictureIntent | null; count: number } {
+  // A changed picture ("Change this") is made from its original: that one picture guides it.
+  if (job.operation === "edit") return { intent: "guide", count: 1 };
   const intent = job.output_kind === "image" && !job.operation ? job.ref_intent ?? null : null;
   return { intent, count: intent ? liveReferenceIds(job).length : 0 };
 }
@@ -224,7 +233,9 @@ export function ModelPickerDialog({
       )}
       <p className="text-xs text-ink-400">
         {isOp
-          ? "Runs the same step again on the same picture with this model. The original stays."
+          ? job.operation === "edit"
+            ? "Changes the same picture again, the same way, with this model. The original stays."
+            : "Runs the same step again on the same picture with this model. The original stays."
           : `Makes a new ${kind} with the same prompt, avoid list, references and aspect. The original stays.`}
       </p>
       <div className="flex justify-end gap-2 pt-1">

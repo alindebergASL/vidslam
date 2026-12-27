@@ -199,8 +199,12 @@ def image_models(db: Session = Depends(get_db)) -> list[dict]:
     # A Sogni model given reference pictures runs on one of Sogni's editors:
     # `with_pictures` says which, so Studio can show and pick it.
     from ..providers import sogni
+    from ..services import picture_change
 
-    return [{**e, "with_pictures": sogni.with_pictures(e["id"])} if sogni.is_sogni(e["id"]) else e
+    # `takes_pictures`: it can change a picture it is sent (Studio's "Change this").
+    takers = picture_change.takers(e["id"] for e in entries)
+    return [{**e, "takes_pictures": e["id"] in takers,
+             **({"with_pictures": sogni.with_pictures(e["id"])} if sogni.is_sogni(e["id"]) else {})}
             for e in entries]
 
 

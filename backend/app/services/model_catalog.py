@@ -171,25 +171,30 @@ def _add_picture_prices(client: httpx.Client, base: str, entries: list[dict]) ->
     from ..providers.openrouter_image import merged_parameters
     from . import image_settings, prices
 
-    before = {e.get("id"): e.get("picture_price") for e in (reg.get_setting(CATALOG_KEY) or {}).get("entries") or []
+    before = {e.get("id"): (e.get("picture_price"), e.get("takes_pictures"))
+              for e in (reg.get_setting(CATALOG_KEY) or {}).get("entries") or []
               if e.get("kind") == "image" and e.get("provider") == "openrouter"}
     headers = _or_headers()
 
-    def price(mid: str) -> Optional[dict]:
+    def price(mid: str) -> tuple[Optional[dict], Optional[bool]]:
+        """(the price, whether it takes pictures sent along; None: unknown)"""
         try:
             r = client.get(f"{base}/images/models/{mid}/endpoints", headers=headers, timeout=15.0)
             r.raise_for_status()
             endpoints = r.json().get("endpoints") or []
-            return prices.openrouter_image_price(
-                endpoints, image_settings.settings_from(merged_parameters(endpoints)))
+            params = merged_parameters(endpoints)
+            return (prices.openrouter_image_price(endpoints, image_settings.settings_from(params)),
+                    "input_references" in params if endpoints else None)
         except Exception as e:  # noqa: BLE001 — a price is only shown, never needed
             log.info("picture price of %s unavailable: %s", mid, e)
-            return before.get(mid)
+            return before.get(mid, (None, None))
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        for e, found in zip(entries, pool.map(price, [e["id"] for e in entries]), strict=True):
+        for e, (found, takes) in zip(entries, pool.map(price, [e["id"] for e in entries]), strict=True):
             if found:
                 e["picture_price"] = found
+            if takes is not None:
+                e["takes_pictures"] = takes
 
 
 def _fetch_openrouter_videos(client: httpx.Client) -> list[dict]:

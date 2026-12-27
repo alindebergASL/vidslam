@@ -585,8 +585,10 @@ export type StudioJob = {
   /** "" = made from a prompt; else the picture operation that made it
    *  ("extract_frame": a frame saved from a clip or an uploaded video;
    *  "join_clips": finished clips played back to back, see options.job_ids;
-   *  "upload_video": a video uploaded from this device, kept as a clip). */
-  operation?: "" | ImageOp | "extract_frame" | "join_clips" | "upload_video";
+   *  "upload_video": a video uploaded from this device, kept as a clip;
+   *  "edit": "Change this", a new version of a picture made from the picture
+   *  and a sentence, its prompt). */
+  operation?: "" | ImageOp | "extract_frame" | "join_clips" | "upload_video" | "edit";
   /** The Studio picture (or, for a saved frame, the clip) an operation ran on ("from #12"). */
   source_job_id?: number | null;
   /** The Cast/ingredient picture an operation ran on. */
@@ -2492,9 +2494,17 @@ export const api = {
     "/api/providers/openrouter/video-models"
   ),
   imageModels: () =>
-    req<{ id: string; name: string; description: string; price_text?: string; with_pictures?: WithPictures | null }[]>(
-      "/api/providers/openrouter/image-models"
-    ),
+    req<
+      {
+        id: string;
+        name: string;
+        description: string;
+        price_text?: string;
+        with_pictures?: WithPictures | null;
+        /** It can change a picture it is sent ("Change this"). */
+        takes_pictures?: boolean;
+      }[]
+    >("/api/providers/openrouter/image-models"),
   voices: () => req<Voice[]>("/api/providers/elevenlabs/voices"),
   captionStyles: () => req<string[]>("/api/providers/caption-styles"),
   healthCheck: () =>
@@ -3068,6 +3078,12 @@ export const api = {
     const payload = op === "upscale" ? body : { model: body.model };
     return req<StudioJob>(`${base}/${path}`, { method: "POST", body: JSON.stringify(payload) });
   },
+  /** A new Studio job: the picture changed as `prompt` says ("make the coat red"). */
+  changePicture: (source: ImageOpSource, body: { prompt: string; model?: string }) =>
+    req<StudioJob>(
+      `${"jobId" in source ? `/api/studio/jobs/${source.jobId}` : `/api/studio/assets/${source.assetId}`}/change`,
+      { method: "POST", body: JSON.stringify(body) }
+    ),
   /** A new Studio picture: a frame of a finished Studio clip (free; usually finished at once). */
   frameToPicture: (jobId: number, at: FrameAt) =>
     req<StudioJob>(`/api/studio/jobs/${jobId}/frame-to-picture`, { method: "POST", body: JSON.stringify({ at }) }),
