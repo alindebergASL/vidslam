@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
@@ -1253,7 +1253,7 @@ function Studio() {
             tablet held sideways), where it scrolls away with them and the results get the room. */}
         <header
           ref={headRef}
-          className="-mx-3 sm:-mx-6 mb-3 z-30 bg-ink-950 border-b border-ink-800 px-3 sm:px-6 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 [@media(min-height:701px)]:sticky [@media(min-height:701px)]:top-0"
+          className="-mx-3 sm:-mx-6 mb-3 z-20 bg-ink-950 border-b border-ink-800 px-3 sm:px-6 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 [@media(min-height:701px)]:sticky [@media(min-height:701px)]:top-0"
         >
           <h1 className="text-xl sm:text-2xl leading-7 sm:leading-7 font-semibold tracking-tight shrink-0">Studio</h1>
           <div
@@ -1415,7 +1415,7 @@ function Studio() {
         )}
 
         {selectMode && showResults && (
-          <div className="sticky top-0 [@media(min-height:701px)]:top-[calc(var(--studio-head-h,0px)+0.25rem)] z-20 mb-3 card flex flex-wrap items-center gap-2 p-2 text-xs">
+          <div className="sticky top-0 [@media(min-height:701px)]:top-[var(--studio-head-h,0px)] z-20 mb-3 card flex flex-wrap items-center gap-2 p-2 text-xs">
             <span className="font-medium px-1" aria-live="polite">
               {checked.length} selected
             </span>
@@ -1977,6 +1977,9 @@ function TileCard({
     <div
       className={clsx(
         "group relative rounded-lg overflow-hidden bg-ink-800 border transition",
+        // A tile reached with the keyboard comes to rest below the pinned header, not under it.
+        // (Scroll padding on the list would pull the page to the top whenever a header button gets focus.)
+        "[@media(min-height:701px)]:[&_a]:scroll-mt-[var(--studio-head-h,0px)] [@media(min-height:701px)]:[&_button]:scroll-mt-[var(--studio-head-h,0px)]",
         small ? "aspect-square" : "aspect-9/16",
         selected || (selectMode && checked) ? "border-accent" : "border-ink-800 hover:border-ink-600",
         selectMode && "cursor-pointer"
@@ -2279,9 +2282,12 @@ function PromptBar({
   // On any screen the bar folds to one line once the results are scrolled,
   // and opens again when it is touched: the results get the room.
   const [folded, setFolded] = useState(false);
+  // A short screen (the same 700 px as the header's rule) starts with it folded,
+  // before the first paint.
+  useLayoutEffect(() => {
+    if (window.matchMedia("(max-height: 700px)").matches) setFolded(true);
+  }, []);
   useEffect(() => {
-    // A short screen (a phone or tablet held sideways) starts with it folded.
-    if (window.innerHeight < 800) setFolded(true);
     const list = document.querySelector<HTMLElement>("[data-studio-results]");
     if (!list) return;
     // Never below 0: Safari's elastic pull at the top reports negative positions.
