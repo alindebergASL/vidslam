@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
@@ -74,6 +74,16 @@ import {
   VideoModelOption,
 } from "@/lib/api";
 import { byDay } from "@/lib/days";
+import {
+  byName,
+  GROUPS,
+  remember,
+  remembered,
+  stackKey,
+  stacks,
+  type GroupBy,
+  type TileSize,
+} from "@/lib/studioLayout";
 import { usePoll } from "@/lib/usePoll";
 import { useActivity, useEvents } from "@/components/NotificationsProvider";
 
@@ -232,6 +242,29 @@ function Studio() {
   const [moving, setMoving] = useState<number[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  // How the results are laid out; kept on this device.
+  const [tileSize, setTileSize] = useState<TileSize>("large");
+  const [groupBy, setGroupBy] = useState<GroupBy>("day");
+  useEffect(() => {
+    setTileSize(remembered<TileSize>("studio.tiles", ["large", "small"], "large"));
+    setGroupBy(remembered<GroupBy>("studio.group", GROUPS.map((g) => g.id), "day"));
+  }, []);
+  // The header's height, for what sticks below it (the select bar).
+  const headRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = headRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const root = document.documentElement;
+    const ro = new ResizeObserver(() => root.style.setProperty("--studio-head-h", `${el.offsetHeight}px`));
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      root.style.removeProperty("--studio-head-h");
+    };
+  }, []);
+  // The stacks of versions that are open (by their heading and what was asked for,
+  // so one stays open when a new version lands in it).
+  const [openStacks, setOpenStacks] = useState<string[]>([]);
   // Multi-select.
   const [selectMode, setSelectMode] = useState(false);
   const [checked, setChecked] = useState<number[]>([]);
@@ -794,7 +827,36 @@ function Studio() {
   // For handlers that finish after the viewer closed.
   const viewKeyRef = useRef(viewKey);
   viewKeyRef.current = viewKey;
-  const viewItems = useMemo(() => tiles.filter((t) => t.imageUrl || t.videoUrl), [tiles]);
+  // The results under their headings.
+  const today = new Date().toDateString();
+  const sections = useMemo<{ key: string; title: string; items: Tile[] }[]>(() => {
+    if (groupBy === "who")
+      return byName(
+        jobTiles,
+        (t) => {
+          const who = t.job ? jobFor(t.job) : NOBODY;
+          const name = who === NOBODY ? "" : ownerName(who, avatars, ingredients);
+          return name ? { key: who, name } : null;
+        },
+        "Not assigned"
+      ).map((g) => ({ key: `who-${g.key}`, title: g.name, items: g.items }));
+    if (groupBy === "folder")
+      return byName(
+        jobTiles,
+        (t) => {
+          const f = folders?.folders.find((x) => x.id === t.job?.folder_id);
+          return f ? { key: String(f.id), name: f.name } : null;
+        },
+        "Not in a folder"
+      ).map((g) => ({ key: `folder-${g.key}`, title: g.name, items: g.items }));
+    // `today` (this device's date): after midnight "Today" is another day.
+    return byDay(jobTiles, (t) => t.job?.created_at, new Date(today)).map((g) => ({ key: `day-${g.day}`, title: g.day, items: g.items }));
+  }, [jobTiles, groupBy, avatars, ingredients, folders, today]);
+  // The viewer steps through the results in the order they are shown.
+  const viewItems = useMemo(
+    () => [...sections.flatMap((g) => g.items), ...assetTiles].filter((t) => t.imageUrl || t.videoUrl),
+    [sections, assetTiles]
+  );
 
   const toggleRef = (assetId: number) => {
     setSelectedRefs((cur) =>
@@ -1108,10 +1170,12 @@ function Studio() {
     router.push(`/projects/new?${params.toString()}`);
   };
 
-  const renderTile = (t: Tile) => (
+  const renderTile = (t: Tile, stack?: StackInfo) => (
     <TileCard
       key={t.key}
       tile={t}
+      small={tileSize === "small"}
+      stack={stack}
       selected={t.assetId ? selectedRefs.includes(t.assetId) : false}
       selectMode={selectMode && t.kind === "job"}
       checked={t.jobId ? checked.includes(t.jobId) : false}
@@ -1148,7 +1212,29 @@ function Studio() {
     />
   );
 
-  const gridCls = "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3";
+  const gridCls =
+    tileSize === "small"
+      ? // As many as fit, whatever the screen: a folded phone, a tablet, a laptop.
+        "grid grid-cols-[repeat(auto-fill,minmax(6rem,1fr))] gap-2"
+      : "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3";
+
+  // Versions of one request show as one tile until opened. While selecting,
+  // every result shows, so nothing is picked unseen.
+  const renderStacked = (section: string, items: Tile[]) => {
+    const keyOf = (t: Tile) => stackKey(t.job, t.job ? jobFor(t.job) : "");
+    return (selectMode ? items.map((t) => [t]) : stacks(items, keyOf)).flatMap((stack) => {
+      if (stack.length === 1) return [renderTile(stack[0])];
+      const id = `${section}|${keyOf(stack[0])}`;
+      const open = openStacks.includes(id);
+      const info: StackInfo = {
+        count: stack.length,
+        open,
+        onToggle: () => setOpenStacks((cur) => (open ? cur.filter((k) => k !== id) : [...cur, id])),
+      };
+      // The newest is on top, and the badge stays on it when the stack opens.
+      return open ? stack.map((t, i) => renderTile(t, i === 0 ? info : undefined)) : [renderTile(stack[0], info)];
+    });
+  };
 
   const moreButton = showResults && hasMore && (
     <div className="flex justify-center py-4">
@@ -1160,68 +1246,79 @@ function Studio() {
 
   return (
     <div className="flex flex-col h-screen">
-      {/* On a phone the title, the subtitle and the buttons each take their own line. */}
-      <header className="border-b border-ink-800 px-3 sm:px-6 py-4 flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h1 className="text-xl sm:text-2xl leading-7 sm:leading-7 font-semibold tracking-tight shrink-0">Studio</h1>
-        <span className="text-xs text-ink-400 min-w-0 basis-full sm:basis-auto sm:flex-1 sm:ml-2">
-          Make pictures and clips, and save the good ones to your cast.
-        </span>
-        <div className="flex basis-full flex-wrap gap-2 sm:ml-auto sm:basis-auto sm:shrink-0">
-          <button
-            type="button"
-            className="btn-ghost text-xs whitespace-nowrap px-3 sm:px-4"
-            onClick={() => setUploadingVideo(true)}
-            title="Add a video from this device as a clip you can continue or join (its safety check costs a fraction of a cent)"
-          >
-            Upload a video…
-          </button>
-          <button
-            type="button"
-            className="btn-ghost text-xs whitespace-nowrap px-3 sm:px-4"
-            onClick={() => setFraming(true)}
-            title="Save a frame of a video from this device as a picture (its safety check costs a fraction of a cent)"
-          >
-            Frame from a video…
-          </button>
-        </div>
-      </header>
-
-      <div className="px-3 sm:px-6 pt-4 flex flex-wrap gap-2">
-        {VIEWS.map((v) => (
-          <button
-            key={v.id}
-            onClick={() => setView(v.id)}
-            aria-pressed={view === v.id}
-            className={clsx("chip", view === v.id && "chip-active")}
-          >
-            {v.label}
-          </button>
-        ))}
-      </div>
-
       {/* The bottom padding follows the prompt bar's real height (it grows with the prompt), so the last row of tiles stays visible above it. */}
-      <div data-studio-results="" className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 pb-[calc(var(--studio-bar-h,10rem)+1rem)]">
+      <div data-studio-results="" className="flex-1 overflow-y-auto px-3 sm:px-6 pb-[calc(var(--studio-bar-h,10rem)+1rem)]">
+        {/* One row where there is room: the title, what to list, and adding from a video.
+            It stays at the top while the results scroll, except on a short screen (a phone, or a
+            tablet held sideways), where it scrolls away with them and the results get the room. */}
+        <header
+          ref={headRef}
+          className="-mx-3 sm:-mx-6 mb-3 z-20 bg-ink-950 border-b border-ink-800 px-3 sm:px-6 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 [@media(min-height:701px)]:sticky [@media(min-height:701px)]:top-0"
+        >
+          <h1 className="text-xl sm:text-2xl leading-7 sm:leading-7 font-semibold tracking-tight shrink-0">Studio</h1>
+          <div
+            className="order-last basis-full lg:order-none lg:basis-auto flex gap-2 overflow-x-auto max-lg:-mx-3 max-lg:px-3 sm:max-lg:-mx-6 sm:max-lg:px-6 [scrollbar-width:none]"
+            role="group"
+            aria-label="What to list"
+          >
+            {VIEWS.map((v) => (
+              <button
+                key={v.id}
+                onClick={() => setView(v.id)}
+                aria-pressed={view === v.id}
+                className={clsx("chip shrink-0", view === v.id && "chip-active")}
+              >
+                {v.label}
+              </button>
+            ))}
+          </div>
+          <div className="ml-auto shrink-0">
+            <TileMenu
+              text="From a video ▾"
+              label="Add from a video on this device"
+              className="btn-ghost text-xs whitespace-nowrap px-3 sm:px-4"
+              items={[
+                {
+                  label: "Upload a video…",
+                  onSelect: () => setUploadingVideo(true),
+                  title:
+                    "Add a video from this device as a clip you can continue or join (its safety check costs a fraction of a cent)",
+                },
+                {
+                  label: "Frame from a video…",
+                  onSelect: () => setFraming(true),
+                  title: "Save a frame of a video from this device as a picture (its safety check costs a fraction of a cent)",
+                },
+              ]}
+            />
+          </div>
+        </header>
         {showResults && (
-          <div className="mb-3 flex flex-wrap items-center gap-2" role="toolbar" aria-label="Studio results">
+          <div
+            // On a narrow screen Select sits beside the search box, where it is always in reach.
+            className="mb-3 flex flex-wrap items-center gap-2 max-sm:*:order-3"
+            role="toolbar"
+            aria-label="Studio results"
+          >
             <input
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search prompts and labels"
               aria-label="Search Studio results"
-              className="input text-sm py-1.5 w-full sm:w-64"
+              className="input text-sm py-1.5 flex-1 min-w-32 max-sm:order-1! sm:min-w-40 sm:max-w-64"
             />
             <button
               onClick={() => setFavorites((on) => !on)}
               aria-pressed={favorites}
               className={clsx("chip text-xs", favorites && "chip-active")}
             >
-              ★ Favorites
+              ★<span className="max-sm:sr-only"> Favorites</span>
             </button>
             <select
               value={ownerFilter}
               onChange={(e) => setOwnerFilter(e.target.value)}
-              className="chip text-xs bg-ink-800 max-w-[180px] truncate"
+              className="chip text-xs bg-ink-800 max-w-[110px] sm:max-w-[180px] truncate"
               aria-label="Filter by who it is for"
             >
               <option value="">For: anyone</option>
@@ -1243,7 +1340,36 @@ function Studio() {
                 </optgroup>
               )}
             </select>
-            <div className="flex flex-wrap gap-2 sm:ml-auto">
+            <select
+              value={groupBy}
+              onChange={(e) => {
+                const g = e.target.value as GroupBy;
+                setGroupBy(g);
+                remember("studio.group", g);
+              }}
+              className="chip text-xs bg-ink-800"
+              aria-label="Group the results"
+              title="Which headings the results go under"
+            >
+              {GROUPS.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.label}
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={() => {
+                const next: TileSize = tileSize === "small" ? "large" : "small";
+                setTileSize(next);
+                remember("studio.tiles", next);
+              }}
+              aria-pressed={tileSize === "small"}
+              className={clsx("chip text-xs", tileSize === "small" && "chip-active")}
+              title={tileSize === "small" ? "Showing more, smaller. Tap for large tiles." : "Show more results at once, smaller"}
+            >
+              Small tiles
+            </button>
+            <div className="flex flex-wrap gap-2 max-sm:order-2! sm:ml-auto">
               {lastSheet && sheetReady && (
                 <button
                   onClick={selectSheet}
@@ -1289,7 +1415,7 @@ function Studio() {
         )}
 
         {selectMode && showResults && (
-          <div className="sticky top-0 z-20 mb-3 card flex flex-wrap items-center gap-2 p-2 text-xs">
+          <div className="sticky top-0 [@media(min-height:701px)]:top-[var(--studio-head-h,0px)] z-20 mb-3 card flex flex-wrap items-center gap-2 p-2 text-xs">
             <span className="font-medium px-1" aria-live="polite">
               {checked.length} selected
             </span>
@@ -1398,11 +1524,11 @@ function Studio() {
           )
         ) : (
           <>
-            {byDay(jobTiles, (t) => t.job?.created_at, new Date()).map(({ day, items }) => {
+            {sections.map(({ key: sectionKey, title: day, items }) => {
               const ids = items.map((t) => t.jobId!);
               const all = ids.every((id) => checked.includes(id));
               return (
-                <section key={items[0].key} className="mb-5">
+                <section key={sectionKey} className={tileSize === "small" ? "mb-3" : "mb-5"}>
                   <div className="mb-2 flex items-center gap-3">
                     <h2 className="text-sm font-medium text-ink-200">{day}</h2>
                     {selectMode && (
@@ -1413,16 +1539,16 @@ function Studio() {
                           setChecked((cur) => (all ? cur.filter((id) => !ids.includes(id)) : Array.from(new Set([...cur, ...ids]))))
                         }
                       >
-                        {all ? "Unselect day" : "Select day"}
+                        {groupBy === "day" ? (all ? "Unselect day" : "Select day") : all ? "Unselect these" : "Select these"}
                       </button>
                     )}
                   </div>
-                  <div className={gridCls}>{items.map(renderTile)}</div>
+                  <div className={gridCls}>{renderStacked(sectionKey, items)}</div>
                 </section>
               );
             })}
             {moreButton}
-            {assetTiles.length > 0 && <div className={gridCls}>{assetTiles.map(renderTile)}</div>}
+            {assetTiles.length > 0 && <div className={gridCls}>{assetTiles.map((t) => renderTile(t))}</div>}
           </>
         )}
         {/* A page with nothing to show here can still have older results. */}
@@ -1635,8 +1761,13 @@ function commonFolder(jobs: StudioJob[], ids: number[]): number | null | undefin
   return found.size === 1 ? [...found][0] : undefined;
 }
 
+/** A tile that stands for several versions of one request. */
+type StackInfo = { count: number; open: boolean; onToggle: () => void };
+
 function TileCard({
   tile,
+  small,
+  stack,
   selected,
   selectMode,
   checked,
@@ -1666,6 +1797,9 @@ function TileCard({
   retryPrice,
 }: {
   tile: Tile;
+  /** Small tiles: a square of the picture, without its words. */
+  small: boolean;
+  stack?: StackInfo;
   selected: boolean;
   selectMode: boolean;
   checked: boolean;
@@ -1842,7 +1976,11 @@ function TileCard({
   return (
     <div
       className={clsx(
-        "group relative aspect-9/16 rounded-lg overflow-hidden bg-ink-800 border transition",
+        "group relative rounded-lg overflow-hidden bg-ink-800 border transition",
+        // A tile reached with the keyboard comes to rest below the pinned header, not under it.
+        // (Scroll padding on the list would pull the page to the top whenever a header button gets focus.)
+        "[@media(min-height:701px)]:[&_a]:scroll-mt-[var(--studio-head-h,0px)] [@media(min-height:701px)]:[&_button]:scroll-mt-[var(--studio-head-h,0px)]",
+        small ? "aspect-square" : "aspect-9/16",
         selected || (selectMode && checked) ? "border-accent" : "border-ink-800 hover:border-ink-600",
         selectMode && "cursor-pointer"
       )}
@@ -1861,7 +1999,8 @@ function TileCard({
             const im = e.currentTarget;
             if (im.naturalWidth && im.naturalHeight) setWide(im.naturalWidth / im.naturalHeight > 0.62);
           }}
-          className={clsx("w-full h-full", contain ? "object-contain" : "object-cover", checker && "checker")}
+          // Small tiles keep the top of an upright picture, where faces are.
+          className={clsx("w-full h-full", contain && !small ? "object-contain" : "object-cover", small && "object-top", checker && "checker")}
         />
       )}
       {tile.videoUrl && (
@@ -1898,7 +2037,10 @@ function TileCard({
       {tile.videoUrl && (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/55 border border-white/30 text-white text-sm flex items-center justify-center transition md:group-hover:opacity-0"
+          className={clsx(
+            "pointer-events-none absolute rounded-full bg-black/55 border border-white/30 text-white flex items-center justify-center transition md:group-hover:opacity-0",
+            small ? "left-1.5 bottom-1.5 w-6 h-6 text-xs" : "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-10 h-10 text-sm"
+          )}
         >
           ▶
         </span>
@@ -1910,7 +2052,17 @@ function TileCard({
         </div>
       )}
 
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2 bg-linear-to-t from-black/85 to-transparent flex items-end gap-1">
+      {small && job?.favorite && (
+        <span className="pointer-events-none absolute right-1.5 bottom-1 text-sm text-yellow-300 drop-shadow" aria-label="Favorite">
+          ★
+        </span>
+      )}
+      <div
+        className={clsx(
+          "pointer-events-none absolute inset-x-0 bottom-0 p-2 bg-linear-to-t from-black/85 to-transparent flex items-end gap-1",
+          small && "hidden"
+        )}
+      >
         <div className="min-w-0 flex-1">
           <div className="text-xs text-white font-medium truncate">{tile.label}</div>
           <div className="text-xs text-ink-300 truncate">
@@ -1979,17 +2131,47 @@ function TileCard({
       {!selectMode && menu.length > 0 && (
         // One "⋯" button: on hover / focus with a mouse on wide screens, always
         // on touch screens and narrow windows.
-        <div className="absolute top-2 right-2">
+        <div className={clsx("absolute", small ? "top-1 right-1" : "top-2 right-2")}>
           <TileMenu
             items={menu}
             label={`Actions for ${tile.label}`}
-            className="transition md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 pointer-coarse:opacity-100"
+            className={clsx(
+              "transition md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 pointer-coarse:opacity-100",
+              small && "bg-black/35! border-transparent! pointer-coarse:w-9! pointer-coarse:h-9!"
+            )}
           />
         </div>
       )}
 
       {tile.kind === "job" && (
-        <div className="absolute top-2 left-2 flex flex-col items-start gap-1 max-w-[60%] pointer-events-none">
+        <div
+          className={clsx(
+            "absolute flex flex-col items-start gap-1 pointer-events-none",
+            small ? "top-1 left-1 max-w-[calc(100%-3.25rem)]" : "top-2 left-2 max-w-[60%]"
+          )}
+        >
+          {stack && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                stack.onToggle();
+              }}
+              aria-expanded={stack.open}
+              aria-label={
+                stack.open
+                  ? `Show the ${stack.count} versions of ${tile.label} as one tile`
+                  : `Show all ${stack.count} versions of ${tile.label}`
+              }
+              title={stack.open ? "Show these versions as one tile again" : `${stack.count} versions made from the same words. Tap to see them all.`}
+              className={clsx(
+                "pointer-events-auto chip text-xs py-0.5 bg-ink-900/85 hover:text-white pointer-coarse:min-h-9",
+                stack.open && "chip-active"
+              )}
+            >
+              {small ? `×${stack.count}${stack.open ? " ✕" : ""}` : `${stack.count} versions${stack.open ? " ✕" : ""}`}
+            </button>
+          )}
           {tile.status && tile.status !== "completed" && (
             <div
               className={clsx(
@@ -2001,12 +2183,12 @@ function TileCard({
               {statusText}
             </div>
           )}
-          {job?.label && (
+          {job?.label && !small && (
             <div className="chip text-xs py-0.5 bg-ink-900/85 truncate max-w-full" title={job.label}>
               {job.label}
             </div>
           )}
-          {job?.options?.join_note && !selectMode && (
+          {job?.options?.join_note && !selectMode && !small && (
             <div
               className="chip text-xs py-0.5 bg-ink-900/85 text-amber-200 truncate max-w-full"
               title={job.options.join_note}
@@ -2014,7 +2196,7 @@ function TileCard({
               {job.options.join_note}
             </div>
           )}
-          {ranOn && !selectMode && (
+          {ranOn && !selectMode && !small && (
             <div
               className="chip text-xs py-0.5 bg-ink-900/85 truncate max-w-full"
               title={`Picked ${job?.provider_model}. With the reference pictures, Sogni ${
@@ -2024,7 +2206,7 @@ function TileCard({
               {ranOn}
             </div>
           )}
-          {fromText && !selectMode && (
+          {fromText && !selectMode && !small && (
             <button
               type="button"
               onClick={onOpenSource}
@@ -2097,6 +2279,27 @@ function PromptBar({
   const [optionsOpen, setOptionsOpen] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  // On any screen the bar folds to one line once the results are scrolled,
+  // and opens again when it is touched: the results get the room.
+  const [folded, setFolded] = useState(false);
+  // A short screen (the same 700 px as the header's rule) starts with it folded,
+  // before the first paint.
+  useLayoutEffect(() => {
+    if (window.matchMedia("(max-height: 700px)").matches) setFolded(true);
+  }, []);
+  useEffect(() => {
+    const list = document.querySelector<HTMLElement>("[data-studio-results]");
+    if (!list) return;
+    // Never below 0: Safari's elastic pull at the top reports negative positions.
+    let from = Math.max(0, list.scrollTop);
+    const onScroll = () => {
+      const now = Math.max(0, list.scrollTop);
+      if (now < from) from = now; // scrolling back up never folds it
+      if (now - from > 48 && !barRef.current?.contains(document.activeElement)) setFolded(true);
+    };
+    list.addEventListener("scroll", onScroll, { passive: true });
+    return () => list.removeEventListener("scroll", onScroll);
+  }, []);
   // A model to select once the list for the (possibly new) output kind is
   // in place; otherwise switching kinds resets to that kind's first model.
   const wantModel = useRef<string | null>(null);
@@ -2167,6 +2370,7 @@ function PromptBar({
     } else if (p.model && currentModels.some((m) => m.id === p.model)) {
       setModel(p.model);
     }
+    setFolded(false);
     barRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     promptRef.current?.focus();
   };
@@ -2289,13 +2493,20 @@ function PromptBar({
 
   const inUse = Boolean(prompt.trim() || avoid.trim()) || startsFromPicture || uploadOpen || moreOpen;
   const small = !inUse && !optionsOpen;
+  // Folded: only the words and Generate show. Never while it holds something.
+  const tucked = folded && !inUse && selectedRefs.length === 0;
 
   return (
     <div
       ref={barRef}
+      data-folded={tucked || undefined}
+      // Opens on a finished tap or on focus, never while the finger is still down:
+      // the row would move under it.
+      onFocusCapture={() => setFolded(false)}
+      onClickCapture={() => setFolded(false)}
       className="fixed bottom-0 left-0 md:left-56 right-0 z-10 bg-ink-900/95 border-t border-ink-800 backdrop-blur-sm"
     >
-      <div className="max-w-5xl mx-auto px-3 sm:px-6 py-3">
+      <div className={clsx("max-w-5xl mx-auto px-3 sm:px-6", tucked ? "py-1.5" : "py-3")}>
         {selectedRefs.length > 0 && (
           <div className="mb-2 flex flex-wrap gap-1.5 text-xs text-ink-300">
             <span>References:</span>
@@ -2405,7 +2616,7 @@ function PromptBar({
           >
             {outputKind === "image" ? "Image" : "Video"}
           </button>
-          {!inUse && (
+          {!inUse && !tucked && (
             <button
               type="button"
               onClick={() => setOptionsOpen((v) => !v)}
@@ -2416,7 +2627,7 @@ function PromptBar({
               Options
             </button>
           )}
-          <div id="studio-options" className={clsx("contents", small && "max-sm:hidden")}>
+          <div id="studio-options" className={clsx(tucked ? "hidden" : "contents", small && "max-sm:hidden")}>
           {outputKind === "video_clip" && (
             <select
               value={clipSeconds}
@@ -2552,7 +2763,11 @@ function PromptBar({
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="What do you want to create?"
-            className="flex-1 min-w-0 basis-full order-first bg-transparent outline-hidden text-sm leading-5 px-2 py-2"
+            className={clsx(
+              "flex-1 min-w-0 bg-transparent outline-hidden text-sm leading-5 px-2 py-2",
+              // Folded, the words share the one line with the buttons.
+              !tucked && "basis-full order-first"
+            )}
             onKeyDown={(e) => {
               // Enter makes it, Shift+Enter adds a line. While an input method is still
               // composing a word (Japanese, Chinese, Korean…), Enter picks the word instead.
@@ -2563,7 +2778,7 @@ function PromptBar({
             }}
           />
           <EnhanceButton
-            className={clsx("contents", small && "max-sm:hidden")}
+            className={clsx(tucked ? "hidden" : "contents", small && "max-sm:hidden")}
             text={prompt}
             kind={isImage ? "image" : "video"}
             model={model || null}
