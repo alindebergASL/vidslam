@@ -804,6 +804,15 @@ function DetailDrawer({
                   className={clsx("w-full h-full", a.mime_type === "image/png" ? "object-contain checker" : "object-cover")}
                   alt={slotLabel(kind, a.asset_type)}
                 />
+                {/* Over the picture: holding it on a phone reaches the full file, not the small copy. */}
+                <a
+                  href={api.publicAsset(a.public_token)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="absolute inset-0 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                  aria-label={`Open ${slotLabel(kind, a.asset_type)} image full size`}
+                  title="Open full size"
+                />
                 {a.asset_type === "hero" && (
                   <div className="absolute top-2 left-2 chip text-xs py-0.5">Main</div>
                 )}

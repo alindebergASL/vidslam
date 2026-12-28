@@ -59,6 +59,7 @@ def _make(path: Path) -> None:
     """Every size of the small copy of `path`. Raises when it can't be read."""
     out = _dir()
     out.mkdir(parents=True, exist_ok=True)
+    names = {size: thumb_path(path, size) for size in SHORT_SIDE}  # type: ignore[arg-type]
     frame: Optional[Path] = None
     try:
         source = path
@@ -81,7 +82,7 @@ def _make(path: Path) -> None:
                 if scale < 1.0:
                     img = img.resize((max(round(img.width * scale), 1), max(round(img.height * scale), 1)),
                                      Image.LANCZOS)
-                dst = thumb_path(path, size)  # type: ignore[arg-type]
+                dst = names[size]
                 tmp = dst.with_name(f".{uuid.uuid4().hex}.tmp")
                 try:
                     img.save(tmp, format="WEBP", quality=80, method=2,
@@ -89,6 +90,9 @@ def _make(path: Path) -> None:
                     tmp.replace(dst)
                 finally:
                     tmp.unlink(missing_ok=True)
+            if not path.exists():  # deleted meanwhile (see delete): its copies go too
+                for dst in names.values():
+                    dst.unlink(missing_ok=True)
         finally:
             img.close()
     finally:
@@ -104,7 +108,7 @@ def thumbnail(path: Path, size: Size) -> Optional[Path]:
         out = thumb_path(path, size)
         if out.exists():
             return out
-        if path.suffix.lower() not in _PICTURES | _VIDEOS or _failed(path).exists() or not _waiting.acquire(blocking=False):
+        if path.suffix.lower() not in _PICTURES | _VIDEOS or _given_up(path) or not _waiting.acquire(blocking=False):
             return None
     except OSError:
         return None
@@ -118,15 +122,15 @@ def thumbnail(path: Path, size: Size) -> Optional[Path]:
         finally:
             _slot.release()
     except Exception as e:  # noqa: BLE001 — a small copy is only for show
-        log.info("no small copy of %s: %s", path.name, str(e)[:200])
+        _note_failure(path, e)
         return None
     finally:
         _waiting.release()
 
 
-def response(path: Path, size: Size, *, clip: bool) -> Response:
+def response(path: Path, size: Size, *, clip: bool, media_type: Optional[str] = None) -> Response:
     """A page's small copy. When there is none right now: the stored picture
-    itself, or for a clip a 503 (the page shows the clip); neither is kept
+    itself (of `media_type`), or for a clip a 503 (the page shows the clip); neither is kept
     by the browser, so the next look asks again."""
     small = thumbnail(path, size)
     if small is not None:
@@ -134,39 +138,87 @@ def response(path: Path, size: Size, *, clip: bool) -> Response:
         return FileResponse(small, media_type="image/webp", headers={"Cache-Control": "private, max-age=604800"})
     if clip:
         raise HTTPException(503, "No still image of this clip yet", headers={"Cache-Control": "no-store"})
-    return FileResponse(path, headers={"Cache-Control": "no-store"})
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "no-store"})
 
 
-def drop(path: Path) -> None:
-    """Delete the small copies of `path` (call before the file itself is
-    deleted: their name needs its size and time)."""
-    for size in SHORT_SIDE:
+def delete(path: Path) -> None:
+    """Delete the stored file `path` and its small copies. The file goes
+    first: a copy being made right now then finds it gone and removes
+    itself (_make)."""
+    path = Path(path)
+    try:
+        # Their name needs the file's size and time: worked out while it is there.
+        copies = [thumb_path(path, size) for size in SHORT_SIDE]  # type: ignore[arg-type]
+        copies += [c.with_suffix(".failed") for c in copies]
+    except OSError:
+        copies = []
+    for p in [path, *copies]:
         try:
-            out = thumb_path(Path(path), size)  # type: ignore[arg-type]
-            out.unlink(missing_ok=True)
-            out.with_suffix(".failed").unlink(missing_ok=True)
+            p.unlink(missing_ok=True)
         except OSError:
             pass
 
 
+# A file that can't be read is left alone for a day; one that only couldn't
+# be right now (no time, memory or disk space) for a few minutes, so it
+# doesn't take the time of the others.
+FAILED_SECONDS = 24 * 3600.0
+RETRY_SECONDS = 600.0
+_later: dict[str, float] = {}
+
+
 def _failed(path: Path) -> Path:
-    """The empty file that says `path` can't be read: it isn't tried again."""
+    """The empty file that says `path` couldn't be read, as of its time."""
     return thumb_path(path, "s").with_suffix(".failed")
+
+
+def _given_up(path: Path) -> bool:
+    """Whether `path` isn't to be tried now."""
+    if time.monotonic() < _later.get(str(path), 0.0):
+        return True
+    try:
+        return time.time() - _failed(path).stat().st_mtime < FAILED_SECONDS
+    except FileNotFoundError:
+        return False
+
+
+def _note_failure(path: Path, e: Exception) -> None:
+    log.info("no small copy of %s: %s", path.name, str(e)[:200])
+    # An OSError with a number is the disk's; Pillow's own (a broken picture) have none.
+    if isinstance(e, (MemoryError, TimeoutError)) or (isinstance(e, OSError) and e.errno):
+        _later[str(path)] = time.monotonic() + RETRY_SECONDS
+        return
+    try:
+        marker = _failed(path)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    except OSError:
+        pass  # deleted meanwhile, or the disk is full
+
+
+# Files that were found to have every copy: not looked at again until the
+# next daily tidy (a stat or three for each file, each minute, adds up).
+_complete: set[str] = set()
 
 
 def fill(paths: Iterable[str], *, seconds: float) -> int:
     """Make the missing small copies of these files for up to `seconds`,
-    the first ones first. Returns how many files got theirs. One that can't
-    be made is passed over for good (an empty marker), not tried each time."""
+    the first ones first. Returns how many files got theirs."""
     until = time.monotonic() + seconds
     made = 0
     for p in paths:
+        if p in _complete:
+            continue
         if time.monotonic() >= until:
             break
         path = Path(p)
         try:
-            if (path.suffix.lower() not in _PICTURES | _VIDEOS or not path.exists() or not _missing(path)
-                    or _failed(path).exists()):
+            if path.suffix.lower() not in _PICTURES | _VIDEOS or not path.exists():
+                continue
+            if not _missing(path):
+                _complete.add(p)
+                continue
+            if _given_up(path):
                 continue
             with _slot:  # one at a time with what a page asks for
                 try:
@@ -174,12 +226,47 @@ def fill(paths: Iterable[str], *, seconds: float) -> int:
                         _make(path)
                         made += 1
                 except Exception as e:  # noqa: BLE001
-                    log.info("no small copy of %s: %s", path.name, str(e)[:200])
-                    _failed(path).parent.mkdir(parents=True, exist_ok=True)
-                    _failed(path).touch()
+                    _note_failure(path, e)
         except OSError:
             continue
     return made
+
+
+TIDY_SECONDS = 24 * 3600.0
+_LEFTOVER_SECONDS = 3600.0  # younger files may still be at work
+
+
+def tidy(paths: Iterable[str]) -> int:
+    """Once a day: delete the copies (and markers) of files that aren't
+    among `paths` any more, and what a restart left half made. Returns how
+    many files were deleted. One asked for again is made again."""
+    out = _dir()
+    stamp = out / ".tidied"
+    try:
+        if time.time() - stamp.stat().st_mtime < TIDY_SECONDS:
+            return 0
+    except OSError:
+        pass
+    if not out.is_dir():
+        return 0
+    _complete.clear()
+    known = {stamp.name}
+    for p in paths:
+        try:
+            known |= {thumb_path(Path(p), s).name for s in SHORT_SIDE}  # type: ignore[arg-type]
+            known.add(_failed(Path(p)).name)
+        except OSError:
+            continue
+    gone = 0
+    for f in out.iterdir():
+        try:
+            if f.name not in known and time.time() - f.stat().st_mtime > _LEFTOVER_SECONDS:
+                f.unlink(missing_ok=True)
+                gone += 1
+        except OSError:
+            continue
+    stamp.touch()
+    return gone
 
 
 FILL_SECONDS = 20.0  # of each minute, while there is something to make
@@ -192,6 +279,7 @@ def fill_stored(*, seconds: float = FILL_SECONDS) -> int:
     before there were any."""
     from .. import models
     from ..db import SessionLocal
+    from .previews import _flock
 
     Job, Asset = models.AssetGenerationJob, models.Asset
     db = SessionLocal()
@@ -202,7 +290,13 @@ def fill_stored(*, seconds: float = FILL_SECONDS) -> int:
                   .filter(Asset.mime_type.like("image/%")).order_by(Asset.id.desc())]
     finally:
         db.close()  # no connection is held while they are made
-    return fill(paths, seconds=seconds)
+    lock = _dir().parent / "thumbs.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with _flock(lock) as mine:
+        if not mine:
+            return 0  # another process of the app is at it
+        tidy(paths)
+        return fill(paths, seconds=seconds)
 
 
 def start_filling() -> bool:

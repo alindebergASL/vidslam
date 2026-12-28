@@ -168,9 +168,12 @@ export function StudioViewer({
   onNavigate,
   onClose,
   actions,
+  small,
 }: {
   items: ViewerItem[];
   openKey: string;
+  /** The size of small copy the tiles show: the browser has it already. */
+  small: "s" | "m";
   onNavigate: (key: string) => void;
   onClose: () => void;
   actions: ViewerActions;
@@ -283,15 +286,19 @@ export function StudioViewer({
   // Each result opens on its own; Compare is per result.
   useEffect(() => setCompare(false), [openKey]);
 
-  // Warm the neighbours so stepping through pictures is instant.
+  // Warm the neighbours so stepping through pictures is instant, once the
+  // open one is there: they would only slow it down.
+  const [shownKey, setShownKey] = useState("");
+  const shown = shownKey === openKey;
   useEffect(() => {
+    if (!shown) return;
     for (const n of [prev, next]) {
       if (n?.imageUrl) {
         const img = new Image();
         img.src = n.imageUrl;
       }
     }
-  }, [prev, next]);
+  }, [prev, next, shown]);
 
   if (!item) return null;
 
@@ -437,6 +444,7 @@ export function StudioViewer({
             onPause={(e) => setFrameTime(e.currentTarget.currentTime)}
             onSeeked={(e) => e.currentTarget.paused && setFrameTime(e.currentTarget.currentTime)}
             onPlay={() => setFrameTime(null)}
+            onLoadedData={() => setShownKey(item.key)}
             // #t=0.1: a frame shows on iPhones even before it plays.
             src={`${item.videoUrl}#t=0.1`}
             className="max-w-full max-h-full object-contain"
@@ -475,13 +483,37 @@ export function StudioViewer({
             ))}
           </div>
         ) : item.imageUrl ? (
-          <img
-            key={item.key}
-            src={item.imageUrl}
-            alt={item.label}
-            className={clsx("max-w-full max-h-full object-contain select-none", checker && "checker")}
-            draggable={false}
-          />
+          <>
+            {!shown && (
+              // Its small copy, as large as the picture will be, until that has loaded.
+              <img
+                key={`${item.key}-small`}
+                src={api.small(item.imageUrl, small)}
+                alt=""
+                aria-hidden="true"
+                data-small-copy
+                className="pointer-events-none absolute inset-0 m-auto w-[calc(100%-1rem)] sm:w-[calc(100%-8rem)] h-[calc(100%-1rem)] object-contain select-none"
+                style={{
+                  maxWidth: job?.result_width || item.asset?.width || undefined,
+                  maxHeight: job?.result_height || item.asset?.height || undefined,
+                }}
+                draggable={false}
+              />
+            )}
+            <img
+              key={item.key}
+              src={item.imageUrl}
+              alt={item.label}
+              onLoad={() => setShownKey(item.key)}
+              onError={() => setShownKey(item.key)}
+              className={clsx(
+                "max-w-full max-h-full object-contain select-none",
+                checker && "checker",
+                !shown && "opacity-0"
+              )}
+              draggable={false}
+            />
+          </>
         ) : (
           <span className="text-sm text-ink-400">Preview unavailable</span>
         )}

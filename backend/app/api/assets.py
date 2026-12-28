@@ -209,11 +209,7 @@ def delete_asset(asset_id: int, db: Session = Depends(get_db)) -> None:
         from ..services.storage import drop_reference_copy
 
         drop_reference_copy(Path(path))
-        thumbs.drop(Path(path))
-        try:
-            Path(path).unlink(missing_ok=True)
-        except OSError:
-            pass
+        thumbs.delete(Path(path))
 
 
 @router.get("/assets/{asset_id}/preview", dependencies=[auth_dep])
@@ -265,9 +261,9 @@ def public_asset(token: str, ref: bool = False, thumb: Optional[Literal["s", "m"
 
     # `?thumb=s` or `m`: a small copy, for the app's own pages.
     if thumb and (a.mime_type or "").startswith("image/") and Path(a.file_path).exists():
-        path = Path(a.file_path)
+        path, mime = Path(a.file_path), a.mime_type
         db.close()  # making one can wait for its turn: not with a connection
-        return thumbs.response(path, thumb, clip=False)
+        return thumbs.response(path, thumb, clip=False, media_type=mime)
 
     presigned = presigned_url_for(Path(a.file_path), content_type=a.mime_type)
     if presigned is not None:

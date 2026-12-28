@@ -433,7 +433,7 @@ def preview_job(job_id: int, ext: Optional[Literal["jpg", "png"]] = Query(None, 
     clip = j.output_kind != "image"
     db.close()  # a conversion can wait for its turn: not with a connection
     if thumb:
-        return thumbs.response(path, thumb, clip=clip)
+        return thumbs.response(path, thumb, clip=clip, media_type=mime)
     return picture_response(path, mime, ext)
 
 
@@ -557,11 +557,7 @@ def _remove_files(db: Session, paths: list[str]) -> None:
         if db.query(models.Asset).filter(models.Asset.file_path == p).first():
             continue
         drop_reference_copy(Path(p))
-        thumbs.drop(Path(p))
-        try:
-            Path(p).unlink(missing_ok=True)
-        except OSError:
-            pass
+        thumbs.delete(Path(p))
 
 
 @router.delete("/jobs/{job_id}", status_code=204)

@@ -1658,6 +1658,7 @@ function Studio() {
         <StudioViewer
           items={viewItems}
           openKey={viewKey}
+          small={tileSize === "small" ? "s" : "m"}
           onNavigate={setViewKey}
           onClose={() => setViewKey(null)}
           actions={{
@@ -1981,9 +1982,21 @@ function TileCard({
   const finished = tile.status === "completed" || tile.status === "saved";
   const videoRef = useRef<HTMLVideoElement>(null);
   // A small copy fills the tile. One that can't be had: the file itself.
-  const [noSmall, setNoSmall] = useState(false);
   const url = tile.imageUrl || tile.videoUrl;
-  const smallUrl = url && !noSmall ? api.small(url, small ? "s" : "m") : undefined;
+  const copyUrl = url ? api.small(url, small ? "s" : "m") : undefined;
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const noSmall = Boolean(copyUrl) && failedUrl === copyUrl;
+  const smallUrl = noSmall ? undefined : copyUrl;
+  // A clip's still may only not be there yet: asked for once more after a while.
+  useEffect(() => {
+    if (!noSmall || !copyUrl || !tile.videoUrl) return;
+    const later = setTimeout(() => {
+      const still = new Image();
+      still.onload = () => setFailedUrl(undefined);
+      still.src = copyUrl;
+    }, 60_000);
+    return () => clearTimeout(later);
+  }, [noSmall, copyUrl, tile.videoUrl]);
   // A clip is its still image; the clip itself is there only under a mouse, or without a still.
   const [hovered, setHovered] = useState(false);
   const plays = Boolean(tile.videoUrl) && (hovered || noSmall);
@@ -2163,7 +2176,7 @@ function TileCard({
       {url && (tile.imageUrl || smallUrl) && (
         <img
           src={smallUrl || url}
-          onError={() => setNoSmall(true)}
+          onError={() => setFailedUrl(copyUrl)}
           alt={tile.label}
           loading="lazy"
           decoding="async"
