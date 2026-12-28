@@ -152,6 +152,26 @@ def _check_safety(prompt: str, negative: str, output_kind: str, *, avoid_default
     check_or_422(prompt or "", effective_negative(kind, negative or "") if avoid_defaults else (negative or ""), kind=kind)
 
 
+def _check_start_picture(db: Session, row, model: Optional[str]) -> None:  # noqa: ANN001 — a StudioRequest or a job
+    """A clip that starts from a picture, chosen for it or the reference
+    picture its model opens on: the words behind the picture and the clip's
+    own, checked together as the worker does. 422 when refused."""
+    from ..services.picture_change import opening_assets
+    from ..services.pipeline import _asset_ids, check_start_picture
+    from ..services.prompting import effective_negative
+    from ..services.safety import UnsafeScriptError
+
+    chosen = row.first_frame_job_id is not None or row.first_frame_asset_id is not None
+    ids = row.reference_asset_ids if isinstance(row, StudioRequest) else row.reference_asset_ids_json
+    opens_on = [] if chosen else opening_assets(db, _video_model(db, model), "input_references", _asset_ids(ids))
+    if not chosen and not opens_on:
+        return
+    try:
+        check_start_picture(db, row, effective_negative("video", row.negative_prompt or ""), opens_on)
+    except UnsafeScriptError as e:
+        raise HTTPException(422, str(e)) from None
+
+
 def _create_jobs(db: Session, body: StudioRequest, output_kind: str, count: int, *,
                  options: Optional[dict] = None, place: Optional[dict] = None) -> StudioJobOut:
     """`count` separate jobs for one request (same prompt, refs, model and
@@ -166,6 +186,8 @@ def _create_jobs(db: Session, body: StudioRequest, output_kind: str, count: int,
     provider_gate.require_model("image" if output_kind == "image" else "video", body.model or None, db)
     _check_first_frame(db, output_kind, body.model or None, body.first_frame_job_id, body.first_frame_asset_id)
     _check_safety(body.prompt, body.negative_prompt, output_kind)
+    if output_kind == "video_clip":
+        _check_start_picture(db, body, body.model)
     place = place or {"folder_id": body.folder_id, **kept_with(body.owner_kind, body.owner_id)}
     jobs = _enqueue_jobs(db, [
         models.AssetGenerationJob(
@@ -492,11 +514,9 @@ def _tombstone(db: Session, j: models.AssetGenerationJob) -> list[str]:
     the files to clean up once committed: stale clip renders, and the job's
     own result (only removed when no asset still uses it)."""
     path = j.result_path
-    # Assets keep their file and just lose the provenance link; on Postgres
-    # the FK would otherwise refuse the job delete.
-    db.query(models.Asset).filter(models.Asset.generation_job_id == j.id).update(
-        {models.Asset.generation_job_id: None}, synchronize_session="fetch"
-    )
+    # Cast pictures saved from it keep their file, and the link to this row
+    # (it stays, hidden): the words they were made from are still read when
+    # one is changed or animated (picture_change.history).
     # SQLite hands a deleted max id to the next row, so a clip still being
     # rendered for this job would later fill whatever new job took the id.
     # Point it at id 0 (never used) so the completion handlers no-op; the
@@ -808,6 +828,8 @@ def retry_job(job_id: int, response: Response, body: Optional[StudioRetryRequest
         status="pending",
     )
     _check_safety(job.prompt, job.negative_prompt, job.output_kind)
+    if job.output_kind == "video_clip":
+        _check_start_picture(db, job, job.provider_model)
     _enqueue_jobs(db, [job])
     out = _with_costs(db, [job])[0]
     out.batch_ids = [job.id]
@@ -984,6 +1006,7 @@ def _queue_change(db: Session, prompt: str, model: Optional[str], *, source_job_
     """Check and queue one "Change this" job: a new picture made from the
     source and the sentence, beside the source."""
     from ..services import image_ops, picture_change
+    from ..services.safety import UnsafeScriptError
 
     try:
         job = picture_change.new_job(db, prompt, model, source_job_id=source_job_id, source_asset_id=source_asset_id)
@@ -996,9 +1019,10 @@ def _queue_change(db: Session, prompt: str, model: Optional[str], *, source_job_
     # from, then the sentence): as the worker checks them, so its checks are
     # cache hits.
     _check_safety(job.prompt, "", "image", avoid_defaults=False)
-    whole = picture_change.whole_request(db, job)
-    if whole != job.prompt:
-        _check_safety(whole, "", "image", avoid_defaults=False)
+    try:
+        picture_change.check_request(db, job, kind="image")
+    except UnsafeScriptError as e:
+        raise HTTPException(422, str(e)) from None
     _enqueue_jobs(db, [job])
     out = _with_costs(db, [job])[0]
     out.batch_ids = [job.id]

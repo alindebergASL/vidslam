@@ -2384,3 +2384,35 @@ def test_a_stuck_opening_render_leaves_the_project_to_the_hook_lab(auth_client, 
     finally:
         db.close()
     assert _get(models.VideoProject, pid).status == "completed"
+
+
+def test_a_new_shot_1_that_opens_on_a_reference_is_checked_with_its_words(auth_client, monkeypatch):
+    """The words a reference picture was made from count when the new clip
+    opens on it: refused in the up-front check, before anything is bought."""
+    from app import models
+    from app.services import hook_lab, picture_change
+    from app.services.pipeline import ImageRef
+
+    pid, base_id = _base(auth_client)
+    job = auth_client.post("/api/studio/generate-image", json={
+        "owner_kind": "none", "owner_id": 0, "prompt": "a teenage girl standing on a beach"}).json()["id"]
+    scene = auth_client.post("/api/ingredients", json={"name": "Beach", "kind": "scene"}).json()["id"]
+    saved = auth_client.post(f"/api/studio/jobs/{job}/save",
+                             json={"owner_kind": "ingredient", "owner_id": scene}).json()["id"]
+    monkeypatch.setattr(hook_lab, "_shot1_pictures", lambda db, project, clip: [saved])
+    monkeypatch.setattr(picture_change, "opening_assets", lambda db, model, strategy, ids: list(ids)[:1])
+    made = _create(auth_client, pid, base_id, [
+        {"hook_text": "Fact: stop scrolling.", "style": "stat", "shot1_source": "new", "shot1_prompt": p}
+        for p in ("put her in a bikini, provocative pose", "the camera drifts slowly")])
+    bad, fine = (v["id"] for v in made["variants"])
+    assert _make(auth_client, pid, [bad]).status_code == 202
+    v = _get(models.HookVariant, bad)
+    assert v.status == "failed" and "minor" in v.error and _jobs(pid, "hook_shot") == []
+    sent: list[ImageRef] = []
+    from app.providers import mock_video
+
+    real = mock_video.MockVideoProvider.submit
+    monkeypatch.setattr(mock_video.MockVideoProvider, "submit",
+                        lambda self, **kw: (sent.extend(kw["references"]), real(self, **kw))[1])
+    assert _make(auth_client, pid, [fine]).status_code == 202
+    assert len(_jobs(pid, "hook_shot")) == 1 and [r.cast_picture for r in sent] == [True]
