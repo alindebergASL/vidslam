@@ -240,7 +240,7 @@ def _check_shot_prompts(shots) -> None:  # noqa: ANN001 — VideoShot rows
 def _check_shot_pictures(db: Session, shots) -> None:  # noqa: ANN001 — VideoShot rows
     """409 when a shot that will be made can't start from its picture; 422
     when the words behind the picture and the shot's own are refused together."""
-    from ..services.pipeline import check_start_picture, picture_problem
+    from ..services.pipeline import check_shot_start, picture_problem
     from ..services.prompting import effective_negative
     from ..services.safety import UnsafeScriptError
 
@@ -248,10 +248,8 @@ def _check_shot_pictures(db: Session, shots) -> None:  # noqa: ANN001 — VideoS
     if problem:
         raise HTTPException(409, problem)
     for shot in shots:
-        if not shot.starts_from_picture:
-            continue
         try:
-            check_start_picture(db, shot, effective_negative("video", shot.negative_prompt or ""))
+            check_shot_start(db, shot.project, shot, effective_negative("video", shot.negative_prompt or ""))
         except UnsafeScriptError as e:
             raise HTTPException(422, f"Shot {shot.shot_order}: {e}") from None
 
