@@ -239,12 +239,16 @@ def test_a_source_nobody_noted_keeps_the_filter_on(auth_client, submits):  # noq
 # ---------- a reference picture the clip really opens on ----------
 
 
-def _only_from_a_picture(monkeypatch) -> None:
+def _caps(monkeypatch, **kw) -> None:
     from app import providers
     from app.providers.base import VideoCapabilities
 
     monkeypatch.setattr(providers, "video_capabilities",
-                        lambda m="": VideoCapabilities(durations=[5], first_frame=True, needs_first_frame=True))
+                        lambda m="": VideoCapabilities(durations=[5], first_frame=True, **kw))
+
+
+def _only_from_a_picture(monkeypatch) -> None:
+    _caps(monkeypatch, needs_first_frame=True)
 
 
 def test_which_reference_pictures_a_clip_opens_on(auth_client, monkeypatch):
@@ -258,7 +262,12 @@ def test_which_reference_pictures_a_clip_opens_on(auth_client, monkeypatch):
             return picture_change.opening_assets(db, "m", strategy, ids)
 
         assert opens("input_references", [a, b]) == [] and opens("frame_images", []) == []
+        _caps(monkeypatch, last_frame=True)
         assert opens("frame_images", [c, 999999, a, a, b]) == [c, a]  # its first and its last frame
+        _caps(monkeypatch, last_frame=False)
+        assert opens("frame_images", [c, a]) == [c]  # it can't end on a picture: the second isn't sent
+        _caps(monkeypatch, known=False)
+        assert opens("frame_images", [c, a]) == [c, a]  # not known: both count
         _only_from_a_picture(monkeypatch)
         assert opens("input_references", [999999, b, a]) == [b]
 
@@ -311,6 +320,70 @@ def test_a_shot_planned_to_open_on_its_references(auth_client, submits):  # noqa
     plan(CALM, "input_references")  # a loose reference: unchanged
     assert auth_client.post(url).status_code == 202
     assert submits[-1]["references"][0].cast_picture is False
+
+
+def test_the_reference_an_earlier_clip_opened_on_is_deleted(auth_client, monkeypatch):
+    """Its words are read as before the delete; the next reference is never
+    taken for it, and a delete nobody noted isn't "complete"."""
+    from app.db import SessionLocal
+    from app.models import Asset
+    from app.models import AssetGenerationJob as Job
+    from app.services import picture_change
+
+    aid, scene = _avatar(auth_client), _scene(auth_client)
+    teen = _save_to_scene(auth_client, _made(auth_client, aid, TEEN)["id"], scene)
+    woman = _save_to_scene(auth_client, _made(auth_client, aid, WOMAN)["id"], scene)
+    _only_from_a_picture(monkeypatch)
+    with SessionLocal() as db:
+        clips = [Job(owner_kind="none", owner_id=0, output_kind="video_clip", prompt=CALM, status="completed",
+                     provider_model="m", reference_asset_ids_json=ids) for ids in ([teen], [teen, woman], [woman, teen])]
+        db.add_all(clips)
+        db.commit()
+        ids = [c.id for c in clips]
+
+    def read() -> list:
+        with SessionLocal() as db:
+            return [picture_change.history(db, db.get(Job, i)) for i in ids]
+
+    before = read()
+    assert before == [([TEEN, CALM], True), ([TEEN, CALM], True), ([WOMAN, CALM], True)]
+    assert auth_client.delete(f"/api/assets/{teen}").status_code == 204
+    assert read() == before
+    # The same delete without the note, as before results were noted.
+    with SessionLocal() as db:
+        for i in ids:
+            db.get(Job, i).options_json = {}
+        db.commit()
+        assert db.get(Asset, teen) is None
+    assert read() == [([CALM], False), ([WOMAN, CALM], False), ([WOMAN, CALM], True)]
+
+
+def test_a_lip_synced_shot_is_not_checked_against_pictures_it_does_not_use(  # noqa: F811
+        auth_client, submits, monkeypatch):  # noqa: F811
+    from app import providers
+    from app.db import SessionLocal
+    from app.models import VideoProject, VideoShot
+    from app.services import pipeline
+    from app.services.safety import UnsafeScriptError
+
+    aid, scene = _avatar(auth_client), _scene(auth_client)
+    teen = _save_to_scene(auth_client, _made(auth_client, aid, TEEN)["id"], scene)
+    pid, _ = _planned(auth_client)
+    shot = _shot(auth_client, pid)
+    with SessionLocal() as db:
+        row = db.get(VideoShot, shot["id"])
+        row.shot_type, row.prompt = "talking_head", POSE
+        row.reference_strategy, row.reference_asset_ids_json = "frame_images", [teen]
+        db.commit()
+        project = db.get(VideoProject, pid)
+        assert pipeline._hero_portrait(db, project) is not None
+        with pytest.raises(UnsafeScriptError):  # no lip-sync model: it is made as an ordinary clip
+            pipeline.check_shot_start(db, project, row, "")
+        monkeypatch.setattr(providers, "get_avatar", lambda: object())
+        pipeline.check_shot_start(db, project, row, "")  # its lip-sync uses the portrait only
+        with pytest.raises(UnsafeScriptError):  # made as an ordinary clip after all
+            pipeline.submit_shot_clip(db, project, row)
+    assert submits == []
 
 
 # ---------- a long history ----------

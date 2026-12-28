@@ -127,20 +127,45 @@ def _behind_job(db: Session, job_id) -> _Behind:  # noqa: ANN001 — an id from 
 
 
 def opening_assets(db: Session, model: str, strategy: str, asset_ids: list[int]) -> list[int]:
-    """Which of a clip's reference pictures it really opens on (and, for
-    the second of frame pictures, ends on), as the video adapters send them:
-    the first two of a "frame_images" clip, and the first one on a model
-    that only works from a picture. The others are loose references, and so
-    are all of them on any other model. Pictures deleted since aren't sent."""
+    """Which of its reference pictures a clip about to be sent will really
+    open on (and, for the second of frame pictures, end on), as the video
+    adapters send them: the first of a "frame_images" clip, and the second
+    where the model can end on one; the first one on a model that only works
+    from a picture. The others are loose references, and so are all of them
+    on any other model. Pictures deleted since aren't sent. For a clip made
+    already: _opened_on."""
     from ..providers import video_capabilities
 
     if not asset_ids:
         return []
     there = {i for (i,) in db.query(models.Asset.id).filter(models.Asset.id.in_(asset_ids))}
     live = [i for i in dict.fromkeys(asset_ids) if i in there]
+    if not live:
+        return []
+    caps = video_capabilities(model)
     if strategy == "frame_images":
-        return live[:2]
-    return live[:1] if live and video_capabilities(model).needs_first_frame else []
+        return live[:2 if caps.last_frame or not caps.known else 1]
+    return live[:1] if caps.needs_first_frame else []
+
+
+def _opened_on(db: Session, clip: models.AssetGenerationJob) -> list[_Behind]:
+    """What is behind the reference picture a Studio clip made already
+    opened on: the first one it was sent, on a model that only works from a
+    picture. One deleted since still counts, as noted then. An id that is
+    neither there nor noted may have been the one: not known."""
+    from ..providers import video_capabilities
+    from .pipeline import _asset_ids
+
+    ids = _asset_ids(clip.reference_asset_ids_json)
+    if not ids or not video_capabilities(clip.provider_model or "").needs_first_frame:
+        return []
+    noted = (clip.options_json or {}).get(DELETED_SOURCES)
+    if (isinstance(noted, dict) and str(ids[0]) in noted) or db.get(models.Asset, ids[0]) is not None:
+        return [_behind_asset(db, ids[0], clip)]
+    # Gone without a note: before the clip was made (then the next one was
+    # sent) or after. Both are read, and the history isn't complete.
+    left = next((i for i in ids[1:] if db.get(models.Asset, i) is not None), None)
+    return [(None, False)] + ([_behind_asset(db, left, clip)] if left is not None else [])
 
 
 def _before(db: Session, step: models.AssetGenerationJob) -> list[_Behind]:
@@ -158,10 +183,7 @@ def _before(db: Session, step: models.AssetGenerationJob) -> list[_Behind]:
         out += [_behind_asset(db, int(i), step) for i in noted] if isinstance(noted, dict) and noted else [(None, False)]
     if step.output_kind == "video_clip" and not step.operation and not step.first_frame_job_id \
             and not step.first_frame_asset_id:
-        from .pipeline import _asset_ids
-
-        out += [_behind_asset(db, i, step) for i in opening_assets(
-            db, step.provider_model or "", "input_references", _asset_ids(step.reference_asset_ids_json))]
+        out += _opened_on(db, step)
     return out
 
 
