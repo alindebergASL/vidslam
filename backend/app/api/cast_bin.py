@@ -38,7 +38,8 @@ def _get(db: Session, bin_id: int) -> models.DeletedCast:
 
 def delete_member(db: Session, kind: str, ref_id: int) -> None:
     """DELETE /avatars/{id} and /ingredients/{id}: into the bin. Refused
-    while a video with it is being made (its clips are paid for)."""
+    while a video with it is being made, or a model or voice is trained from
+    its pictures or recordings (both are paid for)."""
     from .projects import refuse_while_busy
 
     owner = db.get(cast_bin.OWNERS[kind], ref_id)
@@ -51,6 +52,10 @@ def delete_member(db: Session, kind: str, ref_id: int) -> None:
         used_by |= {i for (i,) in db.query(Project.id).filter(Project.primary_avatar_id == ref_id)}
     for project in db.query(Project).filter(Project.id.in_(used_by)).order_by(Project.id):
         refuse_while_busy(db, project, f"The cast of “{project.title or 'a project'}”")
+    Model = models.CustomModel
+    if db.query(Model.id).filter(Model.owner_kind == kind, Model.owner_id == ref_id,
+                                 Model.status.in_(("pending", "training"))).first():
+        raise HTTPException(409, f"{owner.name} is being trained. Wait until that is done, or cancel the training.")
     cast_bin.delete(db, kind, owner)
 
 

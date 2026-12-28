@@ -198,6 +198,35 @@ def test_not_while_a_video_with_it_is_being_made(auth_client):
     assert c.get(f"/api/avatars/{a}").status_code == 200 and _bin(c) == []
 
 
+def test_not_while_a_model_is_trained_from_it(auth_client):
+    from app.db import SessionLocal
+    from app.models import CustomModel
+
+    c = auth_client
+    a, _ = _member(c)
+    with SessionLocal() as db:
+        db.add(CustomModel(id=70, name="Maya's voice", kind="voice_clone", owner_kind="avatar", owner_id=a,
+                           status="training"))
+        db.commit()
+    assert c.delete(f"/api/avatars/{a}").status_code == 409 and _bin(c) == []
+    with SessionLocal() as db:
+        db.get(CustomModel, 70).status = "completed"
+        db.commit()
+    assert c.delete(f"/api/avatars/{a}").status_code == 204
+
+
+def test_what_was_made_from_its_picture_is_linked_to_it_again(auth_client):
+    c = auth_client
+    a, pics = _member(c)
+    r = c.post(f"/api/studio/assets/{pics[0]['id']}/upscale", json={"factor": 2})
+    assert r.status_code < 300, r.text
+    job = r.json()["id"]
+    c.delete(f"/api/avatars/{a}")
+    assert c.get(f"/api/studio/jobs/{job}").json()["source_asset_id"] is None
+    c.post(f"/api/cast-bin/{_bin(c)[0]['id']}/restore")
+    assert c.get(f"/api/studio/jobs/{job}").json()["source_asset_id"] == pics[0]["id"]
+
+
 def test_the_adult_mark_does_not_come_back(auth_client, monkeypatch):
     from app.services import content_mode
 

@@ -65,6 +65,7 @@ def delete(db: Session, kind: str, owner: Any) -> models.DeletedCast:
                  if kind == "avatar" else []),
         "kept": [i for (i,) in db.query(Job.id).filter(kept_with == owner_id)],
         "saved": [[j, a] for j, a in db.query(Job.id, Job.result_asset_id).filter(Job.result_asset_id.in_(ids))],
+        "sources": [[j, a] for j, a in db.query(Job.id, Job.source_asset_id).filter(Job.source_asset_id.in_(ids))],
         "shots": [[s, a] for s, a in db.query(Shot.id, Shot.first_frame_asset_id)
                   .filter(Shot.first_frame_asset_id.in_(ids))],
     }
@@ -109,7 +110,7 @@ def restore(db: Session, gone: models.DeletedCast) -> None:
     db.add(_again(model, data["owner"]))
     db.flush()
     jobs = {j.id: j for j in studio_bin.lock_live(db, {
-        *links["made"], *links["kept"], *(j for j, _ in links["saved"]),
+        *links["made"], *links["kept"], *(j for j, _ in links["saved"]), *(j for j, _ in links["sources"]),
         *(a["generation_job_id"] for a in data["assets"] if a["generation_job_id"])}).values()}
     there = {i for (i,) in db.query(Job.id).filter(Job.id.in_([a["generation_job_id"] or 0 for a in data["assets"]]))}
     for a in data["assets"]:
@@ -129,6 +130,10 @@ def restore(db: Session, gone: models.DeletedCast) -> None:
     for job_id, asset_id in links["saved"]:
         if job_id in jobs and jobs[job_id].status == "completed" and jobs[job_id].result_asset_id is None:
             note([job_id], {"status": "saved", "result_asset_id": asset_id})
+    for job_id, asset_id in links["sources"]:
+        # What a change, a cutout or an upscale was made from (the delete cleared it).
+        if job_id in jobs and jobs[job_id].source_asset_id is None and jobs[job_id].source_job_id is None:
+            note([job_id], {"source_asset_id": asset_id})
     projects = {p.id: p for p in db.query(Project).filter(
         Project.id.in_([*links["primary"], *(m["project_id"] for m in links["projects"])]))}
     for m in links["projects"]:
