@@ -148,6 +148,21 @@ Asset.ingredient = relationship(  # type: ignore[attr-defined]
 )
 
 
+class DeletedCast(Base):
+    """A deleted character or ingredient that can still be put back: a copy
+    of its rows and of what pointed at it (services/cast_bin.py).
+    Migration 0018."""
+
+    __tablename__ = "deleted_cast"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20))  # avatar|ingredient
+    ref_id: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(String(120), default="")
+    data_json: Mapped[dict] = mapped_column(JSON)  # {owner, assets, links}
+    deleted_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
+
+
 # --- Projects ---
 
 

@@ -49,7 +49,7 @@ from ..schemas.api import (
     StudioSkipped,
     StudioUpscaleRequest,
 )
-from ..services import provider_gate, studio_bin, thumbs
+from ..services import cast_bin, provider_gate, studio_bin, thumbs
 from ..services.image_ops import NOBODY, beside, kept_with, live_folder, owner_exists
 from ..services.model_registry import LOCAL_PREFIX
 from ..services.pictures import picture_response
@@ -553,10 +553,11 @@ def _tombstone(db: Session, j: models.AssetGenerationJob) -> list[str]:
 
 
 def _remove_files(db: Session, paths: list[str]) -> None:
-    """After the commit: unlink each file no asset points at (assets saved
-    before saves made copies point at the job's own file)."""
+    """After the commit: unlink each file no asset points at, a recently
+    deleted one included (assets saved before saves made copies point at
+    the job's own file)."""
     for p in paths:
-        if db.query(models.Asset).filter(models.Asset.file_path == p).first():
+        if db.query(models.Asset).filter(models.Asset.file_path == p).first() or cast_bin.holds(db, p):
             continue
         drop_reference_copy(Path(p))
         thumbs.delete(Path(p))

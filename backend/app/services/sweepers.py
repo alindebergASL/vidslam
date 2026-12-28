@@ -347,6 +347,13 @@ def run_once(*, now: Optional[datetime] = None) -> dict:
             except Exception:  # noqa: BLE001
                 db.rollback()
                 log.exception("%s sweep failed", name)
+        try:
+            from . import cast_bin
+
+            result["deleted_cast_gone"] = cast_bin.purge(db, now)
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            log.exception("emptying the recently deleted cast failed")
         if time.monotonic() - _last_prune > 24 * 3600 or not _last_prune:
             try:
                 result["pruned_events"] = events.prune(db)

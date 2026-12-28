@@ -49,20 +49,7 @@ def update_ingredient(
 
 @router.delete("/ingredients/{ingredient_id}", status_code=204)
 def delete_ingredient(ingredient_id: int, db: Session = Depends(get_db)) -> None:
-    i = db.get(models.Ingredient, ingredient_id)
-    if i is None:
-        raise HTTPException(404, "ingredient not found")
-    # Drop any project cast members that reference this ingredient so projects
-    # don't keep a dangling reference after deletion.
-    db.query(models.ProjectCastMember).filter(
-        models.ProjectCastMember.member_kind == "ingredient",
-        models.ProjectCastMember.ingredient_id == ingredient_id,
-    ).delete(synchronize_session=False)
-    # Its pictures go with it: clips made from them remember they were no
-    # Cast pictures.
-    from ..services.pipeline import release_saved_results, remember_deleted_pictures
+    """Into Settings' "Recently deleted", with its pictures (api/cast_bin.py)."""
+    from .cast_bin import delete_member
 
-    remember_deleted_pictures(db, list(i.assets))
-    release_saved_results(db, [x.id for x in i.assets])
-    db.delete(i)
-    db.commit()
+    delete_member(db, "ingredient", ingredient_id)

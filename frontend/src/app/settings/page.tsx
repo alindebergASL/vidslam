@@ -14,6 +14,7 @@ import { ClipCheckPanel } from "@/components/ClipCheckPanel";
 import { ModelsPanel } from "@/components/ModelsPanel";
 import { PageHeader } from "@/components/PageHeader";
 import { PromptingPanel } from "@/components/PromptingPanel";
+import { RecentlyDeleted } from "@/components/RecentlyDeleted";
 import { SecurityPanel } from "@/components/SecurityPanel";
 import { SpendPanel } from "@/components/SpendPanel";
 import { YouTubeCard } from "@/components/YouTubeCard";
@@ -34,6 +35,7 @@ const TABS = [
   { id: "spend", label: "Spend", sections: [] },
   { id: "youtube", label: "YouTube", sections: [] },
   { id: "keys", label: "API keys and sign-in", sections: ["security"] },
+  { id: "deleted", label: "Recently deleted", sections: [] },
   { id: "about", label: "About this app", sections: ["deployment", "library"] },
 ];
 
@@ -251,6 +253,10 @@ function Inner() {
         <div id="security" className="scroll-mt-28 md:scroll-mt-16">
           <SecurityPanel />
         </div>
+      </TabPanel>
+
+      <TabPanel id="deleted" tab={tab}>
+        <RecentlyDeleted adult={adult === true} />
       </TabPanel>
 
       <TabPanel id="about" tab={tab}>
