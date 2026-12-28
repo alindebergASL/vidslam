@@ -7,9 +7,9 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Union
+from typing import Optional, Sequence, Union
 
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -361,26 +361,40 @@ def remember_deleted_pictures(db: Session, assets: list[models.Asset]) -> None:
     """Call before `assets` are deleted: every Studio clip animated from one
     of them or made with one as a reference records whose Cast picture it
     was (None: not a Cast picture), so its frames are still that
-    character's picture once it is gone (_deleted_picture). Committed with
+    character's picture once it is gone (_deleted_picture). And every
+    result made from one (a clip, a change, a cutout, an upscale) records
+    the Studio result the picture was saved from (None: an upload), so the
+    words behind it are still read (picture_change.history). Committed with
     the delete."""
-    gone = {int(a.id): cast_avatar_of(a) for a in assets if a.id is not None}
+    from .picture_change import DELETED_SOURCES
+
+    gone = {int(a.id): a for a in assets if a.id is not None}
     if not gone:
         return
     Job = models.AssetGenerationJob
-    clips = (db.query(Job)
-             .filter(Job.output_kind == "video_clip",
-                     or_(Job.first_frame_asset_id.in_(list(gone)), Job.reference_asset_ids_json.is_not(None)))
-             .all())
-    for clip in clips:
-        used = [x for x in dict.fromkeys([clip.first_frame_asset_id, *_asset_ids(clip.reference_asset_ids_json)])
-                if x in gone]
+    made = (db.query(Job)
+            .filter(or_(Job.source_asset_id.in_(list(gone)),
+                        and_(Job.output_kind == "video_clip",
+                             or_(Job.first_frame_asset_id.in_(list(gone)), Job.reference_asset_ids_json.is_not(None)))))
+            .all())
+
+    def noted(options: dict, key: str, new: dict) -> None:
+        # The first note for an id stands: SQLite gives a deleted picture's id
+        # to a later one, which this result wasn't made from.
+        record = options.get(key)
+        options[key] = {**new, **(record if isinstance(record, dict) else {})}
+
+    for job in made:
+        options = dict(job.options_json or {})
+        clip = [x for x in dict.fromkeys([job.first_frame_asset_id, *_asset_ids(job.reference_asset_ids_json)])
+                if x in gone] if job.output_kind == "video_clip" else []
+        used = clip + [x for x in [job.source_asset_id] if x in gone]
         if not used:
             continue
-        options = dict(clip.options_json or {})
-        record = options.get(DELETED_PICTURES)
-        options[DELETED_PICTURES] = {**(record if isinstance(record, dict) else {}),
-                                     **{str(x): gone[x] for x in used}}
-        clip.options_json = options
+        if clip:
+            noted(options, DELETED_PICTURES, {str(x): cast_avatar_of(gone[x]) for x in clip})
+        noted(options, DELETED_SOURCES, {str(x): gone[x].generation_job_id for x in used})
+        job.options_json = options
     # A storyboard shot starting from one keeps saying so (its clip is still
     # made from it), but never finds another picture under that id.
     for shot in db.query(models.VideoShot).filter(models.VideoShot.first_frame_asset_id.in_(list(gone))):
@@ -787,7 +801,7 @@ def submit_shot_clip(
         problem = picture_problem(db, [shot])
         if problem is None:
             try:
-                first = studio_first_frame(db, shot)
+                first = studio_first_frame(db, shot, effective_negative("video", shot.negative_prompt or ""))
             except ValueError:
                 problem = _picture_deleted(shot)
         if problem:
@@ -795,16 +809,21 @@ def submit_shot_clip(
             shot.error = problem
             db.commit()
             raise ValueError(problem)
+        refs, strategy = [first] if first is not None else [], "frame_images"
+    else:
+        refs = _resolve_references_for_shot(db, project, shot)
+    if references is None:
+        opens_on = [] if purpose == "shot" and shot.starts_from_picture else shot_opens_on(db, project, shot)
+        avoid = effective_negative("video", shot.negative_prompt or "")
         try:
-            check_start_picture(db, shot, effective_negative("video", shot.negative_prompt or ""))
+            if opens_on or strategy == "frame_images":
+                check_start_picture(db, shot, avoid, opens_on)
         except ValueError as e:  # refused (UnsafeScriptError)
             shot.status = "failed"
             shot.error = str(e)[:500]
             db.commit()
             raise
-        refs, strategy = [first] if first is not None else [], "frame_images"
-    else:
-        refs = _resolve_references_for_shot(db, project, shot)
+        refs = filtered_opening(db, shot, refs, opens_on, avoid)
     # Per-shot override (raw id or custom:<id> trained-LoRA selector) wins
     # over the deployment-wide default.
     model = _resolve_model(db, shot.model_override or _active_model("video"))
@@ -1657,8 +1676,8 @@ def precheck_render(db: Session, project: models.VideoProject, plan: StoryboardP
         if not ambient:
             negative = effective_negative("video", negative)
         once(shot.prompt or "", negative, "video")
-        if shot.starts_from_picture and not ambient:
-            check_start_picture(db, shot, negative)
+        if not ambient:
+            check_shot_start(db, project, shot, negative)
         if shot.shot_type == "talking_head":
             if avatar is None:
                 avatar = get_avatar() or False
@@ -3376,21 +3395,52 @@ def studio_failed_alert(error: str) -> None:
     alerts.send("studio-failed", "Studio job failed", (error or "")[:600])
 
 
-def check_start_picture(db: Session, row, negative: str = "") -> None:  # noqa: ANN001
+def check_start_picture(db: Session, row, negative: str = "", opens_on: Sequence[int] = ()) -> None:  # noqa: ANN001
     """The safety check of a clip that starts from a picture (a Studio clip
     or a storyboard shot): the words behind the picture together with the
-    clip's own (picture_change.whole_request). The clip's own words are
-    checked on their own as well, as every prompt is. Raises
-    UnsafeScriptError."""
-    from .minor_check import check_generation
-    from .picture_change import whole_request
+    clip's own (picture_change.check_request). `opens_on`: the reference
+    pictures it opens on when none was chosen (picture_change.opening_assets).
+    Raises UnsafeScriptError."""
+    from .picture_change import check_request
 
-    whole = whole_request(db, row)
-    if whole != (row.prompt or ""):
-        check_generation(whole, negative, kind="video")
+    check_request(db, row, negative, kind="video", opens_on=opens_on)
 
 
-def studio_first_frame(db: Session, job: Union[models.AssetGenerationJob, models.VideoShot]) -> Optional[ImageRef]:
+def shot_opens_on(db: Session, project: models.VideoProject, shot: models.VideoShot) -> list[int]:
+    """The reference pictures a shot's clip opens on: none when a starting
+    picture was chosen for it (it is the one picture sent)."""
+    from .picture_change import opening_assets
+
+    if shot.starts_from_picture:
+        return []
+    return opening_assets(db, _resolve_model(db, shot.model_override or _active_model("video")),
+                          shot.reference_strategy or "input_references", reference_asset_ids(project, shot))
+
+
+def check_shot_start(db: Session, project: models.VideoProject, shot: models.VideoShot, negative: str) -> None:
+    """check_start_picture for a storyboard shot, whichever picture its clip starts from."""
+    opens_on = shot_opens_on(db, project, shot)
+    if shot.starts_from_picture or opens_on:
+        check_start_picture(db, shot, negative, opens_on)
+
+
+def filtered_opening(db: Session, row, refs: list[ImageRef], opens_on: Sequence[int],  # noqa: ANN001
+                     negative: str = "") -> list[ImageRef]:
+    """`refs` (from the same asset ids, in the same order) with the content
+    filter kept on for those the clip opens on, when it must be
+    (picture_change.filter_on)."""
+    from dataclasses import replace
+
+    from .picture_change import filter_on
+
+    n = len(opens_on)
+    if not n or not filter_on(db, row, negative, opens_on):
+        return refs
+    return [replace(r, cast_picture=True, adult_ok=False) for r in refs[:n]] + refs[n:]
+
+
+def studio_first_frame(db: Session, job: Union[models.AssetGenerationJob, models.VideoShot],
+                       negative: str = "") -> Optional[ImageRef]:
     """The picture an "Animate this" clip (or a storyboard shot's clip, when
     one was chosen for it) starts from, at a URL the provider
     can fetch, or None when the job has none. Raises ValueError when the
@@ -3401,7 +3451,7 @@ def studio_first_frame(db: Session, job: Union[models.AssetGenerationJob, models
     from .picture_change import filter_on
 
     ref = _first_frame(db, job)
-    if ref is not None and filter_on(db, job):
+    if ref is not None and filter_on(db, job, negative):
         ref = replace(ref, cast_picture=True, adult_ok=False)
     return ref
 
@@ -3556,11 +3606,8 @@ def _run_picture_change(db: Session, job: models.AssetGenerationJob) -> models.A
     from ..providers import sogni as _sogni
     from . import image_ops, picture_change
     from .image_settings import best_image_settings, nearest_listed_aspect
-    from .minor_check import check_generation
 
-    whole = picture_change.whole_request(db, job)
-    if whole != job.prompt:
-        check_generation(whole, "", kind="image")
+    picture_change.check_request(db, job, kind="image")
     ref = change_source(db, job)
     if picture_change.filter_on(db, job):
         ref = replace(ref, cast_picture=True, adult_ok=False)
@@ -3697,6 +3744,8 @@ def run_studio_job(db: Session, job_id: int) -> models.AssetGenerationJob:
             if not moved:
                 return job  # cancelled or deleted before anything was sent
 
+            from .picture_change import opening_assets
+
             negative = effective_negative("video", job.negative_prompt or "")
             # Sound unless turned off: a Studio clip is used as it is (a
             # storyboard shot's sound is laid in by the renderer instead).
@@ -3705,8 +3754,11 @@ def run_studio_job(db: Session, job_id: int) -> models.AssetGenerationJob:
             if job.aspect_ratio:  # unset: the model's own default, as before
                 settings_extra["aspect_ratio"] = job.aspect_ratio
             strategy = "input_references"
-            check_start_picture(db, job, negative)
-            first = studio_first_frame(db, job)
+            first = studio_first_frame(db, job, negative)
+            opens_on = [] if first is not None else opening_assets(
+                db, model, strategy, _asset_ids(job.reference_asset_ids_json))
+            check_start_picture(db, job, negative, opens_on)
+            refs = filtered_opening(db, job, refs, opens_on, negative)
             if first is not None:
                 # "Animate this": the clip starts on that picture. Frame
                 # images and input references don't mix, so it is the one

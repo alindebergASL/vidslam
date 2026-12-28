@@ -99,6 +99,7 @@ import subprocess  # noqa: E402
 import threading  # noqa: E402
 from datetime import datetime  # noqa: E402
 from pathlib import Path  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
 from typing import TYPE_CHECKING, NamedTuple, Optional  # noqa: E402
 
 from sqlalchemy import or_, select  # noqa: E402
@@ -1470,6 +1471,7 @@ def precheck(db: Session, project: models.VideoProject, variant: models.HookVari
     if variant.shot1_source == "new":
         check_generation(variant.shot1_prompt or "", effective_negative("video", _negative(db, clips[0])),
                          kind="video")
+        _check_shot1_opening(db, project, variant, clips[0])
     for i in needed or []:
         if (i == 0 and variant.shot1_source == "new") or i >= len(clips):
             continue
@@ -1623,6 +1625,35 @@ def _video_settings(project: models.VideoProject, callback: Optional[str]) -> di
     return out
 
 
+def _shot1_pictures(db: Session, project: models.VideoProject, clip: "ComposeClip") -> list[int]:
+    """The reference pictures a new shot 1 is made with: those the base's
+    shot 1 was made with (its row may have changed or gone with a re-plan or
+    a shot delete since), else the shot's."""
+    from .pipeline import _asset_ids, reference_asset_ids
+
+    if clip.reference_asset_ids is not None:
+        return _asset_ids(clip.reference_asset_ids)
+    shot = db.get(models.VideoShot, clip.shot_id) if clip.shot_id else None
+    return reference_asset_ids(project, shot) if shot is not None else []
+
+
+def _check_shot1_opening(db: Session, project: models.VideoProject, variant: models.HookVariant,
+                         clip: "ComposeClip") -> tuple[SimpleNamespace, list[int]]:
+    """The safety check of a new shot 1 that opens on one of its reference
+    pictures: the words behind the picture and the shot's own together
+    (pipeline.check_start_picture). Answers what was checked and the
+    pictures it opens on."""
+    from .picture_change import opening_assets
+    from .pipeline import check_start_picture
+
+    asked = _shot_request(db, project, variant, clip)
+    row = SimpleNamespace(prompt=asked["prompt"])
+    opens_on = opening_assets(db, asked["model"], asked["strategy"], _shot1_pictures(db, project, clip))
+    if opens_on:
+        check_start_picture(db, row, asked["negative"], opens_on)
+    return row, opens_on
+
+
 def submit_hook_shot(db: Session, project: models.VideoProject, variant: models.HookVariant,
                      clip: "ComposeClip", render: models.Render) -> models.VideoJob:
     """A new shot 1 from the variant's prompt: one paid clip at the shot's
@@ -1630,18 +1661,13 @@ def submit_hook_shot(db: Session, project: models.VideoProject, variant: models.
     VideoShot row is only read (its model, references, avoid list)."""
     from ..providers import get_video, routes_per_model, uses_webhooks
     from . import video_jobs
-    from .pipeline import _asset_refs, _resolve_references_for_shot
+    from .pipeline import _asset_refs, filtered_opening
 
-    shot = db.get(models.VideoShot, clip.shot_id) if clip.shot_id else None
     asked = _shot_request(db, project, variant, clip)
     model, negative, seconds, prompt = asked["model"], asked["negative"], asked["seconds"], asked["prompt"]
     video = get_video(model) if routes_per_model("video", model) else get_video()
-    if clip.reference_asset_ids is not None:
-        # The pictures the base's shot 1 was made with (its row may have
-        # changed or gone with a re-plan or a shot delete since).
-        refs = _asset_refs(db, clip.reference_asset_ids)
-    else:
-        refs = _resolve_references_for_shot(db, project, shot) if shot is not None else []
+    row, opens_on = _check_shot1_opening(db, project, variant, clip)
+    refs = filtered_opening(db, row, _asset_refs(db, _shot1_pictures(db, project, clip)), opens_on, negative)
 
     def start(callback: Optional[str]):
         return video.submit(model=model, prompt=prompt, references=refs, negative_prompt=negative,

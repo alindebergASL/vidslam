@@ -94,12 +94,75 @@ def pick_model(db: Session, asked: Optional[str], source: Optional[models.AssetG
 HISTORY_JOBS = 40
 
 
-def saved_from(db: Session, asset_id: int) -> Optional[models.AssetGenerationJob]:
-    """The Studio result a Cast picture was saved from; None for an upload."""
+# options_json of a Studio job: {"<asset id>": the Studio result that Cast
+# picture was saved from, or None (an upload)} for each picture it was made
+# from that has been deleted since (pipeline.remember_deleted_pictures).
+DELETED_SOURCES = "deleted_sources"
+
+
+# (the Studio result behind a picture, or None when it has none; whether
+# that is known). (None, False): what the picture was made from can't be found.
+_Behind = tuple[Optional[models.AssetGenerationJob], bool]
+
+
+def _behind_asset(db: Session, asset_id: int, holder=None) -> _Behind:  # noqa: ANN001 — a Studio job
+    """The Studio result a Cast picture was saved from; an upload has none.
+    A picture deleted since: as `holder`, made from it, noted then (the note
+    goes first: SQLite may have given the id to another picture)."""
+    noted = (getattr(holder, "options_json", None) or {}).get(DELETED_SOURCES)
+    if isinstance(noted, dict) and str(asset_id) in noted:
+        source = noted[str(asset_id)]
+        return (None, True) if source is None else _behind_job(db, source)
     asset = db.get(models.Asset, asset_id)
-    if asset is None or not asset.generation_job_id:
-        return None
-    return db.get(models.AssetGenerationJob, asset.generation_job_id)
+    if asset is None:
+        return None, False
+    return _behind_job(db, asset.generation_job_id) if asset.generation_job_id else (None, True)
+
+
+def _behind_job(db: Session, job_id) -> _Behind:  # noqa: ANN001 — an id from a row or its options
+    if not (isinstance(job_id, int) or (isinstance(job_id, str) and job_id.isdigit())):
+        return None, False
+    job = db.get(models.AssetGenerationJob, int(job_id))
+    return job, job is not None
+
+
+def opening_assets(db: Session, model: str, strategy: str, asset_ids: list[int]) -> list[int]:
+    """Which of a clip's reference pictures it really opens on (and, for
+    the second of frame pictures, ends on), as the video adapters send them:
+    the first two of a "frame_images" clip, and the first one on a model
+    that only works from a picture. The others are loose references, and so
+    are all of them on any other model. Pictures deleted since aren't sent."""
+    from ..providers import video_capabilities
+
+    if not asset_ids:
+        return []
+    there = {i for (i,) in db.query(models.Asset.id).filter(models.Asset.id.in_(asset_ids))}
+    live = [i for i in dict.fromkeys(asset_ids) if i in there]
+    if strategy == "frame_images":
+        return live[:2]
+    return live[:1] if live and video_capabilities(model).needs_first_frame else []
+
+
+def _before(db: Session, step: models.AssetGenerationJob) -> list[_Behind]:
+    """What one Studio result was made from, a step back."""
+    from . import video_ops
+
+    if step.operation == video_ops.JOIN_OP:
+        return [_behind_job(db, i) for i in video_ops.join_options(step)[0]]
+    out = [_behind_job(db, i) for i in (step.source_job_id, step.first_frame_job_id,
+                                        (step.options_json or {}).get(video_ops.CONTINUES)) if i]
+    out += [_behind_asset(db, i, step) for i in (step.source_asset_id, step.first_frame_asset_id) if i]
+    if step.operation in (OP, *image_ops.OPS) and not step.source_job_id and not step.source_asset_id:
+        # Its picture was deleted (the column is cleared with it): as noted then.
+        noted = (step.options_json or {}).get(DELETED_SOURCES)
+        out += [_behind_asset(db, int(i), step) for i in noted] if isinstance(noted, dict) and noted else [(None, False)]
+    if step.output_kind == "video_clip" and not step.operation and not step.first_frame_job_id \
+            and not step.first_frame_asset_id:
+        from .pipeline import _asset_ids
+
+        out += [_behind_asset(db, i, step) for i in opening_assets(
+            db, step.provider_model or "", "input_references", _asset_ids(step.reference_asset_ids_json))]
+    return out
 
 
 def history(db: Session, job: Optional[models.AssetGenerationJob]) -> tuple[list[str], bool]:
@@ -109,34 +172,31 @@ def history(db: Session, job: Optional[models.AssetGenerationJob]) -> tuple[list
     words and those behind the picture it started from, the clip it
     continues or the clips it joins. A cutout, an upscale or a saved frame
     adds no words of its own. A Cast picture saved from Studio leads to the
-    result it was saved from (also once that is deleted from Studio); an
-    uploaded one has none.
+    result it was saved from (also once either is deleted); an uploaded one
+    has none.
 
     The walk goes from the newest step back and stops after HISTORY_JOBS:
     what is left unread then is the oldest part, which says who is in the
-    picture, so the caller must treat the history as unknown (False)."""
-    from . import video_ops
-
-    Job = models.AssetGenerationJob
+    picture, so the caller must treat the history as unknown (False). The
+    same when a step was made from something that can't be found any more."""
     out: list[str] = []
     seen: set[int] = set()
-    todo: list[Optional[models.AssetGenerationJob]] = [job]
+    complete = True
+    todo: list[models.AssetGenerationJob] = [job] if job is not None else []
     while todo and len(seen) < HISTORY_JOBS:
         step = todo.pop()
-        if step is None or step.id in seen:
+        if step.id in seen:
             continue
         seen.add(step.id)
-        if step.operation == video_ops.JOIN_OP:
-            todo += [db.get(Job, i) for i in video_ops.join_options(step)[0]]
-            continue
         if not step.operation or step.operation == OP:
             out.append((step.prompt or "").strip())  # newest first; turned round below
-        before = [step.source_job_id, step.first_frame_job_id, (step.options_json or {}).get(video_ops.CONTINUES)]
-        todo += [db.get(Job, int(i)) for i in before if isinstance(i, int) or (isinstance(i, str) and i.isdigit())]
-        todo += [saved_from(db, i) for i in (step.source_asset_id, step.first_frame_asset_id) if i]
+        for before, known in _before(db, step):
+            complete = complete and known
+            if before is not None:
+                todo.append(before)
     words = [w for w in reversed(out) if w]
     words = [w for i, w in enumerate(words) if i == 0 or w != words[i - 1]]  # a retry repeats its words
-    return words, not any(s is not None and s.id not in seen for s in todo)
+    return words, complete and all(s.id in seen for s in todo)
 
 
 def words_behind(db: Session, job: Optional[models.AssetGenerationJob]) -> list[str]:
@@ -144,47 +204,104 @@ def words_behind(db: Session, job: Optional[models.AssetGenerationJob]) -> list[
     return history(db, job)[0]
 
 
-def _picture_of(db: Session, row) -> Optional[models.AssetGenerationJob]:  # noqa: ANN001
-    """The Studio result behind the picture `row` is made from: a "Change
-    this" job's source, or the picture a clip starts from (a Studio clip, a
-    storyboard shot, or the request for one)."""
-    for name in ("source_job_id", "first_frame_job_id"):
-        if getattr(row, name, None):
-            return db.get(models.AssetGenerationJob, getattr(row, name))
-    for name in ("source_asset_id", "first_frame_asset_id"):
-        if getattr(row, name, None):
-            return saved_from(db, getattr(row, name))
-    return None
+def _all_words(db: Session, row, opens_on: Iterable[int] = ()) -> tuple[list[str], bool]:  # noqa: ANN001
+    """history() of every picture `row` is made from: a "Change this" job's
+    source, or the picture a clip starts from (a Studio clip, a storyboard
+    shot, or the request for one), chosen for it or (`opens_on`, asset ids)
+    the reference pictures it opens on (opening_assets)."""
+    behind: list[_Behind] = []
+    if getattr(row, "source_job_id", None) or getattr(row, "first_frame_job_id", None):
+        behind.append(_behind_job(db, getattr(row, "source_job_id", None) or row.first_frame_job_id))
+    elif getattr(row, "source_asset_id", None) or getattr(row, "first_frame_asset_id", None):
+        behind.append(_behind_asset(db, getattr(row, "source_asset_id", None) or row.first_frame_asset_id, row))
+    behind += [_behind_asset(db, i) for i in opens_on]
+    words: list[str] = []
+    complete = True
+    for job, known in behind:
+        some, read = history(db, job)
+        words += [w for w in some if w not in words]
+        complete = complete and known and read
+    own = (row.prompt or "").strip()
+    if words and words[-1] == own:
+        words = words[:-1]  # made from the very same words: nothing to add
+    return words, complete
 
 
-def history_unread(db: Session, row) -> bool:  # noqa: ANN001
-    """The picture `row` is made from has more history than is read: who is
-    in it isn't known, so the content filter must stay on for it."""
-    return not history(db, _picture_of(db, row))[1]
-
-
-def whole_request(db: Session, row) -> str:  # noqa: ANN001
+def whole_request(db: Session, row, opens_on: Iterable[int] = ()) -> str:  # noqa: ANN001
     """What a "Change this" job, or a clip that starts from a picture, asks
     for as one text: the words behind the picture, then its own. The safety
     check reads this as well as the row's own words, so a rule that needs
     two facts (who is in the picture, and what they are to do) sees both,
     as it would in one prompt. The own words alone when the picture has
     none, or was made from the very same ones."""
+    return "\n".join([*_all_words(db, row, opens_on)[0], row.prompt or ""])
+
+
+def _room(own: str, negative: str) -> int:
+    """How many characters of a picture's history fit in front of `own` in
+    what the safety check's model reads at once."""
+    from .minor_check import JUDGE_WINDOW, classifier_text, quote_marks
+
+    return JUDGE_WINDOW - len(classifier_text(quote_marks(own), quote_marks(negative))) - 2
+
+
+def _fits(whole: str, negative: str) -> bool:
+    return _room(whole, negative) >= 0
+
+
+# Added to a refusal of the whole request: the words refused may not be the
+# ones on the screen.
+COUNTS_CLIP = ("The words its starting picture was made from count too: choose another picture, or reword the clip.")
+COUNTS_CHANGE = "The words the picture was made from count too."
+
+
+def check_request(db: Session, row, negative: str = "", *, kind: str,  # noqa: ANN001
+                  opens_on: Iterable[int] = ()) -> None:
+    """The safety check of the whole request (whole_request); nothing to do
+    when the picture adds no words. The row's own words are checked on their
+    own as well, as every prompt is. Raises UnsafeScriptError.
+
+    A history longer than the check reads at once isn't refused for its
+    length, which nobody could shorten: the word rules read all of it, the
+    model what fits, the oldest words first (they say who is in the picture)
+    and the row's own last, and the provider's content check is on
+    (filter_on)."""
+    from . import minor_check, safety
+
+    opens_on = list(opens_on)
     own = row.prompt or ""
-    words = words_behind(db, _picture_of(db, row))
-    if words and words[-1] == own.strip():
-        words = words[:-1]
-    return "\n".join([*words, own])
+    whole = whole_request(db, row, opens_on)
+    if whole == own:
+        return
+    try:
+        if not _fits(whole, negative):
+            safety.check_prompt(whole)
+            # Quoting (minor_check.quote_marks) can lengthen the text: a margin.
+            before = whole[: len(whole) - len(own)].strip()[: max(_room(own, negative) - 200, 0)]
+            whole = f"{before}\n{own}" if before else own
+            if not _fits(whole, negative):
+                return  # the row's own words fill the window: they are checked as every prompt is
+        minor_check.check_generation(whole, negative, kind=kind)
+    except safety.UnsafeScriptError as e:
+        paused = (minor_check.UNAVAILABLE, minor_check.UNAVAILABLE_CLEAN, minor_check.CREDIT,
+                  minor_check.CREDIT_CLEAN, minor_check.DECLINED)
+        if str(e) in paused:
+            raise
+        raise type(e)(f"{e} {COUNTS_CHANGE if kind == 'image' else COUNTS_CLIP}") from None
 
 
-def filter_on(db: Session, row) -> bool:  # noqa: ANN001
+def filter_on(db: Session, row, negative: str = "", opens_on: Iterable[int] = ()) -> bool:  # noqa: ANN001
     """Whether the picture `row` is made from must be sent with the
     provider's own content check on, whoever it shows: the whole request
-    names a minor (as a prompt naming one does), or the picture's history
-    is too long to read to its start."""
+    names a minor (as a prompt naming one does), or not all of it could be
+    judged (a history too long, or with a step that can't be found any
+    more). Sogni and Runware have such a setting; OpenRouter's video models
+    have none, so there it changes nothing."""
     from . import safety
 
-    return safety.mentions_minor(whole_request(db, row)) or history_unread(db, row)
+    words, complete = _all_words(db, row, opens_on)
+    whole = "\n".join([*words, row.prompt or ""])
+    return not complete or safety.mentions_minor(whole) or (bool(words) and not _fits(whole, negative))
 
 
 def _aspect(w: int, h: int) -> str:
