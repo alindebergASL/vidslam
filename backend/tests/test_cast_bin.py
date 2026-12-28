@@ -197,6 +197,21 @@ def test_not_while_a_video_with_it_is_being_made(auth_client):
     assert r.status_code == 409 and "Lake" in r.json()["detail"]
     assert c.get(f"/api/avatars/{a}").status_code == 200 and _bin(c) == []
 
+    # Nor is it put back into one that is being made without it.
+    def status(to):
+        with SessionLocal() as db:
+            db.get(VideoProject, pid).status = to
+            db.commit()
+
+    status("draft")
+    assert c.delete(f"/api/avatars/{a}").status_code == 204
+    status("generating")
+    i = _bin(c)[0]["id"]
+    r = c.post(f"/api/cast-bin/{i}/restore")
+    assert r.status_code == 409 and "Lake" in r.json()["detail"] and len(_bin(c)) == 1
+    status("draft")
+    assert c.post(f"/api/cast-bin/{i}/restore").status_code == 204
+
 
 def test_not_while_a_model_is_trained_from_it(auth_client):
     from app.db import SessionLocal

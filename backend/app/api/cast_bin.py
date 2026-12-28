@@ -36,12 +36,25 @@ def _get(db: Session, bin_id: int) -> models.DeletedCast:
     return gone
 
 
+def _refuse_while_made(db: Session, project_ids: set[int]) -> None:
+    """409 while one of these projects' video is being made: its clips are
+    made with the cast it has now."""
+    from .projects import refuse_while_busy
+
+    Project = models.VideoProject
+    for project in db.query(Project).filter(Project.id.in_(project_ids)).order_by(Project.id):
+        refuse_while_busy(db, project, f"The cast of “{project.title or 'a project'}”")
+
+
+def _projects(gone: models.DeletedCast) -> set[int]:
+    links = gone.data_json["links"]
+    return {*links["primary"], *(m["project_id"] for m in links["projects"])}
+
+
 def delete_member(db: Session, kind: str, ref_id: int) -> None:
     """DELETE /avatars/{id} and /ingredients/{id}: into the bin. Refused
     while a video with it is being made, or a model or voice is trained from
     its pictures or recordings (both are paid for)."""
-    from .projects import refuse_while_busy
-
     owner = db.get(cast_bin.OWNERS[kind], ref_id)
     if owner is None:
         raise HTTPException(404, f"{kind} not found")
@@ -50,8 +63,7 @@ def delete_member(db: Session, kind: str, ref_id: int) -> None:
         Member.member_kind == kind, (Member.avatar_id if kind == "avatar" else Member.ingredient_id) == ref_id)}
     if kind == "avatar":
         used_by |= {i for (i,) in db.query(Project.id).filter(Project.primary_avatar_id == ref_id)}
-    for project in db.query(Project).filter(Project.id.in_(used_by)).order_by(Project.id):
-        refuse_while_busy(db, project, f"The cast of “{project.title or 'a project'}”")
+    _refuse_while_made(db, used_by)
     Model = models.CustomModel
     if db.query(Model.id).filter(Model.owner_kind == kind, Model.owner_id == ref_id,
                                  Model.status.in_(("pending", "training"))).first():
@@ -66,7 +78,7 @@ def list_deleted(db: Session = Depends(get_db)) -> list[DeletedCastOut]:
         id=g.id, kind=g.kind, ref_id=g.ref_id, name=g.name, deleted_at=g.deleted_at,
         ingredient_kind=str(g.data_json["owner"].get("kind") or "") if g.kind == "ingredient" else "",
         pictures=len(cast_bin.pictures(g)),
-        projects=len({*g.data_json["links"]["primary"], *(m["project_id"] for m in g.data_json["links"]["projects"])}),
+        projects=len(_projects(g)),
         gone_at=g.deleted_at + timedelta(hours=cast_bin.CAST_BIN_HOURS),
     ) for g in db.query(D).order_by(D.id.desc())]
 
@@ -84,8 +96,10 @@ def deleted_picture(bin_id: int, db: Session = Depends(get_db)) -> Response:
 
 @router.post("/cast-bin/{bin_id}/restore", status_code=204)
 def restore_deleted(bin_id: int, db: Session = Depends(get_db)) -> None:
+    gone = _get(db, bin_id)
+    _refuse_while_made(db, _projects(gone))
     try:
-        cast_bin.restore(db, _get(db, bin_id))
+        cast_bin.restore(db, gone)
     except cast_bin.Refused as e:
         db.rollback()
         raise HTTPException(409, str(e)) from e
