@@ -235,7 +235,7 @@ def test_ambient_precheck_runs_the_audio_check_in_every_mode(auth_client, monkey
         db.commit()
         cfg = svc._config_of(project)
         with pytest.raises(UnsafeScriptError):
-            svc.precheck(project, cfg, svc.plan_loop(cfg))
+            svc.precheck(db, project, cfg, svc.plan_loop(cfg))
     assert any("children whispering" in c for c in mock_chat.MINOR_CALLS)
 
 

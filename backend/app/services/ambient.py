@@ -16,7 +16,8 @@ import secrets
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Optional
+from types import SimpleNamespace
+from typing import Callable, Optional, Union
 
 from sqlalchemy.orm import Session
 
@@ -1054,15 +1055,19 @@ _PICTURE_CAST_KEY = "_picture_cast"
 
 def set_picture(db: Session, project: models.VideoProject, raw: bytes, origin: str, *,
                 discard_loop: bool = False, cast_avatar: Optional[int] = None,
-                cast_asset: Optional[int] = None) -> models.VideoProject:
+                cast_asset: Optional[int] = None, source_job: Optional[int] = None,
+                words: str = "") -> models.VideoProject:
     """`cast_avatar`: the picture is this Cast character's (picture_from),
-    a copy of their card picture `cast_asset` (None when that isn't known)."""
+    a copy of their card picture `cast_asset` (None when that isn't known).
+    `source_job`: the Studio result it is a copy of (None: it has none).
+    `words`: the prompt a picture the scene made itself was made from."""
     png = _crop_to_aspect(raw, project.aspect_ratio)
     _check_discard(db, project, discard_loop)
     picture_path(project).write_bytes(png)
     _invalidate_loop(project)
     _set_state(project, "picture_origin", origin)
-    _set_state(project, _PICTURE_CAST_KEY, {"avatar_id": cast_avatar, "asset_id": cast_asset})
+    _set_state(project, _PICTURE_CAST_KEY, {"avatar_id": cast_avatar, "asset_id": cast_asset,
+                                                "job_id": source_job, "words": words})
     db.commit()
     db.refresh(project)
     return project
@@ -1090,19 +1095,67 @@ def clear_picture(db: Session, project: models.VideoProject, *, discard_loop: bo
     return project
 
 
-def _picture_mark(db: Session, project: models.VideoProject) -> dict:
-    """How the content filter sees the scene's own picture and every frame
-    and still made from it: as that Cast character's picture when it is
-    one (`cast_picture`; `adult_ok` when the character is ticked "adult
-    content allowed", read now so a tick or untick since applies), else
-    as a scene picture. Sent as a scene or a frame either way."""
+def _picture_source(db: Session, project: models.VideoProject) -> tuple[Union[int, str, None], bool]:
+    """(what is behind the scene's own picture: the Studio result it is a
+    copy of, also once that is deleted; or the words the scene made it
+    from, when its description says something else now; or None; whether
+    that is known). It counts with every prompt sent with the picture
+    (picture_change.check_request)."""
+    cfg = _config_of(project)
+    origin = cfg.picture_origin
     rec = (project.ambient_config_json or {}).get(_PICTURE_CAST_KEY)
-    if not isinstance(rec, dict):
-        # Chosen before this was recorded: a picture from Cast may be
-        # anyone's, so it keeps the filter (choose it again to update it).
-        legacy = _config_of(project).picture_origin == "asset"
-        return {"cast_picture": legacy, "adult_ok": False}
-    if rec.get("avatar_id") is None:
+    rec = rec if isinstance(rec, dict) else {}
+    if origin == "generated":
+        words = rec.get("words")
+        if not words:
+            return None, False  # made before they were kept
+        return (None if words == picture_prompt(cfg) else words), True
+    if origin not in ("asset", "studio"):
+        return None, True  # no picture, or an upload
+    if "job_id" in rec:
+        return rec["job_id"], True
+    # Chosen before this was recorded: a Cast picture that is still there says.
+    asset = db.get(models.Asset, rec["asset_id"]) if origin == "asset" and isinstance(rec.get("asset_id"), int) else None
+    return (asset.generation_job_id, True) if asset is not None else (None, False)
+
+
+def _with_picture(db: Session, project: models.VideoProject, prompt: str) -> Optional[SimpleNamespace]:
+    """`prompt` as a request that starts from the scene's picture, as
+    picture_change reads one; None when there are no words behind it."""
+    behind, _ = _picture_source(db, project)
+    if not behind:
+        return None
+    if isinstance(behind, str):
+        return SimpleNamespace(prompt=prompt, picture_words=behind)
+    return SimpleNamespace(prompt=prompt, first_frame_job_id=behind)
+
+
+def check_with_picture(db: Session, project: models.VideoProject, prompt: str, negative: str, kind: str) -> None:
+    """The safety check of a prompt sent with the scene's own picture (or a
+    frame or still made from it), read with the words that picture was made
+    from, as for a Studio clip. Raises UnsafeScriptError."""
+    from .picture_change import check_request
+
+    row = _with_picture(db, project, prompt)
+    if row is not None:
+        check_request(db, row, negative, kind=kind)
+
+
+def _picture_mark(db: Session, project: models.VideoProject, prompt: str = "", negative: str = "") -> dict:
+    """How the content filter sees the scene's own picture and every frame
+    and still made from it, sent with `prompt`: with the filter on when the
+    words behind the picture, with these, name a minor or aren't all known
+    (picture_change.filter_on); else as that Cast character's picture when
+    it is one (`cast_picture`; `adult_ok` when the character is ticked
+    "adult content allowed", read now so a tick or untick since applies),
+    else as a scene picture. Sent as a scene or a frame either way."""
+    from .picture_change import filter_on
+
+    row = _with_picture(db, project, prompt)
+    if not _picture_source(db, project)[1] or (row is not None and filter_on(db, row, negative)):
+        return {"cast_picture": True, "adult_ok": False}
+    rec = (project.ambient_config_json or {}).get(_PICTURE_CAST_KEY)
+    if not isinstance(rec, dict) or rec.get("avatar_id") is None:
         return {"cast_picture": False, "adult_ok": False}
     from .content_mode import adult_ok_avatars
     from .pipeline import avatar_adult_ok
@@ -1159,7 +1212,7 @@ def _generate_picture(db: Session, project: models.VideoProject, *, discard_loop
     # previewed here is what the scene would have made anyway.
     png, _ = generate_still(db, cfg, prompt=picture_prompt(cfg), aspect_ratio=project.aspect_ratio,
                             project_id=project.id, endpoint="image.generate(picture)")
-    return set_picture(db, project, png, "generated", discard_loop=discard_loop)
+    return set_picture(db, project, png, "generated", discard_loop=discard_loop, words=picture_prompt(cfg))
 
 
 def picture_from(db: Session, project: models.VideoProject, *, asset_id: Optional[int] = None,
@@ -1176,7 +1229,8 @@ def picture_from(db: Session, project: models.VideoProject, *, asset_id: Optiona
             raise LookupError("asset not found")
         cast = cast_avatar_of(asset)
         return set_picture(db, project, Path(asset.file_path).read_bytes(), "asset", discard_loop=discard_loop,
-                           cast_avatar=cast, cast_asset=asset.id if cast is not None else None)
+                           cast_avatar=cast, cast_asset=asset.id if cast is not None else None,
+                           source_job=asset.generation_job_id)
     if studio_job_id is not None:
         job = db.get(models.AssetGenerationJob, studio_job_id)
         if (job is None or job.output_kind != "image" or job.status not in ("completed", "saved")
@@ -1184,7 +1238,7 @@ def picture_from(db: Session, project: models.VideoProject, *, asset_id: Optiona
             raise LookupError("studio image not found")
         cast, source = studio_cast_source(db, job)
         return set_picture(db, project, Path(job.result_path).read_bytes(), "studio",
-                           discard_loop=discard_loop, cast_avatar=cast, cast_asset=source)
+                           discard_loop=discard_loop, cast_avatar=cast, cast_asset=source, source_job=job.id)
     raise PictureError("give asset_id or studio_job_id")
 
 
@@ -2138,7 +2192,27 @@ def checked_prompts(project: models.VideoProject, cfg: AmbientConfig, plan: Loop
     return out
 
 
-def precheck(project: models.VideoProject, cfg: AmbientConfig, plan: LoopPlanOut,
+def picture_is_sent(project: models.VideoProject, cfg: AmbientConfig, plan: LoopPlanOut) -> bool:
+    """Whether the loop's clips and stills are made from the scene's own
+    picture (_start_video_chain, generate_loop); else a video model gets
+    the prompt alone."""
+    return has_picture(project, cfg) and (cfg.source == "image_drift" or plan.first_frame_still or plan.anchored
+                                          or caps_first_frame(cfg))
+
+
+def check_picture_prompts(db: Session, project: models.VideoProject, cfg: AmbientConfig, plan: LoopPlanOut,
+                          clip_prompts: Optional[list[str]] = None, *, first: bool = False) -> None:
+    """check_with_picture for every prompt the loop sends with the scene's
+    picture. `first`: only the first one (the page's request, which must
+    answer soon; the worker reads them all before anything is paid for)."""
+    if not picture_is_sent(project, cfg, plan) or not _picture_source(db, project)[0]:
+        return
+    prompts = [p for p in dict.fromkeys(checked_prompts(project, cfg, plan, clip_prompts)) if p[0].strip()]
+    for text, negative, kind in prompts[:1] if first else prompts:
+        check_with_picture(db, project, text, negative, kind)
+
+
+def precheck(db: Session, project: models.VideoProject, cfg: AmbientConfig, plan: LoopPlanOut,
              clip_prompts: Optional[list[str]] = None) -> None:
     """The checks every paid step of the loop will meet, before the first
     one is paid for, so a refusal (or a check that can't run) never comes
@@ -2153,6 +2227,9 @@ def precheck(project: models.VideoProject, cfg: AmbientConfig, plan: LoopPlanOut
       vetted at test time and need no live call (services/vetted_audio.py);
       a custom prompt is always asked. Sound and music prompts are guarded
       in every mode, so their refusal, or their wait, comes here.
+    - Every mode: the prompts sent with a picture from Studio or Cast, or
+      one the scene made from an earlier description, read with the words
+      that picture was made from (check_picture_prompts).
     - A clean deployment: also the picture and clip prompts
       (checked_prompts).
 
@@ -2164,6 +2241,7 @@ def precheck(project: models.VideoProject, cfg: AmbientConfig, plan: LoopPlanOut
     for text in (resolve_music_prompt(cfg), resolve_sound_prompt(cfg)):
         if text:
             audio_guard(text)
+    check_picture_prompts(db, project, cfg, plan, clip_prompts)
     if not explicit_check.active():
         return
     for text, negative, kind in dict.fromkeys(checked_prompts(project, cfg, plan, clip_prompts)):
@@ -2213,9 +2291,9 @@ def _start_video_chain(
             if picture and variant == 0:
                 shutil.copyfile(picture_path(project), anchor)
             else:
-                refs = ([ImageRef(url=anchor0_url, role="scene", **_picture_mark(db, project))]
-                        if variant > 0 and anchor0_url else [])
                 vcfg = variant_config(cfg, variant)
+                refs = ([ImageRef(url=anchor0_url, role="scene", **_picture_mark(db, project, still_prompt(vcfg)))]
+                        if variant > 0 and anchor0_url else [])
                 png, _ = generate_still(db, cfg, prompt=still_prompt(vcfg), aspect_ratio=project.aspect_ratio,
                                         references=refs, edit_prompt=same_place_prompt(vcfg) if refs else "",
                                         project_id=project.id,
@@ -2251,13 +2329,21 @@ def _submit_segment(db: Session, project: models.VideoProject, index: int, *, pr
     seg = db.get(models.VideoShot, chain["segment_ids"][index])
     n = len(chain["segment_ids"])
     refs: list[ImageRef] = []
-    mark = _picture_mark(db, project)  # the loop is made from the scene's picture when it has one
+    # The loop is made from the scene's picture when it has one.
+    mark = _picture_mark(db, project, seg.prompt or "", seg.negative_prompt or "")
     if prev_url:
         refs.append(ImageRef(url=prev_url, role="scene", frame_type="first_frame", **mark))
     if plan.closed and index == n - 1 and chain.get("anchor_url"):
         refs.append(ImageRef(url=chain["anchor_url"], role="scene", frame_type="last_frame", **mark))
     seg.reference_strategy = "frame_images" if refs else "input_references"
     db.commit()
+    if refs and picture_is_sent(project, _config_of(project), plan):
+        try:  # as in precheck: a hit there, unless the scene or the rules changed since
+            check_with_picture(db, project, seg.prompt or "", seg.negative_prompt or "", "video")
+        except ValueError as e:  # refused (UnsafeScriptError)
+            seg.status, seg.error = "failed", str(e)[:500]
+            db.commit()
+            raise
     submit_shot_clip(db, project, seg, purpose="ambient_segment", after="none",
                      references=refs, context={"index": index})
 
@@ -2471,7 +2557,7 @@ def generate_loop(db: Session, project_id: int, *, regenerate_music: bool = True
         shot = _ensure_loop_shot(db, project, cfg)
         db.commit()
         plan = plan_loop(cfg)
-        precheck(project, cfg, plan)
+        precheck(db, project, cfg, plan)
         if cfg.source != "image_drift":
             _start_video_chain(db, project, shot, cfg, plan,
                                regenerate_music=regenerate_music, render_after=render_after)
@@ -2494,7 +2580,8 @@ def generate_loop(db: Session, project_id: int, *, regenerate_music: bool = True
                 target.provider_model = still_model_chain(cfg)[0]
                 target.provider = provider_label("image", target.provider_model)
                 db.commit()
-                refs = [ImageRef(url=first_url, role="scene", **_picture_mark(db, project))] if first_url else []
+                refs = [ImageRef(url=first_url, role="scene", **_picture_mark(
+                    db, project, target.prompt or "", target.negative_prompt or ""))] if first_url else []
                 png, used = generate_still(db, cfg, prompt=target.prompt, aspect_ratio=project.aspect_ratio,
                                            references=refs,
                                            edit_prompt=same_place_prompt(variant_config(cfg, i)) if refs else "",
@@ -2613,7 +2700,7 @@ def resume_loop(db: Session, project_id: int) -> None:
     try:
         cfg = _config_of(project)
         k = variant_count(cfg)
-        precheck(project, cfg, LoopPlanOut.model_validate(chain["plan"]),
+        precheck(db, project, cfg, LoopPlanOut.model_validate(chain["plan"]),
                  [s.prompt or "" for s in clip_shots(project)][:k])
         segs = [db.get(models.VideoShot, i) for i in chain.get("segment_ids") or []]
         if not segs:

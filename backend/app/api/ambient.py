@@ -256,19 +256,30 @@ def _require_a_description(project: models.VideoProject, *, picture: bool) -> No
         raise HTTPException(422, "Describe the scene first: there is nothing to make it from")
 
 
-def _check_scene_prompts(project: models.VideoProject, *, loop: bool = False,
+def _check_scene_prompts(db: Session, project: models.VideoProject, *, loop: bool = False,
                          clip_prompts: Optional[list[str]] = None) -> None:
     """A clean deployment: the scene's text and the picture prompt made
     from it (with its look and light) get the explicit-content check now
     (a 422), before any picture or clip is paid for. For a loop (`loop`),
     every prompt making it can send too (svc.precheck: each variation's
     clip and still prompts, the music and sound prompts), so the worker's
-    own precheck and the provider checks are cache hits."""
+    own precheck and the provider checks are cache hits.
+
+    Every deployment: a loop made from a Studio or Cast picture gets its
+    first prompt checked with the words that picture was made from, so a
+    refusal shows here and not after a wait."""
     from ..services import explicit_check
 
-    if not explicit_check.active():
-        return
     cfg = svc._config_of(project)
+    if not explicit_check.active():
+        if loop and cfg.picture_origin:
+            try:
+                svc.check_picture_prompts(db, project, cfg, svc.plan_loop(cfg), clip_prompts, first=True)
+            except UnsafeScriptError as e:
+                raise HTTPException(422, str(e)) from None
+            except ValueError:
+                pass  # the worker says what is wrong with the scene
+        return
     explicit_check.check_prompts_or_422(cfg.scene_prompt, svc.picture_prompt(cfg))
     if not loop:
         return
@@ -277,7 +288,7 @@ def _check_scene_prompts(project: models.VideoProject, *, loop: bool = False,
     except ValueError:
         return  # the worker says what is wrong with the scene
     try:
-        svc.precheck(project, cfg, plan, clip_prompts)
+        svc.precheck(db, project, cfg, plan, clip_prompts)
     except UnsafeScriptError as e:
         raise HTTPException(422, str(e)) from None
 
@@ -349,7 +360,7 @@ def generate_loop(
     if project.status == "generating":
         raise HTTPException(409, "This scene is already being made")
     _require_a_description(project, picture=False)
-    _check_scene_prompts(project, loop=True)
+    _check_scene_prompts(db, project, loop=True)
     _require_openrouter_headroom(project)
     job_id = _enqueue_generation(db, project, regenerate_music)
     return {"scene_id": scene_id, "job_id": job_id, "status": "enqueued"}
@@ -368,7 +379,7 @@ def resume_loop(scene_id: int, db: Session = Depends(get_db)) -> dict:
     if info is None:
         raise HTTPException(409, "This scene has no failed loop to carry on with. Make the loop instead.")
     chain = (project.ambient_config_json or {}).get(svc._CHAIN_KEY) or {}
-    _check_scene_prompts(project, loop=True,
+    _check_scene_prompts(db, project, loop=True,
                          clip_prompts=[s.prompt or "" for s in svc.clip_shots(project)])
     from ..providers.registry import provider_label
 
@@ -475,7 +486,7 @@ def generate_picture(scene_id: int, discard_loop: bool = False, db: Session = De
     _picture_busy(project)
     provider_gate.require_still(svc._config_of(project))  # the scene's chosen model, not a silent swap
     _require_a_description(project, picture=True)
-    _check_scene_prompts(project)
+    _check_scene_prompts(db, project)
     try:
         svc.generate_picture(db, project, discard_loop=discard_loop)
     except svc.LoopDiscard as e:
