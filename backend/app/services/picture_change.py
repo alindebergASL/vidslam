@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from .. import models
 from . import image_ops
 from . import model_registry as reg
+from .safety import UnsafePromptError
 
 OP = "edit"
 LABEL = "Changed"
@@ -275,6 +276,34 @@ def _fits(whole: str, negative: str) -> bool:
 # ones on the screen.
 COUNTS_CLIP = ("The words its starting picture was made from count too: choose another picture, or reword the clip.")
 COUNTS_CHANGE = "The words the picture was made from count too."
+SHORTEN = ("This was refused: together with the words its picture was made from, it is longer than the safety check "
+           "can read. Shorten what you wrote here, or its avoid list.")
+TOO_FAR_BACK = ("This was refused: the picture it is made from has a history longer than the safety check can read. "
+                "Choose another picture.")
+
+# A history longer than the check's model reads at once is read in
+# overlapping windows, each with the start of the history in front (it says
+# who is in the picture) and the row's own words behind.
+MIN_WINDOW = 800  # characters of history a window must have room for
+HEAD = 600
+MAX_WINDOWS = 12
+
+
+class _Unread(UnsafePromptError):
+    """Refused because the check can't read all of it, not for what it says."""
+
+
+def _windows(before: str, own: str, negative: str) -> Optional[list[str]]:
+    """`before` (the words behind a picture) and `own` as texts the check's
+    model reads whole; None when `own` leaves too little room for that."""
+    from .explicit_check import parts
+
+    room = _room(own, negative)
+    if room < MIN_WINDOW:
+        return None
+    head = before[: min(HEAD, room // 4)].strip()
+    out = parts(before, size=room - len(head) - 20)
+    return [f"{w}\n{own}" if i == 0 else f"{head}\n…\n{w}\n{own}" for i, w in enumerate(out)]
 
 
 def check_request(db: Session, row, negative: str = "", *, kind: str,  # noqa: ANN001
@@ -283,27 +312,35 @@ def check_request(db: Session, row, negative: str = "", *, kind: str,  # noqa: A
     when the picture adds no words. The row's own words are checked on their
     own as well, as every prompt is. Raises UnsafeScriptError.
 
-    A history longer than the check reads at once isn't refused for its
-    length, which nobody could shorten: the word rules read all of it, the
-    model what fits, the oldest words first (they say who is in the picture)
-    and the row's own last, and the provider's content check is on
-    (filter_on)."""
-    from . import minor_check, safety
+    A long history isn't refused for its length: the word rules read all of
+    it at once, and the model reads it in windows (_windows), every one of
+    them when it would be asked about the whole. What the model should judge
+    and can't is refused: the row's own words fill what it reads (they can
+    be shortened), or there are more than MAX_WINDOWS."""
+    from . import explicit_check, minor_check, safety
 
-    opens_on = list(opens_on)
     own = row.prompt or ""
-    whole = whole_request(db, row, opens_on)
+    whole = whole_request(db, row, list(opens_on))
     if whole == own:
         return
     try:
-        if not _fits(whole, negative):
-            safety.check_prompt(whole)
-            # Quoting (minor_check.quote_marks) can lengthen the text: a margin.
-            before = whole[: len(whole) - len(own)].strip()[: max(_room(own, negative) - 200, 0)]
-            whole = f"{before}\n{own}" if before else own
-            if not _fits(whole, negative):
-                return  # the row's own words fill the window: they are checked as every prompt is
-        minor_check.check_generation(whole, negative, kind=kind)
+        if _fits(whole, negative):
+            minor_check.check_generation(whole, negative, kind=kind)
+            return
+        safety.check_prompt(whole)
+        ask = minor_check.needs_ai(whole, negative, kind=kind)
+        # Quoted before it is measured and cut, as the check quotes it.
+        windows = _windows(minor_check.quote_marks(whole[: len(whole) - len(own)].strip()), own, negative)
+        if windows is None or len(windows) > MAX_WINDOWS or not all(_fits(w, negative) for w in windows):
+            if ask or explicit_check.active():
+                raise _Unread(SHORTEN if windows is None else TOO_FAR_BACK)
+            return  # nothing the model is asked about, in one prompt or in many
+        for w in windows:
+            if ask:  # a minor in one window and what happens in the next: each is asked about
+                minor_check._check_minors(w, negative, kind=kind, force=True)
+            minor_check.check_generation(w, negative, kind=kind)
+    except _Unread:
+        raise
     except safety.UnsafeScriptError as e:
         paused = (minor_check.UNAVAILABLE, minor_check.UNAVAILABLE_CLEAN, minor_check.CREDIT,
                   minor_check.CREDIT_CLEAN, minor_check.DECLINED)
@@ -315,9 +352,9 @@ def check_request(db: Session, row, negative: str = "", *, kind: str,  # noqa: A
 def filter_on(db: Session, row, negative: str = "", opens_on: Iterable[int] = ()) -> bool:  # noqa: ANN001
     """Whether the picture `row` is made from must be sent with the
     provider's own content check on, whoever it shows: the whole request
-    names a minor (as a prompt naming one does), or not all of it could be
-    judged (a history too long, or with a step that can't be found any
-    more). Sogni and Runware have such a setting; OpenRouter's video models
+    names a minor (as a prompt naming one does), or it wasn't judged in one
+    look (a history read in windows, too long to be read to its start, or
+    with a step that can't be found any more). Sogni and Runware have such a setting; OpenRouter's video models
     have none, so there it changes nothing."""
     from . import safety
 

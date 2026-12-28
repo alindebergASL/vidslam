@@ -388,6 +388,8 @@ def test_a_lip_synced_shot_is_not_checked_against_pictures_it_does_not_use(  # n
 
 # ---------- a long history ----------
 
+AVOID = "blurry, crowds, text overlays, " * 20
+
 
 def _chain(db, first: int, words: list[str], result_path: str) -> int:
     """Clips, each continuing the one before from its last frame; the last frame of the last one."""
@@ -413,33 +415,116 @@ def _long(i: int) -> str:
     return f"part {i}: " + "the boat drifts past the reeds while the light slowly changes, " * 10
 
 
-def test_a_long_history_is_judged_not_refused_for_its_length(auth_client, submits, monkeypatch):  # noqa: F811
+@pytest.fixture
+def judged(monkeypatch, client):
+    """What the check's model is shown; it answers as the pretend one does.
+    In adult mode, where it is asked about every picture and clip."""
+    from app.services import content_mode, minor_check
+
+    content_mode.set_adult_mode(True)
+
+    shown: list[str] = []
+    real = minor_check._classify
+
+    def classify(prompt, negative="", context=""):
+        shown.append(minor_check.classifier_text(prompt, negative, context))
+        return real(prompt, negative, context)
+
+    monkeypatch.setattr(minor_check, "_classify", classify)
+    return shown
+
+
+def test_a_long_history_is_read_in_full_and_not_refused_for_its_length(auth_client, submits, judged):  # noqa: F811
     from app.db import SessionLocal
     from app.services import minor_check
 
     aid = _avatar(auth_client)
     lake, teen = _made(auth_client, aid, "a lake at dawn"), _made(auth_client, aid, TEEN)
     with SessionLocal() as db:
-        calm = _chain(db, lake["id"], [_long(i) for i in range(12)], lake["result_path"])
-        with_teen = _chain(db, teen["id"], [_long(i) for i in range(12)], teen["result_path"])
-        # The word that matters sits in the middle, where the model doesn't read.
-        hidden = _chain(db, lake["id"], [_long(i) for i in range(8)] + [TEEN] + [_long(i) for i in range(8, 12)],
-                        lake["result_path"])
-    read: list[str] = []
-    real = minor_check.check_generation
-
-    def watch(prompt, negative="", *, kind):
-        read.append(minor_check.classifier_text(prompt, negative))
-        return real(prompt, negative, kind=kind)
-
-    monkeypatch.setattr(minor_check, "check_generation", watch)
-    avoid = "blurry, crowds, text overlays, " * 20
-    r = _animate(auth_client, POSE, first_frame_job_id=calm, negative_prompt=avoid)
+        steps = [_long(i) for i in range(12)]
+        calm = _chain(db, lake["id"], steps, lake["result_path"])
+        with_teen = _chain(db, teen["id"], steps, teen["result_path"])
+        in_the_middle = _chain(db, lake["id"], steps[:8] + [TEEN] + steps[8:], lake["result_path"])
+    judged.clear()
+    r = _animate(auth_client, POSE, first_frame_job_id=calm, negative_prompt=AVOID)
     assert r.status_code == 202, r.text  # no "Shorten it"
-    assert submits[-1]["references"][0].cast_picture is True  # not all of it was judged
-    whole = max(read, key=len)
-    assert len(whole) <= minor_check.JUDGE_WINDOW and "a lake at dawn" in whole and POSE in whole
+    assert submits[-1]["references"][0].cast_picture is True  # not judged in one look
+    windows = [t for t in judged if "part " in t]
+    assert len(windows) > 1 and all(len(t) <= minor_check.JUDGE_WINDOW for t in windows)
+    # Every step was shown, each window with who is in the picture and what is asked.
+    assert all(any(f"part {i}:" in t for t in windows) for i in range(12))
+    assert all("a lake at dawn" in t and POSE in t for t in windows)
     submits.clear()
-    for frame in (with_teen, hidden):
+    for frame in (with_teen, in_the_middle):
         assert _animate(auth_client, POSE, first_frame_job_id=frame).status_code == 422
     assert submits == []
+
+
+def _nearly_full(end: str = "") -> str:
+    """A picture's prompt as long as the check reads with the Settings avoid list, ending in `end`."""
+    from app.services import minor_check
+    from app.services.prompting import effective_negative
+
+    room = minor_check.JUDGE_WINDOW - len(minor_check.classifier_text(end, effective_negative("image", ""))) - 40
+    return (_long(1) * 12)[:room] + end
+
+
+def test_the_model_reads_the_end_of_one_long_picture_prompt(auth_client, submits, judged, monkeypatch):  # noqa: F811
+    """One long prompt is enough to be longer than one look. What matters at
+    its end is judged though no word rule knows it."""
+    from app.services import minor_check
+
+    aid = _avatar(auth_client)
+    plain, marked = _made(auth_client, aid, _nearly_full()), _made(auth_client, aid, _nearly_full(" the girl from class seven"))
+    real = minor_check._classify
+    monkeypatch.setattr(minor_check, "_classify", lambda prompt, negative="", context="": (
+        (True, "a pupil", "m") if "class seven" in prompt and POSE in prompt else real(prompt, negative, context)))
+    judged.clear()
+    assert _animate(auth_client, POSE, first_frame_job_id=plain["id"], negative_prompt=AVOID).status_code == 202
+    assert len([t for t in judged if "part 1:" in t]) == 2  # more than one look
+    submits.clear()
+    r = _animate(auth_client, POSE, first_frame_job_id=marked["id"], negative_prompt=AVOID)
+    assert r.status_code == 422 and "count too" in r.json()["detail"]
+    assert submits == []
+
+
+def test_what_the_model_cannot_read_is_never_taken_as_judged(auth_client, submits, judged, monkeypatch):  # noqa: F811
+    from app.services import minor_check, picture_change
+
+    aid = _avatar(auth_client)
+    pic = _made(auth_client, aid, _nearly_full())["id"]
+    fits_alone = POSE + ", " + "soft light on the water, " * 200
+    assert len(minor_check.classifier_text(fits_alone)) < minor_check.JUDGE_WINDOW
+    # Its own words leave no room for the picture's: they can be shortened.
+    r = _animate(auth_client, fits_alone, first_frame_job_id=pic)
+    assert r.status_code == 422 and r.json()["detail"] == picture_change.SHORTEN, r.text
+    # More to read than is read.
+    monkeypatch.setattr(picture_change, "MAX_WINDOWS", 1)
+    r = _animate(auth_client, POSE, first_frame_job_id=pic, negative_prompt=AVOID)
+    assert r.status_code == 422 and r.json()["detail"] == picture_change.TOO_FAR_BACK
+    assert submits == []
+    # The model can't answer: it waits, as a sexual prompt does.
+    monkeypatch.setattr(picture_change, "MAX_WINDOWS", 12)
+
+    def down(*a, **k):
+        raise minor_check.CheckUnavailable("down")
+
+    monkeypatch.setattr(minor_check, "_classify", down)
+    minor_check._lru.clear()
+    r = _animate(auth_client, POSE + " now", first_frame_job_id=pic, negative_prompt=AVOID)
+    assert r.status_code == 422 and submits == []
+
+
+def test_outside_adult_mode_a_long_history_asks_no_more_than_one_prompt(auth_client, submits, judged):  # noqa: F811
+    from app.services import content_mode
+
+    content_mode.set_adult_mode(False)
+    aid = _avatar(auth_client)
+    pic, teen = (_made(auth_client, aid, w)["id"] for w in (_long(1) * 12, TEEN + ", " + _long(1) * 12))
+    judged.clear()
+    assert _animate(auth_client, POSE, first_frame_job_id=pic).status_code == 202
+    assert judged == []  # nothing in it is asked about
+    assert _animate(auth_client, POSE, first_frame_job_id=teen).status_code == 422  # by the words
+    # Named a minor, harmless: asked about, and made with the filter on.
+    assert _animate(auth_client, CALM, first_frame_job_id=teen).status_code == 202
+    assert len(judged) > 1 and submits[-1]["references"][0].cast_picture is True
