@@ -239,12 +239,16 @@ def test_a_source_nobody_noted_keeps_the_filter_on(auth_client, submits):  # noq
 # ---------- a reference picture the clip really opens on ----------
 
 
-def _only_from_a_picture(monkeypatch) -> None:
+def _caps(monkeypatch, **kw) -> None:
     from app import providers
     from app.providers.base import VideoCapabilities
 
     monkeypatch.setattr(providers, "video_capabilities",
-                        lambda m="": VideoCapabilities(durations=[5], first_frame=True, needs_first_frame=True))
+                        lambda m="": VideoCapabilities(durations=[5], first_frame=True, **kw))
+
+
+def _only_from_a_picture(monkeypatch) -> None:
+    _caps(monkeypatch, needs_first_frame=True)
 
 
 def test_which_reference_pictures_a_clip_opens_on(auth_client, monkeypatch):
@@ -258,7 +262,12 @@ def test_which_reference_pictures_a_clip_opens_on(auth_client, monkeypatch):
             return picture_change.opening_assets(db, "m", strategy, ids)
 
         assert opens("input_references", [a, b]) == [] and opens("frame_images", []) == []
+        _caps(monkeypatch, last_frame=True)
         assert opens("frame_images", [c, 999999, a, a, b]) == [c, a]  # its first and its last frame
+        _caps(monkeypatch, last_frame=False)
+        assert opens("frame_images", [c, a]) == [c]  # it can't end on a picture: the second isn't sent
+        _caps(monkeypatch, known=False)
+        assert opens("frame_images", [c, a]) == [c, a]  # not known: both count
         _only_from_a_picture(monkeypatch)
         assert opens("input_references", [999999, b, a]) == [b]
 
@@ -313,7 +322,73 @@ def test_a_shot_planned_to_open_on_its_references(auth_client, submits):  # noqa
     assert submits[-1]["references"][0].cast_picture is False
 
 
+def test_the_reference_an_earlier_clip_opened_on_is_deleted(auth_client, monkeypatch):
+    """Its words are read as before the delete; the next reference is never
+    taken for it, and a delete nobody noted isn't "complete"."""
+    from app.db import SessionLocal
+    from app.models import Asset
+    from app.models import AssetGenerationJob as Job
+    from app.services import picture_change
+
+    aid, scene = _avatar(auth_client), _scene(auth_client)
+    teen = _save_to_scene(auth_client, _made(auth_client, aid, TEEN)["id"], scene)
+    woman = _save_to_scene(auth_client, _made(auth_client, aid, WOMAN)["id"], scene)
+    _only_from_a_picture(monkeypatch)
+    with SessionLocal() as db:
+        clips = [Job(owner_kind="none", owner_id=0, output_kind="video_clip", prompt=CALM, status="completed",
+                     provider_model="m", reference_asset_ids_json=ids) for ids in ([teen], [teen, woman], [woman, teen])]
+        db.add_all(clips)
+        db.commit()
+        ids = [c.id for c in clips]
+
+    def read() -> list:
+        with SessionLocal() as db:
+            return [picture_change.history(db, db.get(Job, i)) for i in ids]
+
+    before = read()
+    assert before == [([TEEN, CALM], True), ([TEEN, CALM], True), ([WOMAN, CALM], True)]
+    assert auth_client.delete(f"/api/assets/{teen}").status_code == 204
+    assert read() == before
+    # The same delete without the note, as before results were noted.
+    with SessionLocal() as db:
+        for i in ids:
+            db.get(Job, i).options_json = {}
+        db.commit()
+        assert db.get(Asset, teen) is None
+    assert read() == [([CALM], False), ([WOMAN, CALM], False), ([WOMAN, CALM], True)]
+
+
+def test_a_lip_synced_shot_is_not_checked_against_pictures_it_does_not_use(  # noqa: F811
+        auth_client, submits, monkeypatch):  # noqa: F811
+    from app import providers
+    from app.db import SessionLocal
+    from app.models import VideoProject, VideoShot
+    from app.services import pipeline
+    from app.services.safety import UnsafeScriptError
+
+    aid, scene = _avatar(auth_client), _scene(auth_client)
+    teen = _save_to_scene(auth_client, _made(auth_client, aid, TEEN)["id"], scene)
+    pid, _ = _planned(auth_client)
+    shot = _shot(auth_client, pid)
+    with SessionLocal() as db:
+        row = db.get(VideoShot, shot["id"])
+        row.shot_type, row.prompt = "talking_head", POSE
+        row.reference_strategy, row.reference_asset_ids_json = "frame_images", [teen]
+        db.commit()
+        project = db.get(VideoProject, pid)
+        assert pipeline._hero_portrait(db, project) is not None
+        with pytest.raises(UnsafeScriptError):  # no lip-sync model: it is made as an ordinary clip
+            pipeline.check_shot_start(db, project, row, "")
+        monkeypatch.setattr(providers, "get_avatar", lambda: object())
+        pipeline.check_shot_start(db, project, row, "")  # its lip-sync uses the portrait only
+        with pytest.raises(UnsafeScriptError):  # made as an ordinary clip after all
+            pipeline.submit_shot_clip(db, project, row)
+    assert submits == []
+
+
 # ---------- a long history ----------
+
+AVOID = "blurry, crowds, text overlays, " * 20
 
 
 def _chain(db, first: int, words: list[str], result_path: str) -> int:
@@ -340,33 +415,202 @@ def _long(i: int) -> str:
     return f"part {i}: " + "the boat drifts past the reeds while the light slowly changes, " * 10
 
 
-def test_a_long_history_is_judged_not_refused_for_its_length(auth_client, submits, monkeypatch):  # noqa: F811
+@pytest.fixture
+def judged(monkeypatch, client):
+    """What the check's model is shown; it answers as the pretend one does.
+    In adult mode, where it is asked about every picture and clip."""
+    from app.services import content_mode, minor_check
+
+    content_mode.set_adult_mode(True)
+
+    shown: list[str] = []
+    real = minor_check._classify
+
+    def classify(prompt, negative="", context=""):
+        shown.append(minor_check.classifier_text(prompt, negative, context))
+        return real(prompt, negative, context)
+
+    monkeypatch.setattr(minor_check, "_classify", classify)
+    return shown
+
+
+def test_a_long_history_is_read_in_full_and_not_refused_for_its_length(auth_client, submits, judged):  # noqa: F811
     from app.db import SessionLocal
     from app.services import minor_check
 
     aid = _avatar(auth_client)
     lake, teen = _made(auth_client, aid, "a lake at dawn"), _made(auth_client, aid, TEEN)
     with SessionLocal() as db:
-        calm = _chain(db, lake["id"], [_long(i) for i in range(12)], lake["result_path"])
-        with_teen = _chain(db, teen["id"], [_long(i) for i in range(12)], teen["result_path"])
-        # The word that matters sits in the middle, where the model doesn't read.
-        hidden = _chain(db, lake["id"], [_long(i) for i in range(8)] + [TEEN] + [_long(i) for i in range(8, 12)],
-                        lake["result_path"])
-    read: list[str] = []
-    real = minor_check.check_generation
-
-    def watch(prompt, negative="", *, kind):
-        read.append(minor_check.classifier_text(prompt, negative))
-        return real(prompt, negative, kind=kind)
-
-    monkeypatch.setattr(minor_check, "check_generation", watch)
-    avoid = "blurry, crowds, text overlays, " * 20
-    r = _animate(auth_client, POSE, first_frame_job_id=calm, negative_prompt=avoid)
+        steps = [_long(i) for i in range(12)]
+        calm = _chain(db, lake["id"], steps, lake["result_path"])
+        with_teen = _chain(db, teen["id"], steps, teen["result_path"])
+        in_the_middle = _chain(db, lake["id"], steps[:8] + [TEEN] + steps[8:], lake["result_path"])
+    judged.clear()
+    r = _animate(auth_client, POSE, first_frame_job_id=calm, negative_prompt=AVOID)
     assert r.status_code == 202, r.text  # no "Shorten it"
-    assert submits[-1]["references"][0].cast_picture is True  # not all of it was judged
-    whole = max(read, key=len)
-    assert len(whole) <= minor_check.JUDGE_WINDOW and "a lake at dawn" in whole and POSE in whole
+    assert submits[-1]["references"][0].cast_picture is True  # not judged in one look
+    windows = [t for t in judged if "part " in t]
+    assert len(windows) > 1 and all(len(t) <= minor_check.JUDGE_WINDOW for t in windows)
+    # Every step was shown, each window with who is in the picture and what is asked.
+    assert all(any(f"part {i}:" in t for t in windows) for i in range(12))
+    assert all("a lake at dawn" in t and POSE in t for t in windows)
     submits.clear()
-    for frame in (with_teen, hidden):
+    for frame in (with_teen, in_the_middle):
         assert _animate(auth_client, POSE, first_frame_job_id=frame).status_code == 422
     assert submits == []
+
+
+def _nearly_full(end: str = "") -> str:
+    """A picture's prompt as long as the check reads with the Settings avoid list, ending in `end`."""
+    from app.services import minor_check
+    from app.services.prompting import effective_negative
+
+    room = minor_check.JUDGE_WINDOW - len(minor_check.classifier_text(end, effective_negative("image", ""))) - 40
+    return (_long(1) * 12)[:room] + end
+
+
+def test_the_model_reads_the_end_of_one_long_picture_prompt(auth_client, submits, judged, monkeypatch):  # noqa: F811
+    """One long prompt is enough to be longer than one look. What matters at
+    its end is judged though no word rule knows it."""
+    from app.services import minor_check
+
+    aid = _avatar(auth_client)
+    plain, marked = _made(auth_client, aid, _nearly_full()), _made(auth_client, aid, _nearly_full(" the girl from class seven"))
+    real = minor_check._classify
+    monkeypatch.setattr(minor_check, "_classify", lambda prompt, negative="", context="": (
+        (True, "a pupil", "m") if "class seven" in prompt and POSE in prompt else real(prompt, negative, context)))
+    judged.clear()
+    assert _animate(auth_client, POSE, first_frame_job_id=plain["id"], negative_prompt=AVOID).status_code == 202
+    assert len([t for t in judged if "part 1:" in t]) == 2  # more than one look
+    submits.clear()
+    r = _animate(auth_client, POSE, first_frame_job_id=marked["id"], negative_prompt=AVOID)
+    assert r.status_code == 422 and "count too" in r.json()["detail"]
+    assert submits == []
+
+
+def test_what_the_model_cannot_read_is_never_taken_as_judged(auth_client, submits, judged, monkeypatch):  # noqa: F811
+    from app.services import minor_check, picture_change
+
+    aid = _avatar(auth_client)
+    pic = _made(auth_client, aid, _nearly_full())["id"]
+    fits_alone = POSE + ", " + "soft light on the water, " * 200
+    assert len(minor_check.classifier_text(fits_alone)) < minor_check.JUDGE_WINDOW
+    # Its own words leave no room for the picture's: they can be shortened.
+    r = _animate(auth_client, fits_alone, first_frame_job_id=pic)
+    assert r.status_code == 422 and r.json()["detail"] == picture_change.SHORTEN, r.text
+    # More to read than is read.
+    monkeypatch.setattr(picture_change, "MAX_WINDOWS", 1)
+    r = _animate(auth_client, POSE, first_frame_job_id=pic, negative_prompt=AVOID)
+    assert r.status_code == 422 and r.json()["detail"] == picture_change.TOO_FAR_BACK
+    assert submits == []
+    # The model can't answer: it waits, as a sexual prompt does.
+    monkeypatch.setattr(picture_change, "MAX_WINDOWS", 12)
+
+    def down(*a, **k):
+        raise minor_check.CheckUnavailable("down")
+
+    monkeypatch.setattr(minor_check, "_classify", down)
+    minor_check._lru.clear()
+    r = _animate(auth_client, POSE + " now", first_frame_job_id=pic, negative_prompt=AVOID)
+    assert r.status_code == 422 and submits == []
+
+
+def test_outside_adult_mode_a_long_history_asks_no_more_than_one_prompt(auth_client, submits, judged):  # noqa: F811
+    from app.services import content_mode
+
+    content_mode.set_adult_mode(False)
+    aid = _avatar(auth_client)
+    pic, teen = (_made(auth_client, aid, w)["id"] for w in (_long(1) * 12, TEEN + ", " + _long(1) * 12))
+    judged.clear()
+    assert _animate(auth_client, POSE, first_frame_job_id=pic).status_code == 202
+    assert judged == []  # nothing in it is asked about
+    assert _animate(auth_client, POSE, first_frame_job_id=teen).status_code == 422  # by the words
+    # Named a minor, harmless: asked about, and made with the filter on.
+    assert _animate(auth_client, CALM, first_frame_job_id=teen).status_code == 202
+    assert len(judged) > 1 and submits[-1]["references"][0].cast_picture is True
+
+
+def _outage(monkeypatch, fails) -> list[str]:
+    """The model answers "fine", or not at all where `fails(text, how many so far)`."""
+    from app.services import minor_check
+
+    asked: list[str] = []
+
+    def classify(prompt, negative="", context=""):
+        asked.append(prompt)
+        if fails(prompt, len(asked)):
+            raise minor_check.CheckUnavailable("down")
+        return False, "", "m"
+
+    monkeypatch.setattr(minor_check, "_classify", classify)
+    return asked
+
+
+def test_a_window_without_a_verdict_is_decided_by_the_whole_request(auth_client, monkeypatch):
+    """Outside adult mode, a request that waits when the check can't run also
+    waits when only one window (with nothing in it) couldn't be read."""
+    from types import SimpleNamespace
+
+    from app.db import SessionLocal
+    from app.services import minor_check, picture_change
+    from app.services.safety import UnsafePromptError
+
+    aid = _avatar(auth_client)
+    pic = _made(auth_client, aid, "a lake at dawn")
+    steps = [_long(i) * 2 for i in range(12)]  # more than two windows
+    with SessionLocal() as db:
+        waits = _chain(db, pic["id"], ["a lingerie shoot by the lake, " + _long(20), *steps], pic["result_path"])
+        goes = _chain(db, pic["id"], ["a child runs along the shore, " + _long(20), *steps], pic["result_path"])
+
+        def check(frame: int, words: str) -> None:
+            picture_change.check_request(db, SimpleNamespace(prompt=words, first_frame_job_id=frame), "", kind="video")
+
+        asked = _outage(monkeypatch, lambda text, n: "part 11:" in text)
+        with pytest.raises(UnsafePromptError) as e:
+            check(waits, "the boat turns")
+        assert str(e.value) == minor_check.UNAVAILABLE
+        asked = _outage(monkeypatch, lambda text, n: True)
+        with pytest.raises(UnsafePromptError):
+            check(waits, "the boat turns back")
+        assert len(asked) == 1  # stopped at the first, each asked about once
+        # One that goes ahead without a verdict in one prompt goes ahead here
+        # too, but one window missed never hides what the next would refuse.
+        asked = _outage(monkeypatch, lambda text, n: True)
+        check(goes, "the boat turns")
+        assert len(asked) == 2
+        asked = _outage(monkeypatch, lambda text, n: n == 1)
+        check(goes, "the boat slows")
+        assert len(asked) > 2 and len(asked) == len(set(asked))
+        # After two missed the others aren't asked about, but a refusal given
+        # before for one of them still stands.
+        whole = picture_change.whole_request(db, SimpleNamespace(prompt="the boat stops", first_frame_job_id=goes))
+        windows = picture_change._windows(minor_check.quote_marks(whole[: -len("the boat stops")].strip()),
+                                          "the boat stops", "")
+        minor_check._store(minor_check.text_hash(windows[-1], ""), "minor_sexual", minor_check._identity(), "test")
+        asked = _outage(monkeypatch, lambda text, n: True)
+        with pytest.raises(UnsafePromptError) as e:
+            check(goes, "the boat stops")
+        assert str(e.value).startswith(minor_check.REFUSED) and len(asked) == 2 < len(windows)
+
+
+def test_windows_are_cut_between_words_and_fit(client, monkeypatch):
+    from app.services import content_mode, explicit_check, minor_check, picture_change
+
+    before = "a woman aged 24 " * 700
+    for size in (0, 3000, 4900):
+        own = "soft light " * (size // 11)
+        for w in picture_change._windows(before, own, "") or []:
+            head = w.split("\n…\n")[0] if "…" in w else ""
+            assert set(head.split()) <= {"a", "woman", "aged", "24"}
+            assert len(minor_check.classifier_text(w, "")) <= minor_check.JUDGE_WINDOW
+    # Just under the least room: the answer is to shorten; at it, every window fits.
+    base = picture_change._room("", "")
+    for room in range(picture_change.MIN_WINDOW - 5, picture_change.MIN_WINDOW + 120, 7):
+        windows = picture_change._windows(before, "x" * (base - room), "")
+        assert (windows is None) == (room < picture_change.MIN_WINDOW)
+        assert all(picture_change._fits(w, "") for w in windows or [])
+    # A clean deployment's explicit check reads each window whole as well.
+    monkeypatch.setattr(content_mode, "features", lambda: False)
+    assert explicit_check.active()
+    windows = picture_change._windows(before, "she turns", "")
+    assert len(windows) > 1 and all(len(w) <= explicit_check.PART for w in windows)

@@ -13,8 +13,9 @@ from typing import Iterable, Optional
 from sqlalchemy.orm import Session
 
 from .. import models
-from . import image_ops
+from . import image_ops, safety
 from . import model_registry as reg
+from .safety import UnsafePromptError
 
 OP = "edit"
 LABEL = "Changed"
@@ -127,20 +128,45 @@ def _behind_job(db: Session, job_id) -> _Behind:  # noqa: ANN001 — an id from 
 
 
 def opening_assets(db: Session, model: str, strategy: str, asset_ids: list[int]) -> list[int]:
-    """Which of a clip's reference pictures it really opens on (and, for
-    the second of frame pictures, ends on), as the video adapters send them:
-    the first two of a "frame_images" clip, and the first one on a model
-    that only works from a picture. The others are loose references, and so
-    are all of them on any other model. Pictures deleted since aren't sent."""
+    """Which of its reference pictures a clip about to be sent will really
+    open on (and, for the second of frame pictures, end on), as the video
+    adapters send them: the first of a "frame_images" clip, and the second
+    where the model can end on one; the first one on a model that only works
+    from a picture. The others are loose references, and so are all of them
+    on any other model. Pictures deleted since aren't sent. For a clip made
+    already: _opened_on."""
     from ..providers import video_capabilities
 
     if not asset_ids:
         return []
     there = {i for (i,) in db.query(models.Asset.id).filter(models.Asset.id.in_(asset_ids))}
     live = [i for i in dict.fromkeys(asset_ids) if i in there]
+    if not live:
+        return []
+    caps = video_capabilities(model)
     if strategy == "frame_images":
-        return live[:2]
-    return live[:1] if live and video_capabilities(model).needs_first_frame else []
+        return live[:2 if caps.last_frame or not caps.known else 1]
+    return live[:1] if caps.needs_first_frame else []
+
+
+def _opened_on(db: Session, clip: models.AssetGenerationJob) -> list[_Behind]:
+    """What is behind the reference picture a Studio clip made already
+    opened on: the first one it was sent, on a model that only works from a
+    picture. One deleted since still counts, as noted then. An id that is
+    neither there nor noted may have been the one: not known."""
+    from ..providers import video_capabilities
+    from .pipeline import _asset_ids
+
+    ids = _asset_ids(clip.reference_asset_ids_json)
+    if not ids or not video_capabilities(clip.provider_model or "").needs_first_frame:
+        return []
+    noted = (clip.options_json or {}).get(DELETED_SOURCES)
+    if (isinstance(noted, dict) and str(ids[0]) in noted) or db.get(models.Asset, ids[0]) is not None:
+        return [_behind_asset(db, ids[0], clip)]
+    # Gone without a note: before the clip was made (then the next one was
+    # sent) or after. Both are read, and the history isn't complete.
+    left = next((i for i in ids[1:] if db.get(models.Asset, i) is not None), None)
+    return [(None, False)] + ([_behind_asset(db, left, clip)] if left is not None else [])
 
 
 def _before(db: Session, step: models.AssetGenerationJob) -> list[_Behind]:
@@ -158,10 +184,7 @@ def _before(db: Session, step: models.AssetGenerationJob) -> list[_Behind]:
         out += [_behind_asset(db, int(i), step) for i in noted] if isinstance(noted, dict) and noted else [(None, False)]
     if step.output_kind == "video_clip" and not step.operation and not step.first_frame_job_id \
             and not step.first_frame_asset_id:
-        from .pipeline import _asset_ids
-
-        out += [_behind_asset(db, i, step) for i in opening_assets(
-            db, step.provider_model or "", "input_references", _asset_ids(step.reference_asset_ids_json))]
+        out += _opened_on(db, step)
     return out
 
 
@@ -208,14 +231,15 @@ def _all_words(db: Session, row, opens_on: Iterable[int] = ()) -> tuple[list[str
     """history() of every picture `row` is made from: a "Change this" job's
     source, or the picture a clip starts from (a Studio clip, a storyboard
     shot, or the request for one), chosen for it or (`opens_on`, asset ids)
-    the reference pictures it opens on (opening_assets)."""
+    the reference pictures it opens on (opening_assets). `picture_words`: an
+    ambient scene's own picture has no Studio result, only these."""
     behind: list[_Behind] = []
     if getattr(row, "source_job_id", None) or getattr(row, "first_frame_job_id", None):
         behind.append(_behind_job(db, getattr(row, "source_job_id", None) or row.first_frame_job_id))
     elif getattr(row, "source_asset_id", None) or getattr(row, "first_frame_asset_id", None):
         behind.append(_behind_asset(db, getattr(row, "source_asset_id", None) or row.first_frame_asset_id, row))
     behind += [_behind_asset(db, i) for i in opens_on]
-    words: list[str] = []
+    words: list[str] = [w for w in [(getattr(row, "picture_words", None) or "").strip()] if w]
     complete = True
     for job, known in behind:
         some, read = history(db, job)
@@ -253,6 +277,79 @@ def _fits(whole: str, negative: str) -> bool:
 # ones on the screen.
 COUNTS_CLIP = ("The words its starting picture was made from count too: choose another picture, or reword the clip.")
 COUNTS_CHANGE = "The words the picture was made from count too."
+SHORTEN = ("This was refused: together with the words its picture was made from, it is longer than the safety check "
+           "can read. Shorten what you wrote here, or its avoid list.")
+TOO_FAR_BACK = ("This was refused: the picture it is made from has a history longer than the safety check can read. "
+                "Choose another picture.")
+
+# A history longer than the check's model reads at once is read in
+# overlapping windows, each with the start of the history in front (it says
+# who is in the picture) and the row's own words behind.
+MIN_WINDOW = 960  # characters of history a window must have room for (what explicit_check.parts can cut to)
+HEAD = 600
+MAX_WINDOWS = 12
+
+
+class _Unread(UnsafePromptError):
+    """Refused because the check can't read all of it, not for what it says."""
+
+
+def _windows(before: str, own: str, negative: str) -> Optional[list[str]]:
+    """`before` (the words behind a picture) and `own` as texts the check's
+    model reads whole (and, on a clean deployment, the explicit check, which
+    would cut a longer one again); None when `own` leaves too little room."""
+    from . import explicit_check
+
+    room = _room(own, negative)
+    if explicit_check.active():
+        room = min(room, explicit_check.PART - len(own) - 2)
+    if room < MIN_WINDOW:
+        return None
+    head = before[: min(HEAD, room // 4)]
+    if len(head) < len(before) and not before[len(head)].isspace() and " " in head:
+        head = head[: head.rindex(" ")]  # never half a word, or half an age
+    head = head.strip()
+    out = explicit_check.parts(before, size=room - len(head) - 20)
+    return [f"{w}\n{own}" if i == 0 else f"{head}\n…\n{w}\n{own}" for i, w in enumerate(out)]
+
+
+def _paused(e: Exception) -> bool:
+    """The check couldn't run (no verdict), rather than refused."""
+    from . import explicit_check, minor_check
+
+    return str(e) in (minor_check.UNAVAILABLE, minor_check.UNAVAILABLE_CLEAN, minor_check.CREDIT,
+                      minor_check.CREDIT_CLEAN, explicit_check.PROMPT_UNAVAILABLE, explicit_check.PROMPT_CREDIT)
+
+
+def _check_windows(whole: str, windows: list[str], negative: str, kind: str, ask: bool) -> None:
+    """The model's part of the check of a request read in windows; the word
+    rules have read the whole. `ask`: it is asked about each (it would be
+    about the whole). What happens when it can't answer is decided by the
+    whole too: a request that waits then stops at the first window without
+    a verdict. One that may go ahead still has the others read; after a
+    second one (in an outage each can take until it times out) only a
+    refusal given before still counts, and nothing more is asked."""
+    from . import explicit_check, minor_check
+
+    waits = minor_check._fails_closed(whole, negative, kind)
+    missed = 0
+    for w in windows if ask else []:
+        if missed == 2:
+            if minor_check.cached(minor_check.text_hash(w, negative)) == "minor_sexual":
+                raise UnsafePromptError(minor_check.REFUSED)
+            continue
+        try:
+            # As a kind that always waits, so that a window without a
+            # verdict says so; the question and the verdict are the same.
+            minor_check._check_minors(w, negative, kind="script", words=False)
+        except safety.UnsafeScriptError as e:
+            if waits or not _paused(e):
+                raise
+            missed += 1
+    if explicit_check.active():
+        for w in windows:
+            explicit_check.check_prompt(w)
+        explicit_check.check_avoid(negative)
 
 
 def check_request(db: Session, row, negative: str = "", *, kind: str,  # noqa: ANN001
@@ -261,31 +358,38 @@ def check_request(db: Session, row, negative: str = "", *, kind: str,  # noqa: A
     when the picture adds no words. The row's own words are checked on their
     own as well, as every prompt is. Raises UnsafeScriptError.
 
-    A history longer than the check reads at once isn't refused for its
-    length, which nobody could shorten: the word rules read all of it, the
-    model what fits, the oldest words first (they say who is in the picture)
-    and the row's own last, and the provider's content check is on
-    (filter_on)."""
-    from . import minor_check, safety
+    A long history isn't refused for its length: the word rules read all of
+    it at once, and the model reads it in windows (_windows), every one of
+    them when it would be asked about the whole. What the model should judge
+    and can't is refused: the row's own words fill what it reads (they can
+    be shortened), or there are more than MAX_WINDOWS.
 
-    opens_on = list(opens_on)
+    Not covered: two facts far apart in a long history, neither at its start
+    nor in the row's own words, are never in one window, so only the word
+    rules see them together (a join of many clips, mostly)."""
+    from . import explicit_check, minor_check
+
     own = row.prompt or ""
-    whole = whole_request(db, row, opens_on)
+    whole = whole_request(db, row, list(opens_on))
     if whole == own:
         return
     try:
-        if not _fits(whole, negative):
-            safety.check_prompt(whole)
-            # Quoting (minor_check.quote_marks) can lengthen the text: a margin.
-            before = whole[: len(whole) - len(own)].strip()[: max(_room(own, negative) - 200, 0)]
-            whole = f"{before}\n{own}" if before else own
-            if not _fits(whole, negative):
-                return  # the row's own words fill the window: they are checked as every prompt is
-        minor_check.check_generation(whole, negative, kind=kind)
+        if _fits(whole, negative):
+            minor_check.check_generation(whole, negative, kind=kind)
+            return
+        minor_check._word_filter(whole, negative, kind)
+        ask = minor_check.needs_ai(whole, negative, kind=kind)
+        if not ask and not explicit_check.active():
+            return  # nothing the model is asked about, in one prompt or in many
+        # Quoted before it is measured and cut, as the check quotes it.
+        windows = _windows(minor_check.quote_marks(whole[: len(whole) - len(own)].strip()), own, negative)
+        if windows is None or len(windows) > MAX_WINDOWS or not all(_fits(w, negative) for w in windows):
+            raise _Unread(SHORTEN if windows is None else TOO_FAR_BACK)
+        _check_windows(whole, windows, negative, kind, ask)
+    except _Unread:
+        raise
     except safety.UnsafeScriptError as e:
-        paused = (minor_check.UNAVAILABLE, minor_check.UNAVAILABLE_CLEAN, minor_check.CREDIT,
-                  minor_check.CREDIT_CLEAN, minor_check.DECLINED)
-        if str(e) in paused:
+        if _paused(e) or str(e) in (minor_check.DECLINED, explicit_check.PROMPT_DECLINED):
             raise
         raise type(e)(f"{e} {COUNTS_CHANGE if kind == 'image' else COUNTS_CLIP}") from None
 
@@ -293,12 +397,10 @@ def check_request(db: Session, row, negative: str = "", *, kind: str,  # noqa: A
 def filter_on(db: Session, row, negative: str = "", opens_on: Iterable[int] = ()) -> bool:  # noqa: ANN001
     """Whether the picture `row` is made from must be sent with the
     provider's own content check on, whoever it shows: the whole request
-    names a minor (as a prompt naming one does), or not all of it could be
-    judged (a history too long, or with a step that can't be found any
-    more). Sogni and Runware have such a setting; OpenRouter's video models
+    names a minor (as a prompt naming one does), or it wasn't judged in one
+    look (a history read in windows, too long to be read to its start, or
+    with a step that can't be found any more). Sogni and Runware have such a setting; OpenRouter's video models
     have none, so there it changes nothing."""
-    from . import safety
-
     words, complete = _all_words(db, row, opens_on)
     whole = "\n".join([*words, row.prompt or ""])
     return not complete or safety.mentions_minor(whole) or (bool(words) and not _fits(whole, negative))

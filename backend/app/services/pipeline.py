@@ -3418,7 +3418,14 @@ def shot_opens_on(db: Session, project: models.VideoProject, shot: models.VideoS
 
 
 def check_shot_start(db: Session, project: models.VideoProject, shot: models.VideoShot, negative: str) -> None:
-    """check_start_picture for a storyboard shot, whichever picture its clip starts from."""
+    """check_start_picture for a storyboard shot, whichever picture its clip
+    starts from, before anything is made. Not for a talking head that will
+    be lip-synced: it uses none of them (when it falls back to a clip after
+    all, submit_shot_clip checks)."""
+    from ..providers import get_avatar
+
+    if shot.shot_type == "talking_head" and _hero_portrait(db, project) is not None and get_avatar():
+        return
     opens_on = shot_opens_on(db, project, shot)
     if shot.starts_from_picture or opens_on:
         check_start_picture(db, shot, negative, opens_on)
