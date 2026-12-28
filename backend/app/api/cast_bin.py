@@ -63,6 +63,10 @@ def delete_member(db: Session, kind: str, ref_id: int) -> None:
         Member.member_kind == kind, (Member.avatar_id if kind == "avatar" else Member.ingredient_id) == ref_id)}
     if kind == "avatar":
         used_by |= {i for (i,) in db.query(Project.id).filter(Project.primary_avatar_id == ref_id)}
+    # A shot can start from its picture in a project it isn't in the cast of.
+    Shot = models.VideoShot
+    used_by |= {i for (i,) in db.query(Shot.project_id).filter(
+        Shot.first_frame_asset_id.in_([a.id for a in owner.assets]))}
     _refuse_while_made(db, used_by)
     Model = models.CustomModel
     if db.query(Model.id).filter(Model.owner_kind == kind, Model.owner_id == ref_id,
@@ -97,7 +101,9 @@ def deleted_picture(bin_id: int, db: Session = Depends(get_db)) -> Response:
 @router.post("/cast-bin/{bin_id}/restore", status_code=204)
 def restore_deleted(bin_id: int, db: Session = Depends(get_db)) -> None:
     gone = _get(db, bin_id)
-    _refuse_while_made(db, _projects(gone))
+    Shot = models.VideoShot
+    shots = [s for s, _ in gone.data_json["links"]["shots"]]
+    _refuse_while_made(db, _projects(gone) | {i for (i,) in db.query(Shot.project_id).filter(Shot.id.in_(shots))})
     try:
         cast_bin.restore(db, gone)
     except cast_bin.Refused as e:

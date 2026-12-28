@@ -213,6 +213,32 @@ def test_not_while_a_video_with_it_is_being_made(auth_client):
     assert c.post(f"/api/cast-bin/{i}/restore").status_code == 204
 
 
+def test_nor_while_a_video_with_only_its_picture_is_being_made(auth_client):
+    from app.db import SessionLocal
+    from app.models import VideoProject, VideoShot
+
+    c = auth_client
+    a, pics = _member(c)
+    with SessionLocal() as db:
+        db.add(VideoProject(id=900, title="Film", status="generating"))
+        db.add(VideoShot(id=901, project_id=900, prompt="a lake", first_frame_asset_id=pics[0]["id"]))
+        db.commit()
+
+    def busy(on):
+        with SessionLocal() as db:
+            db.get(VideoProject, 900).status = "generating" if on else "draft"
+            db.commit()
+
+    assert c.delete(f"/api/avatars/{a}").status_code == 409 and _bin(c) == []
+    busy(False)
+    assert c.delete(f"/api/avatars/{a}").status_code == 204
+    i = _bin(c)[0]["id"]
+    busy(True)
+    assert c.post(f"/api/cast-bin/{i}/restore").status_code == 409 and len(_bin(c)) == 1
+    busy(False)
+    assert c.post(f"/api/cast-bin/{i}/restore").status_code == 204
+
+
 def test_not_while_a_model_is_trained_from_it(auth_client):
     from app.db import SessionLocal
     from app.models import CustomModel
