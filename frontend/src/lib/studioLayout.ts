@@ -22,6 +22,8 @@ type Stackable = {
   provider_model?: string | null;
   negative_prompt?: string | null;
   duration_seconds?: number | null;
+  audio?: boolean | null;
+  binned_at?: string | null;
   reference_asset_ids?: number[] | null;
   first_frame_job_id?: number | null;
   first_frame_asset_id?: number | null;
@@ -31,8 +33,8 @@ const DONE = ["completed", "saved"];
 
 /** What makes two finished results versions of one request: everything that
  *  was asked for is the same (the words and what to avoid, kind, shape, model,
- *  the reference pictures, and a clip's length and starting picture), in the
- *  same folder, for the same owner. null: never stacked (still being made,
+ *  the reference pictures, and a clip's length, sound and starting picture), in the
+ *  same folder (or the bin), for the same owner. null: never stacked (still being made,
  *  failed, named by its owner, or the result of an operation on a picture). */
 export function stackKey(job: Stackable | undefined, who: string): string | null {
   if (!job || job.operation || job.name || !DONE.includes(job.status) || !job.prompt.trim()) return null;
@@ -44,9 +46,12 @@ export function stackKey(job: Stackable | undefined, who: string): string | null
     job.aspect_ratio || "",
     job.provider_model || "",
     [...(job.reference_asset_ids || [])].sort((a, b) => a - b),
-    clip ? [job.duration_seconds ?? null, job.first_frame_job_id ?? null, job.first_frame_asset_id ?? null] : null,
+    clip
+      ? [job.duration_seconds ?? null, job.audio ?? null, job.first_frame_job_id ?? null, job.first_frame_asset_id ?? null]
+      : null,
     who,
     job.folder_id ?? null,
+    Boolean(job.binned_at),
   ]);
 }
 

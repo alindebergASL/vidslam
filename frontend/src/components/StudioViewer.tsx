@@ -56,6 +56,8 @@ export type ViewerActions = {
   onUpscale?: (item: ViewerItem) => void;
   /** Finished pictures: open "Change this…". */
   onChange?: (item: ViewerItem) => void;
+  /** Results in the bin: take it out. */
+  onPutBack?: (job: StudioJob) => void;
   /** Studio results: give it a name. */
   onName?: (job: StudioJob) => void;
   /** Operation results: the picture it was made from (null = gone or unknown). */
@@ -566,6 +568,11 @@ export function StudioViewer({
           <p className="text-xs text-ink-400 whitespace-pre-wrap break-words">Avoid: {job.negative_prompt}</p>
         )}
         <div className="flex flex-wrap gap-2 pt-1">
+          {job?.binned_at && actions.onPutBack && (
+            <button onClick={closeThen(() => actions.onPutBack!(job))} className={act} title="Out of the bin, back where it was">
+              Put back
+            </button>
+          )}
           {job && (
             <button
               onClick={() => actions.onFavorite(job)}

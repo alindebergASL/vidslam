@@ -675,6 +675,13 @@ class StudioBulkMove(StudioBulkIds):
 
 class StudioBulkBin(StudioBulkIds):
     binned: bool  # false = put back
+    keep: Optional[int] = None  # the version kept when the others go in: never one of `ids`
+
+    @model_validator(mode="after")
+    def _kept(self) -> "StudioBulkBin":
+        if self.keep is not None and (not self.binned or self.keep in self.ids):
+            raise ValueError("keep is the one that doesn't go in the bin")
+        return self
 
 
 class StudioBulkBinOut(BaseModel):

@@ -360,7 +360,7 @@ function Studio() {
   const listSeq = useRef(0);
 
   const { data: folders, refresh: refreshFolders } = useStudioFolders(
-    useMemo(() => jobs.map((j) => `${j.id}:${j.folder_id ?? ""}:${jobFor(j)}:${j.status === "failed"}`).join(), [jobs])
+    useMemo(() => jobs.map((j) => `${j.id}:${j.folder_id ?? ""}:${jobFor(j)}:${j.status === "failed"}:${Boolean(j.binned_at)}`).join(), [jobs])
   );
   // The open folder was deleted (elsewhere).
   useEffect(() => {
@@ -522,7 +522,7 @@ function Studio() {
   };
 
   useEffect(() => {
-    reload();
+    const listed = reload();
     api
       .imageModels()
       .then((ms) => setImageModels(ms.map(withKnownPrice)))
@@ -537,7 +537,8 @@ function Studio() {
     if (linked > 0) {
       api
         .getStudioJob(linked)
-        .then((j) => {
+        .then(async (j) => {
+          await listed.catch(() => undefined); // the first list would replace it
           setJobs((cur) => (cur.some((x) => x.id === j.id) ? cur : [j, ...cur]));
           if (!TERMINAL.includes(j.status)) setPendingJobIds((cur) => Array.from(new Set([...cur, j.id])));
           // A finished one opens in the viewer; a running one is the newest tile at the top.
@@ -774,7 +775,8 @@ function Studio() {
     setJobs((cur) => cur.map((j) => (j.id === job.id ? { ...j, favorite } : j)));
     try {
       const fresh = await api.updateStudioJob(job.id, { favorite });
-      setJobs((cur) => cur.map((j) => (j.id === fresh.id ? { ...j, ...fresh } : j)));
+      setJobs((cur) => changed(cur, fresh));
+      if (job.binned_at && !fresh.binned_at) toast.success("Starred, and out of the bin");
     } catch (e: any) {
       setJobs((cur) => cur.map((j) => (j.id === job.id ? { ...j, favorite: !favorite } : j)));
       toast.error(errorText(e, "Couldn't update the favorite"));
@@ -1008,19 +1010,47 @@ function Studio() {
     }
   };
 
-  // The bin: put aside, hidden, and deleted for good after a while.
-  const bin = async (ids: number[], binned: boolean) => {
+  // The list with a result as it is now: one that left the bin leaves the bin's page.
+  const changed = (cur: StudioJob[], now: StudioJob) =>
+    place === "bin" && !now.binned_at
+      ? cur.filter((j) => j.id !== now.id)
+      : cur.map((j) => (j.id === now.id ? { ...j, ...now } : j));
+
+  // The bin: put aside, hidden, and deleted for good after a while. `keep`:
+  // the version they are put aside for. Answers whether it went through.
+  const bin = async (ids: number[], binned: boolean, keep?: number): Promise<boolean> => {
     try {
-      const { moved, failed } = await api.bulkBinStudioJobs(ids, binned);
-      setJobs((cur) => (binned === (place === "bin") ? cur : cur.filter((j) => !moved.includes(j.id))));
+      const { moved, failed } = await api.bulkBinStudioJobs(ids, binned, keep);
+      setJobs((cur) =>
+        binned && place === "bin"
+          ? cur
+          : binned || place === "bin"
+          ? cur.filter((j) => !moved.includes(j.id))
+          : cur.map((j) => (moved.includes(j.id) ? { ...j, binned_at: null } : j))
+      );
       setChecked((cur) => cur.filter((id) => !moved.includes(id)));
       const what = moved.length === 1 ? "1 result" : `${moved.length} results`;
       const action = moved.length > 0 ? { label: "Undo", onClick: () => unbinRef.current(moved, !binned) } : undefined;
       if (failed) toast.error(errorText(failed, "Some couldn't be moved"), { action });
       else if (moved.length === 0) toast.info("Nothing was moved");
       else toast.success(binned ? `Put ${what} in the bin` : `Put ${what} back`, { action });
+      return true;
     } catch (e) {
       toast.error(errorText(e, binned ? "Couldn't put them in the bin" : "Couldn't put them back"));
+      return false;
+    }
+  };
+  // One at a time, and not right after one: closing the stack moves the next
+  // one under the finger, and a double click would press that.
+  const keeping = useRef(false);
+  const keepOne = async (kept: number, others: number[], close: () => void) => {
+    if (keeping.current) return;
+    keeping.current = true;
+    try {
+      if (await bin(others, true, kept)) close();
+      else await loadJobs().catch(() => undefined); // e.g. the list was old
+    } finally {
+      setTimeout(() => (keeping.current = false), 600);
     }
   };
   const unbin = async (ids: number[], binned: boolean) => {
@@ -1036,7 +1066,10 @@ function Studio() {
   const placed = (ids: number[], to: number | null) => {
     const stays = place === "all" || to === folderId;
     setJobs((cur) =>
-      stays ? cur.map((j) => (ids.includes(j.id) ? { ...j, folder_id: to } : j)) : cur.filter((j) => !ids.includes(j.id))
+      stays
+        ? // A folder takes it out of the bin.
+          cur.map((j) => (ids.includes(j.id) ? { ...j, folder_id: to, binned_at: to === null ? j.binned_at : null } : j))
+        : cur.filter((j) => !ids.includes(j.id))
     );
   };
   const undoMove = async (moved: StudioMoved[]) => {
@@ -1248,7 +1281,7 @@ function Studio() {
       small={tileSize === "small"}
       stack={stack}
       keepOne={keepOne}
-      binned={place === "bin"}
+      binned={Boolean(t.job?.binned_at)}
       onPutBack={() => t.jobId && bin([t.jobId], false)}
       onName={() => t.job && setNaming(t.job)}
       selected={t.assetId ? selectedRefs.includes(t.assetId) : false}
@@ -1311,11 +1344,8 @@ function Studio() {
       if (!open) return [renderTile(stack[0], info)];
       return stack.map((t, i) => {
         // Starred ones were picked out already: they stay.
-        const others = place === "bin" ? [] : stack.filter((x) => x.key !== t.key && !x.job?.favorite);
-        const keep = () => {
-          info.onToggle();
-          bin(others.map((x) => x.jobId!), true);
-        };
+        const others = t.job?.binned_at ? [] : stack.filter((x) => x.key !== t.key && !x.job?.favorite);
+        const keep = () => keepOne(t.jobId!, others.map((x) => x.jobId!), info.onToggle);
         return renderTile(t, i === 0 ? info : undefined, others.length > 0 ? { others: others.length, keep } : undefined);
       });
     });
@@ -1663,9 +1693,9 @@ function Studio() {
           onClose={() => setViewKey(null)}
           actions={{
             onFavorite: (job) => {
-              // Un-starring under the Favorites filter drops it from the list:
-              // step to the next result instead of closing.
-              if (job.favorite && favorites) {
+              // Un-starring under the Favorites filter drops it from the list, and
+              // so does a star in the bin: step to the next result instead of closing.
+              if (job.favorite ? favorites : place === "bin") {
                 const i = viewItems.findIndex((x) => x.jobId === job.id);
                 const neighbour = viewItems[i + 1] || viewItems[i - 1];
                 setViewKey(neighbour ? neighbour.key : null);
@@ -1692,6 +1722,7 @@ function Studio() {
             onUpscale: startUpscale,
             onChange: startChange,
             onName: setNaming,
+            onPutBack: (job) => bin([job.id], false),
             sourceUrl,
             onOpenSource: openSource,
             onSaveFrame: saveFrame,
@@ -1804,8 +1835,8 @@ function Studio() {
           onClose={() => setNaming(null)}
           onDone={(j) => {
             setNaming(null);
-            setJobs((cur) => cur.map((x) => (x.id === j.id ? { ...x, ...j } : x)));
-            toast.success(j.name ? "Named" : "Name taken off");
+            setJobs((cur) => changed(cur, j));
+            toast.success(!j.name ? "Name taken off" : naming.binned_at ? "Named, and out of the bin" : "Named");
           }}
         />
       )}
@@ -1939,7 +1970,7 @@ function TileCard({
   stack?: StackInfo;
   /** One of an open stack: keep it and put the others in the bin. */
   keepOne?: { others: number; keep: () => void };
-  /** The page shows the bin. */
+  /** It is in the bin. */
   binned: boolean;
   onPutBack: () => void;
   onName: () => void;

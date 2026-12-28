@@ -34,6 +34,12 @@ const key = (s) => (s[0] === "-" ? null : s[0]);
 assert.deepEqual(stacks(items, key), [["a1", "a2"], ["b1"], ["a3"], ["-1"], ["-2"], ["c1", "c2", "c3"]]);
 assert.deepEqual(stacks([], key), []);
 
+// A clip with sound and one without aren't versions of each other; nor is one in the bin of one that isn't.
+const clipOf = (over) => job({ output_kind: "video_clip", duration_seconds: 5, ...over });
+assert.notEqual(stackKey(clipOf({ audio: true }), "nobody"), stackKey(clipOf({ audio: false }), "nobody"));
+assert.equal(stackKey(clipOf({ audio: true }), "nobody"), stackKey(clipOf({ audio: true }), "nobody"));
+assert.notEqual(stackKey(job({ binned_at: "2026-12-01T00:00:00" }), "nobody"), stackKey(job(), "nobody"));
+
 // A named one stands alone, in front of the others of its stack, which still stack.
 assert.equal(stackKey(job({ name: "Final" }), "nobody"), null);
 const isNamed = (s) => s.endsWith("*");

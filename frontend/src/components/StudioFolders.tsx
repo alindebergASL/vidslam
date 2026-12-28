@@ -79,8 +79,8 @@ export function FolderBar({
       </div>
       {place === "bin" && (
         <p className="text-xs text-ink-300">
-          What is here is deleted {data.bin_days} days after it went in. Until then you can put it back. Anything you star
-          here is kept.
+          What is here is deleted {data.bin_days} days after it went in. Until then you can put it back. Star it, name it,
+          keep it with someone or move it to a folder, and it leaves the bin too.
         </p>
       )}
       {open && (

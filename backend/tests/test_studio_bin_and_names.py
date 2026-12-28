@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from .test_image_ops import _avatar, _picture
 
 JOBS = "/api/studio/jobs"
@@ -78,22 +80,141 @@ def test_only_finished_results_go_in(auth_client):
     assert _bin(auth_client, ids) == {"changed": ids[3:], "missing": ids[:3]}
 
 
-def test_starred_and_named_results_stay_out_and_are_never_purged(auth_client):
-    from app.api.studio import BIN_DAYS, purge_bin
+def _set_binned(ids, at) -> None:
+    from app.db import SessionLocal
+    from app.models import AssetGenerationJob as Job
+
+    with SessionLocal() as db:
+        db.query(Job).filter(Job.id.in_(ids)).update({Job.binned_at: at}, synchronize_session=False)
+        db.commit()
+
+
+def _purge(days: float = 31) -> int:
+    from app.api.studio import purge_bin
     from app.db import SessionLocal
 
+    with SessionLocal() as db:
+        return purge_bin(db, datetime.utcnow() + timedelta(days=days))
+
+
+def test_starred_and_named_results_stay_out_and_are_never_purged(auth_client):
     aid = _avatar(auth_client)
-    star, named, a, b, c = (_picture(auth_client, aid)["id"] for _ in range(5))
+    star, named, a = (_picture(auth_client, aid)["id"] for _ in range(3))
     auth_client.patch(f"{JOBS}/{star}", json={"favorite": True})
     auth_client.patch(f"{JOBS}/{named}", json={"name": "Final"})
-    assert _bin(auth_client, [star, named, a, b, c]) == {"changed": [a, b, c], "missing": [star, named]}
-    # Picked out while in the bin: kept when it is emptied.
-    auth_client.patch(f"{JOBS}/{a}", json={"favorite": True})
-    auth_client.patch(f"{JOBS}/{b}", json={"name": "Maybe"})
+    assert _bin(auth_client, [star, named, a]) == {"changed": [a], "missing": [star, named]}
+    # However they got in: the emptying leaves them.
+    _set_binned([star, named], datetime.utcnow())
+    assert _purge() == 1
+    assert _ids(auth_client, binned=True) == [named, star]
+
+
+def test_choosing_a_result_takes_it_out_of_the_bin(auth_client):
+    aid = _avatar(auth_client)
+    folder = auth_client.post("/api/studio/folders", json={"name": "Lake"}).json()["id"]
+    picks = [_picture(auth_client, aid)["id"] for _ in range(6)]
+    star, stars, name, move, keep, save = picks
+    assert _bin(auth_client, picks)["changed"] == picks
+    # Neither of these chooses anything.
+    auth_client.patch(f"{JOBS}/{star}", json={"favorite": False, "name": ""})
+    auth_client.post(f"{JOBS}/bulk-move", json={"ids": picks, "folder_id": None})
+    auth_client.post(f"{JOBS}/bulk-assign", json={"ids": picks, "for_kind": "none", "for_id": 0})
+    assert len(_ids(auth_client, binned=True)) == 6
+
+    assert auth_client.patch(f"{JOBS}/{star}", json={"favorite": True}).json()["binned_at"] is None
+    auth_client.post(f"{JOBS}/bulk-favorite", json={"ids": [stars], "favorite": True})
+    assert auth_client.patch(f"{JOBS}/{name}", json={"name": "Final"}).json()["binned_at"] is None
+    auth_client.post(f"{JOBS}/bulk-move", json={"ids": [move], "folder_id": folder})
+    auth_client.post(f"{JOBS}/bulk-assign", json={"ids": [keep], "for_kind": "avatar", "for_id": aid})
+    assert auth_client.post(f"{JOBS}/{save}/save", json={}).status_code == 200
+    assert _ids(auth_client, binned=True) == [] and set(_ids(auth_client)) == set(picks)
+
+
+def test_the_kept_version_is_never_the_one_that_goes(auth_client):
+    aid = _avatar(auth_client)
+    a, b, c = (_picture(auth_client, aid)["id"] for _ in range(3))
+
+    def keep(kept, others, status=200):
+        r = auth_client.post(f"{JOBS}/bulk-bin", json={"ids": others, "binned": True, "keep": kept})
+        assert r.status_code == status, r.text
+        return r.json()
+
+    assert keep(a, [b, c])["changed"] == [b, c]
+    # Another device still shows all three, and keeps another one.
+    assert keep(b, [a, c]) == {"changed": [a], "missing": [c]}
+    assert _ids(auth_client) == [b] and _ids(auth_client, binned=True) == [c, a]
+    # The kept one is gone: the others stay where they are.
+    assert _bin(auth_client, [a, c], binned=False)["changed"] == [a, c]
+    auth_client.delete(f"{JOBS}/{b}")
+    assert "nothing was put in the bin" in keep(b, [a, c], 409)["detail"]
+    assert set(_ids(auth_client)) == {a, c}
+    keep(a, [a, c], 422)
+    assert auth_client.post(f"{JOBS}/bulk-bin", json={"ids": [c], "binned": False, "keep": a}).status_code == 422
+
+
+def test_what_a_story_or_a_shot_uses_stays_and_its_days_start_after_that(auth_client):
+    from app.db import SessionLocal
+    from app.models import AssetGenerationJob as Job
+    from app.models import VideoProject, VideoShot
+
+    aid = _avatar(auth_client)
+    shot, story, free = (_picture(auth_client, aid)["id"] for _ in range(3))
+    _bin(auth_client, [shot, story, free])
     with SessionLocal() as db:
-        assert purge_bin(db, datetime.utcnow() + timedelta(days=BIN_DAYS + 1)) == 1
-    assert _ids(auth_client, binned=True) == [b, a]
-    assert _bin(auth_client, [a, b], binned=False)["changed"] == [a, b]  # and can always come back
+        db.add(VideoProject(id=900, title="Film"))
+        db.add(VideoProject(id=901, title="Story", story_config_json={"pictures": [
+            {"chapter": 0, "kind": "studio", "id": story, "file": "a.png"},
+            {"chapter": 1, "kind": "cast", "id": free, "file": "b.png"}]}))  # a Cast picture with that number
+        db.add(VideoProject(id=902, title="Odd", story_config_json={"pictures": None}))
+        db.add(VideoShot(project_id=900, prompt="a lake", first_frame_job_id=shot))
+        db.commit()
+    assert _purge(31) == 1
+    assert _ids(auth_client, binned=True) == [story, shot]
+    # No longer used the day after: 30 days from then, not at once.
+    with SessionLocal() as db:
+        db.query(VideoShot).update({VideoShot.first_frame_job_id: None})
+        db.query(VideoProject).filter(VideoProject.id == 901).update({VideoProject.story_config_json: None})
+        db.commit()
+    assert _purge(32) == 0
+    assert _purge(60) == 0
+    assert _purge(62) == 2
+    with SessionLocal() as db:
+        assert {j.status for j in db.query(Job).filter(Job.id.in_([shot, story, free]))} == {"deleted"}
+
+
+def test_the_bin_is_emptied_a_few_at_a_time(auth_client, monkeypatch):
+    from app.api import studio
+
+    aid = _avatar(auth_client)
+    ids = [_picture(auth_client, aid)["id"] for _ in range(5)]
+    _bin(auth_client, ids)
+    monkeypatch.setattr(studio, "_PURGE_BATCH", 2)
+    sizes: list[int] = []
+    real = studio._remove_files
+    monkeypatch.setattr(studio, "_remove_files", lambda db, files: (sizes.append(len(files)), real(db, files)))
+    assert _purge() == 5
+    assert sizes == [2, 2, 1] and _ids(auth_client, binned=True) == []
+
+
+def test_what_someone_is_changing_right_now_is_not_deleted(auth_client):
+    """Put back (or starred, or chosen) while the bin is being emptied."""
+    from app.db import SessionLocal, engine
+    from app.models import AssetGenerationJob as Job
+    from app.services import studio_bin
+
+    if engine.dialect.name != "postgresql":
+        pytest.skip("rows are only locked by PostgreSQL")
+    aid = _avatar(auth_client)
+    a, b = _picture(auth_client, aid), _picture(auth_client, aid)
+    _bin(auth_client, [a["id"], b["id"]])
+    with SessionLocal() as other:
+        studio_bin.take_out(other, [a["id"]])  # not committed yet
+        assert _purge() == 1  # b; it doesn't wait for a
+        other.commit()
+    assert _purge() == 0
+    assert _ids(auth_client) == [a["id"]] and Path(a["result_path"]).exists()
+    with SessionLocal() as db:
+        assert db.get(Job, b["id"]).status == "deleted"
 
 
 def test_emptying_the_bin_and_event_pruning_do_not_hold_each_other_up(auth_client, monkeypatch):
@@ -113,10 +234,11 @@ def test_emptying_the_bin_and_event_pruning_do_not_hold_each_other_up(auth_clien
 
 
 def test_the_bin_is_emptied_after_its_days(auth_client):
-    from app.api.studio import BIN_DAYS, purge_bin
+    from app.api.studio import purge_bin
     from app.db import SessionLocal
     from app.models import AssetGenerationJob as Job
     from app.models import VideoProject, VideoShot
+    from app.services.studio_bin import BIN_DAYS
 
     aid = _avatar(auth_client)
     old, recent, used, out = (_picture(auth_client, aid) for _ in range(4))

@@ -552,6 +552,8 @@ export type StudioJob = {
   output_kind: "image" | "video_clip";
   /** The owner's own name for it ("" = none). */
   name?: string;
+  /** In the bin since (null = it isn't). */
+  binned_at?: string | null;
   prompt: string;
   duration_seconds: number;
   provider: string;
@@ -2980,12 +2982,13 @@ export const api = {
       });
       return r.moved;
     }),
-  /** Put finished results in the bin, or (false) back. Answers the ids it changed. As bulkMoveStudioJobs. */
-  bulkBinStudioJobs: (ids: number[], binned: boolean) =>
+  /** Put finished results in the bin, or (false) back. Answers the ids it changed. As bulkMoveStudioJobs.
+   *  `keep`: the version they are put aside for; nothing moves when it was deleted. */
+  bulkBinStudioJobs: (ids: number[], binned: boolean, keep?: number) =>
     inParts(ids, async (part) => {
       const r = await req<{ changed: number[] }>("/api/studio/jobs/bulk-bin", {
         method: "POST",
-        body: JSON.stringify({ ids: part, binned }),
+        body: JSON.stringify({ ids: part, binned, keep }),
       });
       return r.changed;
     }),

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile
-from sqlalchemy import case, func, or_
+from sqlalchemy import case, func, or_, update
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -49,7 +49,7 @@ from ..schemas.api import (
     StudioSkipped,
     StudioUpscaleRequest,
 )
-from ..services import provider_gate, thumbs
+from ..services import provider_gate, studio_bin, thumbs
 from ..services.image_ops import NOBODY, beside, kept_with, live_folder, owner_exists
 from ..services.model_registry import LOCAL_PREFIX
 from ..services.pictures import picture_response
@@ -309,8 +309,6 @@ def _live_job(db: Session, job_id: int) -> Optional[models.AssetGenerationJob]:
     return None if j is None or j.status == STUDIO_DELETED else j
 
 
-BIN_DAYS = 30  # how long the bin keeps a result before it is deleted
-
 # Statuses a job leaves for good; anything else is still being worked on.
 _TERMINAL = ("completed", "saved", "failed", STUDIO_DELETED)
 
@@ -404,9 +402,11 @@ def get_job(job_id: int, db: Session = Depends(get_db)) -> StudioJobOut:
 
 @router.patch("/jobs/{job_id}", response_model=StudioJobOut)
 def update_job(job_id: int, body: StudioJobUpdate, db: Session = Depends(get_db)) -> StudioJobOut:
-    j = _live_job(db, job_id)
+    j = studio_bin.lock_live(db, [job_id]).get(job_id)
     if j is None:
         raise HTTPException(404, "job not found")
+    if body.favorite or body.name:
+        j.binned_at = None  # picked out
     if body.favorite is not None:
         j.favorite = body.favorite
     if body.label is not None:
@@ -489,6 +489,7 @@ def save_job(
         raise HTTPException(400, reason)
     if not owner_exists(db, kind, owner_id):
         raise HTTPException(404, "owner not found")
+    studio_bin.take_out(db, [j.id])
     try:
         return save_studio_result_as_asset(
             db, j, asset_type=chosen, owner_kind=kind, owner_id=owner_id
@@ -511,6 +512,7 @@ def bulk_save(body: StudioBulkSave, db: Session = Depends(get_db)) -> StudioBulk
         reason = "not found" if j is None else _unsavable(j)
         if reason is None:
             try:
+                studio_bin.take_out(db, [j.id])
                 asset = save_studio_result_as_asset(
                     db, j, asset_type=body.asset_type, owner_kind=body.owner_kind, owner_id=body.owner_id
                 )
@@ -653,7 +655,7 @@ def list_folders(db: Session = Depends(get_db)) -> StudioFoldersOut:
     binned = db.query(func.count(Job.id)).filter(Job.status != STUDIO_DELETED, Job.binned_at.is_not(None)).scalar()
     return StudioFoldersOut(folders=[StudioFolderOut(id=f.id, name=f.name, count=counts.get(f.id, 0)) for f in folders],
                             everything=sum(counts.values()), unsorted=unsorted or 0, binned=binned or 0,
-                            bin_days=BIN_DAYS)
+                            bin_days=studio_bin.BIN_DAYS)
 
 
 @router.post("/folders", response_model=StudioFolderOut, status_code=201)
@@ -676,7 +678,7 @@ def rename_folder(folder_id: int, body: StudioFolderIn, db: Session = Depends(ge
 
 
 def _move(db: Session, which, **place) -> None:  # noqa: ANN001 — a filter
-    """Set where results are (folder_id, for_avatar_id, for_ingredient_id, binned_at).
+    """Set where results are (folder_id, for_avatar_id, for_ingredient_id).
     `updated_at` is kept: the sweepers read it as activity."""
     Job = models.AssetGenerationJob
     db.query(Job).filter(which).update({**place, "updated_at": Job.updated_at}, synchronize_session=False)
@@ -698,8 +700,10 @@ def bulk_move(body: StudioBulkMove, db: Session = Depends(get_db)) -> StudioBulk
     the folder each was in. Who a result is for doesn't change."""
     _check_folder(db, body.folder_id)
     Job = models.AssetGenerationJob
-    was = dict(db.query(Job.id, Job.folder_id).filter(Job.id.in_(body.ids), Job.status != STUDIO_DELETED).all())
+    was = {i: j.folder_id for i, j in studio_bin.lock_live(db, body.ids).items()}
     _move(db, Job.id.in_(list(was)), folder_id=body.folder_id)
+    if body.folder_id is not None:
+        studio_bin.take_out(db, was)
     db.commit()
     return StudioBulkMoveOut(moved=[StudioMoved(id=i, from_folder_id=was[i]) for i in body.ids if i in was],
                              missing=[i for i in body.ids if i not in was])
@@ -710,31 +714,48 @@ def bulk_bin(body: StudioBulkBin, db: Session = Depends(get_db)) -> StudioBulkBi
     """Put finished results in the bin, or take them out. Nothing is deleted
     until purge_bin does, BIN_DAYS later; a project that uses one keeps
     working. One still being made can't go in, nor one that is starred or
-    has a name: its owner picked it out."""
+    has a name: its owner picked it out. `keep`: the version these are put
+    aside for. It is out of the bin afterwards, and nothing moves when it
+    was deleted, so that one is always left."""
     Job = models.AssetGenerationJob
+    live = studio_bin.lock_live(db, [*body.ids, *([body.keep] if body.keep else [])])
+    if body.keep:
+        if body.keep not in live or live[body.keep].status not in ("completed", "saved"):
+            raise HTTPException(409, "The one to keep was deleted, so nothing was put in the bin")
+        studio_bin.take_out(db, [body.keep])
     which = [Job.id.in_(body.ids), Job.status.in_(("completed", "saved", "failed"))]
     which += ([Job.binned_at.is_(None), Job.favorite.is_(False), Job.name == ""] if body.binned
               else [Job.binned_at.is_not(None)])
-    found = {i for (i,) in db.query(Job.id).filter(*which)}
-    _move(db, Job.id.in_(found), binned_at=datetime.utcnow() if body.binned else None)
+    changed = set(db.execute(
+        update(Job).where(*which).values(binned_at=datetime.utcnow() if body.binned else None,
+                                         updated_at=Job.updated_at)
+        .returning(Job.id), execution_options={"synchronize_session": False}).scalars())
     db.commit()
-    return StudioBulkBinOut(changed=[i for i in body.ids if i in found],
-                            missing=[i for i in body.ids if i not in found])
+    return StudioBulkBinOut(changed=[i for i in body.ids if i in changed],
+                            missing=[i for i in body.ids if i not in changed])
+
+
+_PURGE_BATCH, _PURGE_MOST = 20, 500
 
 
 def purge_bin(db: Session, now: Optional[datetime] = None) -> int:
     """Delete what has been in the bin for BIN_DAYS (the sweeper's daily
-    step). A picture a storyboard shot starts from stays while it does, and
-    so does one that was starred or named while it was there."""
-    Job, Shot = models.AssetGenerationJob, models.VideoShot
-    used = db.query(Shot.first_frame_job_id).filter(Shot.first_frame_job_id.is_not(None))
-    old = (db.query(Job).filter(Job.status != STUDIO_DELETED,
-                                Job.binned_at < (now or datetime.utcnow()) - timedelta(days=BIN_DAYS),
-                                Job.favorite.is_(False), Job.name == "", Job.id.not_in(used)).limit(500).all())
-    files = [f for j in old for f in _tombstone(db, j)]
+    step), a few at a time. What a storyboard shot starts from or a story
+    shows stays while it does, and its days only run after that; so does
+    one that has a star or a name. As with Delete, something that was made
+    from a deleted picture can't be run again."""
+    studio_bin.restart(db, studio_bin.in_use(db), now)
     db.commit()
-    _remove_files(db, files)
-    return len(old)
+    gone = 0
+    while gone < _PURGE_MOST:
+        batch = studio_bin.due(db, now, _PURGE_BATCH)
+        files = [f for j in batch for f in _tombstone(db, j)]
+        db.commit()
+        _remove_files(db, files)
+        gone += len(batch)
+        if len(batch) < _PURGE_BATCH:
+            break
+    return gone
 
 
 @router.post("/jobs/bulk-assign", response_model=StudioBulkAssignOut)
@@ -745,9 +766,10 @@ def bulk_assign(body: StudioBulkAssign, db: Session = Depends(get_db)) -> Studio
     if not owner_exists(db, body.for_kind, body.for_id):
         raise HTTPException(404, "They were deleted from Cast")
     Job = models.AssetGenerationJob
-    was = {i: (a, g) for i, a, g in db.query(Job.id, Job.for_avatar_id, Job.for_ingredient_id)
-           .filter(Job.id.in_(body.ids), Job.status != STUDIO_DELETED)}
+    was = {i: (j.for_avatar_id, j.for_ingredient_id) for i, j in studio_bin.lock_live(db, body.ids).items()}
     _move(db, Job.id.in_(list(was)), **kept_with(body.for_kind, body.for_id))
+    if body.for_kind != NOBODY:
+        studio_bin.take_out(db, was)
     db.commit()
 
     def out(i: int) -> StudioAssigned:
@@ -772,11 +794,14 @@ def list_guessed(db: Session = Depends(get_db)) -> StudioGuessedOut:
 def bulk_favorite(body: StudioBulkFavorite, db: Session = Depends(get_db)) -> StudioBulkFavoriteOut:
     updated: list[int] = []
     missing: list[int] = []
+    live = studio_bin.lock_live(db, body.ids)
     for job_id in body.ids:
-        j = _live_job(db, job_id)
+        j = live.get(job_id)
         if j is None:
             missing.append(job_id)
             continue
+        if body.favorite:
+            j.binned_at = None  # picked out
         j.favorite = body.favorite
         updated.append(job_id)
     db.commit()
