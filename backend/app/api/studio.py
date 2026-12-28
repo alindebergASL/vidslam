@@ -713,10 +713,12 @@ def bulk_move(body: StudioBulkMove, db: Session = Depends(get_db)) -> StudioBulk
 def bulk_bin(body: StudioBulkBin, db: Session = Depends(get_db)) -> StudioBulkBinOut:
     """Put finished results in the bin, or take them out. Nothing is deleted
     until purge_bin does, BIN_DAYS later; a project that uses one keeps
-    working. One still being made can't go in."""
+    working. One still being made can't go in, nor one that is starred or
+    has a name: its owner picked it out."""
     Job = models.AssetGenerationJob
     which = [Job.id.in_(body.ids), Job.status.in_(("completed", "saved", "failed"))]
-    which.append(Job.binned_at.is_(None) if body.binned else Job.binned_at.is_not(None))
+    which += ([Job.binned_at.is_(None), Job.favorite.is_(False), Job.name == ""] if body.binned
+              else [Job.binned_at.is_not(None)])
     found = {i for (i,) in db.query(Job.id).filter(*which)}
     _move(db, Job.id.in_(found), binned_at=datetime.utcnow() if body.binned else None)
     db.commit()
@@ -726,12 +728,13 @@ def bulk_bin(body: StudioBulkBin, db: Session = Depends(get_db)) -> StudioBulkBi
 
 def purge_bin(db: Session, now: Optional[datetime] = None) -> int:
     """Delete what has been in the bin for BIN_DAYS (the sweeper's daily
-    step). A picture a storyboard shot starts from stays while it does."""
+    step). A picture a storyboard shot starts from stays while it does, and
+    so does one that was starred or named while it was there."""
     Job, Shot = models.AssetGenerationJob, models.VideoShot
     used = db.query(Shot.first_frame_job_id).filter(Shot.first_frame_job_id.is_not(None))
     old = (db.query(Job).filter(Job.status != STUDIO_DELETED,
                                 Job.binned_at < (now or datetime.utcnow()) - timedelta(days=BIN_DAYS),
-                                Job.id.not_in(used)).limit(500).all())
+                                Job.favorite.is_(False), Job.name == "", Job.id.not_in(used)).limit(500).all())
     files = [f for j in old for f in _tombstone(db, j)]
     db.commit()
     _remove_files(db, files)

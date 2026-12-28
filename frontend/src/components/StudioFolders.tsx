@@ -79,7 +79,8 @@ export function FolderBar({
       </div>
       {place === "bin" && (
         <p className="text-xs text-ink-300">
-          What is here is deleted {data.bin_days} days after it went in. Until then you can put it back.
+          What is here is deleted {data.bin_days} days after it went in. Until then you can put it back. Anything you star
+          here is kept.
         </p>
       )}
       {open && (

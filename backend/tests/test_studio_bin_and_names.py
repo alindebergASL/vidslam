@@ -78,6 +78,40 @@ def test_only_finished_results_go_in(auth_client):
     assert _bin(auth_client, ids) == {"changed": ids[3:], "missing": ids[:3]}
 
 
+def test_starred_and_named_results_stay_out_and_are_never_purged(auth_client):
+    from app.api.studio import BIN_DAYS, purge_bin
+    from app.db import SessionLocal
+
+    aid = _avatar(auth_client)
+    star, named, a, b, c = (_picture(auth_client, aid)["id"] for _ in range(5))
+    auth_client.patch(f"{JOBS}/{star}", json={"favorite": True})
+    auth_client.patch(f"{JOBS}/{named}", json={"name": "Final"})
+    assert _bin(auth_client, [star, named, a, b, c]) == {"changed": [a, b, c], "missing": [star, named]}
+    # Picked out while in the bin: kept when it is emptied.
+    auth_client.patch(f"{JOBS}/{a}", json={"favorite": True})
+    auth_client.patch(f"{JOBS}/{b}", json={"name": "Maybe"})
+    with SessionLocal() as db:
+        assert purge_bin(db, datetime.utcnow() + timedelta(days=BIN_DAYS + 1)) == 1
+    assert _ids(auth_client, binned=True) == [b, a]
+    assert _bin(auth_client, [a, b], binned=False)["changed"] == [a, b]  # and can always come back
+
+
+def test_emptying_the_bin_and_event_pruning_do_not_hold_each_other_up(auth_client, monkeypatch):
+    from app.api import studio
+    from app.services import events, sweepers
+
+    def broken(*a, **k):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(sweepers, "_last_prune", 0.0)
+    monkeypatch.setattr(events, "prune", broken)
+    assert sweepers.run_once()["emptied_from_bin"] == 0
+    monkeypatch.undo()
+    monkeypatch.setattr(sweepers, "_last_prune", 0.0)
+    monkeypatch.setattr(studio, "purge_bin", broken)
+    assert "pruned_reference_copies" in sweepers.run_once()
+
+
 def test_the_bin_is_emptied_after_its_days(auth_client):
     from app.api.studio import BIN_DAYS, purge_bin
     from app.db import SessionLocal

@@ -679,7 +679,7 @@ class StudioBulkBin(StudioBulkIds):
 
 class StudioBulkBinOut(BaseModel):
     changed: list[int]  # what this request moved, for Undo
-    missing: list[int]  # deleted, still being made, or there already
+    missing: list[int]  # deleted, still being made, starred, named, or there already
 
 
 class StudioMoved(BaseModel):

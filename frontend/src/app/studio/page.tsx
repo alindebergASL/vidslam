@@ -1309,13 +1309,15 @@ function Studio() {
       };
       // The newest is on top, and the badge stays on it when the stack opens.
       if (!open) return [renderTile(stack[0], info)];
-      const keep = (t: Tile) => {
-        info.onToggle();
-        bin(stack.filter((x) => x.key !== t.key).map((x) => x.jobId!), true);
-      };
-      return stack.map((t, i) =>
-        renderTile(t, i === 0 ? info : undefined, place === "bin" ? undefined : { others: stack.length - 1, keep: () => keep(t) })
-      );
+      return stack.map((t, i) => {
+        // Starred ones were picked out already: they stay.
+        const others = place === "bin" ? [] : stack.filter((x) => x.key !== t.key && !x.job?.favorite);
+        const keep = () => {
+          info.onToggle();
+          bin(others.map((x) => x.jobId!), true);
+        };
+        return renderTile(t, i === 0 ? info : undefined, others.length > 0 ? { others: others.length, keep } : undefined);
+      });
     });
   };
 
@@ -2283,7 +2285,7 @@ function TileCard({
             small ? "bottom-1 py-0.5 px-2 pointer-coarse:min-h-9" : "bottom-14"
           )}
           aria-label={`Keep this one and put the other ${keepOne.others} in the bin`}
-          title={`Keep this one and put the other ${keepOne.others} in the bin (you can put them back)`}
+          title={`Keep this one and put the other ${keepOne.others} in the bin (you can put them back). Starred ones stay.`}
         >
           {small ? "Keep" : "Keep this one"}
         </button>
