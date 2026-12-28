@@ -56,6 +56,10 @@ export type ViewerActions = {
   onUpscale?: (item: ViewerItem) => void;
   /** Finished pictures: open "Change this…". */
   onChange?: (item: ViewerItem) => void;
+  /** Results in the bin: take it out. */
+  onPutBack?: (job: StudioJob) => void;
+  /** Studio results: give it a name. */
+  onName?: (job: StudioJob) => void;
   /** Operation results: the picture it was made from (null = gone or unknown). */
   sourceUrl?: (job: StudioJob) => string | null;
   /** Operation results: show the picture it was made from. */
@@ -79,7 +83,11 @@ const FOCUSABLE =
 /** The file name (without extension) and the extension a download gets;
  *  "" = take it from the file's type once fetched. */
 export function downloadName(item: ViewerItem): { base: string; ext: string } {
-  if (item.job) return { base: `studio-${item.job.id}`, ext: extFromPath(item.job.result_path) };
+  if (item.job) {
+    // Its own name, without what a file name can't hold.
+    const own = (item.job.name || "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").replace(/^[. ]+|[. ]+$/g, "");
+    return { base: own || `studio-${item.job.id}`, ext: extFromPath(item.job.result_path) };
+  }
   const a = item.asset;
   return {
     base: `cast-${item.assetId ?? "picture"}`,
@@ -560,6 +568,11 @@ export function StudioViewer({
           <p className="text-xs text-ink-400 whitespace-pre-wrap break-words">Avoid: {job.negative_prompt}</p>
         )}
         <div className="flex flex-wrap gap-2 pt-1">
+          {job?.binned_at && actions.onPutBack && (
+            <button onClick={closeThen(() => actions.onPutBack!(job))} className={act} title="Out of the bin, back where it was">
+              Put back
+            </button>
+          )}
           {job && (
             <button
               onClick={() => actions.onFavorite(job)}
@@ -591,6 +604,11 @@ export function StudioViewer({
               title="Make a copy with the background cut out (transparent PNG); the original stays"
             >
               {actions.removeBackgroundLabel || "Remove background"}
+            </button>
+          )}
+          {job && finished && actions.onName && (
+            <button onClick={closeThen(() => actions.onName!(job))} className={act} title="Give it a name you can search for">
+              {job.name ? "Rename…" : "Name…"}
             </button>
           )}
           {isPicture && actions.onChange && (

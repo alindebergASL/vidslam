@@ -398,6 +398,28 @@ def test_the_video_outlives_its_story_and_the_pictures(auth_client, calls):  # n
     assert not Path(path).exists()
 
 
+def test_a_picture_in_studios_bin_is_kept_for_the_story(auth_client, calls):  # noqa: F811
+    from datetime import datetime, timedelta
+
+    from app.api.studio import purge_bin
+
+    sid = _made(auth_client)["id"]
+    _render(auth_client, sid)
+    red, blue = _pictures(auth_client)
+    ch = _state(auth_client, sid)["chapters"][0]["index"]
+    put = lambda ids: auth_client.post("/api/studio/jobs/bulk-bin", json={"ids": ids, "binned": True})  # noqa: E731
+    put([red])
+    _make(auth_client, sid, [(ch, red)])  # chosen: out of the bin
+    assert auth_client.get(f"/api/studio/jobs/{red}").json()["binned_at"] is None
+    assert put([red, blue]).json()["changed"] == [red, blue]
+    db = _db()
+    try:
+        assert purge_bin(db, datetime.utcnow() + timedelta(days=31)) == 1
+    finally:
+        db.close()
+    assert _state(auth_client, sid)["chapters"][0]["picture"]["id"] == red  # for its next video
+
+
 def test_a_changed_story_must_be_rendered_again(auth_client, calls):  # noqa: F811
     sid = _made(auth_client)["id"]
     _render(auth_client, sid)

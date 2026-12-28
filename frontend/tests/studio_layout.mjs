@@ -1,7 +1,7 @@
 // Studio's stacks and headings. Run: node --experimental-strip-types tests/studio_layout.mjs
 import assert from "node:assert/strict";
 
-const { byName, stackKey, stacks } = await import("../src/lib/studioLayout.ts");
+const { byName, namedFirst, stackKey, stacks } = await import("../src/lib/studioLayout.ts");
 
 const job = (over = {}) => ({ status: "completed", output_kind: "image", prompt: "a lake", aspect_ratio: "9:16",
   provider_model: "m", folder_id: null, ...over });
@@ -33,6 +33,19 @@ const items = ["a1", "a2", "b1", "a3", "-1", "-2", "c1", "c2", "c3"];
 const key = (s) => (s[0] === "-" ? null : s[0]);
 assert.deepEqual(stacks(items, key), [["a1", "a2"], ["b1"], ["a3"], ["-1"], ["-2"], ["c1", "c2", "c3"]]);
 assert.deepEqual(stacks([], key), []);
+
+// A clip with sound and one without aren't versions of each other; nor is one in the bin of one that isn't.
+const clipOf = (over) => job({ output_kind: "video_clip", duration_seconds: 5, ...over });
+assert.notEqual(stackKey(clipOf({ audio: true }), "nobody"), stackKey(clipOf({ audio: false }), "nobody"));
+assert.equal(stackKey(clipOf({ audio: true }), "nobody"), stackKey(clipOf({ audio: true }), "nobody"));
+assert.notEqual(stackKey(job({ binned_at: "2026-12-01T00:00:00" }), "nobody"), stackKey(job(), "nobody"));
+
+// A named one stands alone, in front of the others of its stack, which still stack.
+assert.equal(stackKey(job({ name: "Final" }), "nobody"), null);
+const isNamed = (s) => s.endsWith("*");
+const inOrder = namedFirst(["a1", "a2*", "a3", "b1", "-1*", "c1*", "c2"], key, isNamed);
+assert.deepEqual(inOrder, ["a2*", "a1", "a3", "b1", "-1*", "c1*", "c2"]);
+assert.deepEqual(stacks(inOrder, (s) => (isNamed(s) ? null : key(s))), [["a2*"], ["a1", "a3"], ["b1"], ["-1*"], ["c1*"], ["c2"]]);
 
 // Headings by name: the group for nothing comes last, order inside is kept.
 const names = { m: "Maya", z: "zoe", a: "Ada", n: "Maya" };

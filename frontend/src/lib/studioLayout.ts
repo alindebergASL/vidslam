@@ -14,12 +14,16 @@ type Stackable = {
   status: string;
   output_kind: string;
   prompt: string;
+  /** The owner's own name for it. */
+  name?: string | null;
   aspect_ratio?: string | null;
   operation?: string | null;
   folder_id?: number | null;
   provider_model?: string | null;
   negative_prompt?: string | null;
   duration_seconds?: number | null;
+  audio?: boolean | null;
+  binned_at?: string | null;
   reference_asset_ids?: number[] | null;
   first_frame_job_id?: number | null;
   first_frame_asset_id?: number | null;
@@ -29,11 +33,11 @@ const DONE = ["completed", "saved"];
 
 /** What makes two finished results versions of one request: everything that
  *  was asked for is the same (the words and what to avoid, kind, shape, model,
- *  the reference pictures, and a clip's length and starting picture), in the
- *  same folder, for the same owner. null: never stacked (still being made,
- *  failed, or the result of an operation on a picture). */
+ *  the reference pictures, and a clip's length, sound and starting picture), in the
+ *  same folder (or the bin), for the same owner. null: never stacked (still being made,
+ *  failed, named by its owner, or the result of an operation on a picture). */
 export function stackKey(job: Stackable | undefined, who: string): string | null {
-  if (!job || job.operation || !DONE.includes(job.status) || !job.prompt.trim()) return null;
+  if (!job || job.operation || job.name || !DONE.includes(job.status) || !job.prompt.trim()) return null;
   const clip = job.output_kind === "video_clip";
   return JSON.stringify([
     job.output_kind,
@@ -42,9 +46,12 @@ export function stackKey(job: Stackable | undefined, who: string): string | null
     job.aspect_ratio || "",
     job.provider_model || "",
     [...(job.reference_asset_ids || [])].sort((a, b) => a - b),
-    clip ? [job.duration_seconds ?? null, job.first_frame_job_id ?? null, job.first_frame_asset_id ?? null] : null,
+    clip
+      ? [job.duration_seconds ?? null, job.audio ?? null, job.first_frame_job_id ?? null, job.first_frame_asset_id ?? null]
+      : null,
     who,
     job.folder_id ?? null,
+    Boolean(job.binned_at),
   ]);
 }
 
@@ -60,6 +67,13 @@ export function stacks<T>(items: T[], key: (item: T) => string | null): T[][] {
     last = k;
   }
   return out;
+}
+
+/** `items` with the named ones of each stack in front of it, so that one the
+ *  owner named stands on its own and the others still stack. `key` is what
+ *  each would stack by without its name. */
+export function namedFirst<T>(items: T[], key: (item: T) => string | null, named: (item: T) => boolean): T[] {
+  return stacks(items, key).flatMap((s) => (s.some(named) ? [...s.filter(named), ...s.filter((x) => !named(x))] : s));
 }
 
 /** Items under a heading each, in the order given inside a group. `group`

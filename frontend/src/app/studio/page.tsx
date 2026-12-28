@@ -37,6 +37,7 @@ import {
 } from "@/components/StudioOwner";
 import { FolderBar, MoveDialog, useStudioFolders, type StudioPlace } from "@/components/StudioFolders";
 import { changeModels, ChangePictureDialog } from "@/components/ChangePicture";
+import { NameDialog } from "@/components/StudioName";
 import { ContinueClipDialog, clipPriceText, soundPriced } from "@/components/ContinueClipDialog";
 import { JoinClipsDialog } from "@/components/JoinClipsDialog";
 import {
@@ -78,6 +79,7 @@ import { byDay } from "@/lib/days";
 import {
   byName,
   GROUPS,
+  namedFirst,
   remember,
   remembered,
   stackKey,
@@ -347,6 +349,7 @@ function Studio() {
       out.for_id = Number(oid);
     }
     if (place === "unsorted") out.unsorted = true;
+    else if (place === "bin") out.binned = true;
     else if (place !== "all") out.folder_id = place;
     return out;
   }, [q, favorites, kind, ownerFilter, place]);
@@ -357,7 +360,7 @@ function Studio() {
   const listSeq = useRef(0);
 
   const { data: folders, refresh: refreshFolders } = useStudioFolders(
-    useMemo(() => jobs.map((j) => `${j.id}:${j.folder_id ?? ""}:${jobFor(j)}:${j.status === "failed"}`).join(), [jobs])
+    useMemo(() => jobs.map((j) => `${j.id}:${j.folder_id ?? ""}:${jobFor(j)}:${j.status === "failed"}:${Boolean(j.binned_at)}`).join(), [jobs])
   );
   // The open folder was deleted (elsewhere).
   useEffect(() => {
@@ -519,7 +522,7 @@ function Studio() {
   };
 
   useEffect(() => {
-    reload();
+    const listed = reload();
     api
       .imageModels()
       .then((ms) => setImageModels(ms.map(withKnownPrice)))
@@ -534,7 +537,8 @@ function Studio() {
     if (linked > 0) {
       api
         .getStudioJob(linked)
-        .then((j) => {
+        .then(async (j) => {
+          await listed.catch(() => undefined); // the first list would replace it
           setJobs((cur) => (cur.some((x) => x.id === j.id) ? cur : [j, ...cur]));
           if (!TERMINAL.includes(j.status)) setPendingJobIds((cur) => Array.from(new Set([...cur, j.id])));
           // A finished one opens in the viewer; a running one is the newest tile at the top.
@@ -614,8 +618,14 @@ function Studio() {
     if (rows.length > 0) refreshActivity();
     const ids = rows.map((r) => r.id);
     // Unsorted is only for work that is for nobody and in no folder.
-    const here = place === "unsorted" ? rows.filter((r) => jobFor(r) === NOBODY && !r.folder_id) : rows;
-    if (here.length < rows.length) toast.info("It isn't shown here: Unsorted is for work that is for nobody yet. It's under Everything.");
+    const here =
+      place === "bin" ? [] : place === "unsorted" ? rows.filter((r) => jobFor(r) === NOBODY && !r.folder_id) : rows;
+    if (here.length < rows.length)
+      toast.info(
+        place === "bin"
+          ? "It isn't shown here: this is the bin. It's under Everything."
+          : "It isn't shown here: Unsorted is for work that is for nobody yet. It's under Everything."
+      );
     setJobs((prev) => [...here, ...prev.filter((p) => !ids.includes(p.id))]);
     setPendingJobIds((prev) => Array.from(new Set([...prev, ...ids])));
   };
@@ -765,7 +775,8 @@ function Studio() {
     setJobs((cur) => cur.map((j) => (j.id === job.id ? { ...j, favorite } : j)));
     try {
       const fresh = await api.updateStudioJob(job.id, { favorite });
-      setJobs((cur) => cur.map((j) => (j.id === fresh.id ? { ...j, ...fresh } : j)));
+      setJobs((cur) => changed(cur, fresh));
+      if (job.binned_at && !fresh.binned_at) toast.success("Starred, and out of the bin");
     } catch (e: any) {
       setJobs((cur) => cur.map((j) => (j.id === job.id ? { ...j, favorite: !favorite } : j)));
       toast.error(errorText(e, "Couldn't update the favorite"));
@@ -788,6 +799,7 @@ function Studio() {
         imageUrl: ready && isImage ? api.studioPreview(j.id) : undefined,
         videoUrl: ready && !isImage ? api.studioPreview(j.id) : undefined,
         label:
+          j.name ||
           j.prompt.slice(0, 60) ||
           (j.operation === "upload_video" ? j.options?.upload || "Uploaded video" : `${j.output_kind} job`),
         sub: `${isImage ? "Image" : "Clip"}${j.audio === false ? " · no sound" : ""} · ${forWhom(j, avatars, ingredients)}`,
@@ -853,7 +865,7 @@ function Studio() {
   viewKeyRef.current = viewKey;
   // The results under their headings.
   const today = new Date().toDateString();
-  const sections = useMemo<{ key: string; title: string; items: Tile[] }[]>(() => {
+  const grouped = useMemo<{ key: string; title: string; items: Tile[] }[]>(() => {
     if (groupBy === "who")
       return byName(
         jobTiles,
@@ -876,6 +888,19 @@ function Studio() {
     // `today` (this device's date): after midnight "Today" is another day.
     return byDay(jobTiles, (t) => t.job?.created_at, new Date(today)).map((g) => ({ key: `day-${g.day}`, title: g.day, items: g.items }));
   }, [jobTiles, groupBy, avatars, ingredients, folders, today]);
+  // One with a name of its own stands in front of the versions it was made with.
+  const sections = useMemo(
+    () =>
+      grouped.map((g) => ({
+        ...g,
+        items: namedFirst(
+          g.items,
+          (t) => stackKey(t.job && { ...t.job, name: "" }, t.job ? jobFor(t.job) : ""),
+          (t) => Boolean(t.job?.name)
+        ),
+      })),
+    [grouped]
+  );
   // The viewer steps through the results in the order they are shown.
   const viewItems = useMemo(
     () => [...sections.flatMap((g) => g.items), ...assetTiles].filter((t) => t.imageUrl || t.videoUrl),
@@ -985,11 +1010,66 @@ function Studio() {
     }
   };
 
+  // The list with a result as it is now: one that left the bin leaves the bin's page.
+  const changed = (cur: StudioJob[], now: StudioJob) =>
+    place === "bin" && !now.binned_at
+      ? cur.filter((j) => j.id !== now.id)
+      : cur.map((j) => (j.id === now.id ? { ...j, ...now } : j));
+
+  // The bin: put aside, hidden, and deleted for good after a while. `keep`:
+  // the version they are put aside for. Answers whether it went through.
+  const bin = async (ids: number[], binned: boolean, keep?: number): Promise<boolean> => {
+    try {
+      const { moved, failed } = await api.bulkBinStudioJobs(ids, binned, keep);
+      setJobs((cur) =>
+        binned && place === "bin"
+          ? cur
+          : binned || place === "bin"
+          ? cur.filter((j) => !moved.includes(j.id))
+          : cur.map((j) => (moved.includes(j.id) ? { ...j, binned_at: null } : j))
+      );
+      setChecked((cur) => cur.filter((id) => !moved.includes(id)));
+      const what = moved.length === 1 ? "1 result" : `${moved.length} results`;
+      const action = moved.length > 0 ? { label: "Undo", onClick: () => unbinRef.current(moved, !binned) } : undefined;
+      if (failed) toast.error(errorText(failed, "Some couldn't be moved"), { action });
+      else if (moved.length === 0) toast.info("Nothing was moved");
+      else toast.success(binned ? `Put ${what} in the bin` : `Put ${what} back`, { action });
+      return true;
+    } catch (e) {
+      toast.error(errorText(e, binned ? "Couldn't put them in the bin" : "Couldn't put them back"));
+      return false;
+    }
+  };
+  // One at a time, and not right after one: closing the stack moves the next
+  // one under the finger, and a double click would press that.
+  const keeping = useRef(false);
+  const keepOne = async (kept: number, others: number[], close: () => void) => {
+    if (keeping.current) return;
+    keeping.current = true;
+    try {
+      if (await bin(others, true, kept)) close();
+      else await loadJobs().catch(() => undefined); // e.g. the list was old
+    } finally {
+      setTimeout(() => (keeping.current = false), 600);
+    }
+  };
+  const unbin = async (ids: number[], binned: boolean) => {
+    await bin(ids, binned);
+    await Promise.all([loadJobs(), refreshFolders()]).catch(() => undefined);
+  };
+  const unbinRef = useRef(unbin);
+  unbinRef.current = unbin;
+  // The result being given a name.
+  const [naming, setNaming] = useState<StudioJob | null>(null);
+
   // Results that no longer belong in the open folder leave the page.
   const placed = (ids: number[], to: number | null) => {
     const stays = place === "all" || to === folderId;
     setJobs((cur) =>
-      stays ? cur.map((j) => (ids.includes(j.id) ? { ...j, folder_id: to } : j)) : cur.filter((j) => !ids.includes(j.id))
+      stays
+        ? // A folder takes it out of the bin.
+          cur.map((j) => (ids.includes(j.id) ? { ...j, folder_id: to, binned_at: to === null ? j.binned_at : null } : j))
+        : cur.filter((j) => !ids.includes(j.id))
     );
   };
   const undoMove = async (moved: StudioMoved[]) => {
@@ -1194,12 +1274,16 @@ function Studio() {
     router.push(`/projects/new?${params.toString()}`);
   };
 
-  const renderTile = (t: Tile, stack?: StackInfo) => (
+  const renderTile = (t: Tile, stack?: StackInfo, keepOne?: { others: number; keep: () => void }) => (
     <TileCard
       key={t.key}
       tile={t}
       small={tileSize === "small"}
       stack={stack}
+      keepOne={keepOne}
+      binned={Boolean(t.job?.binned_at)}
+      onPutBack={() => t.jobId && bin([t.jobId], false)}
+      onName={() => t.job && setNaming(t.job)}
       selected={t.assetId ? selectedRefs.includes(t.assetId) : false}
       selectMode={selectMode && t.kind === "job"}
       checked={t.jobId ? checked.includes(t.jobId) : false}
@@ -1257,7 +1341,13 @@ function Studio() {
         onToggle: () => setOpenStacks((cur) => (open ? cur.filter((k) => k !== id) : [...cur, id])),
       };
       // The newest is on top, and the badge stays on it when the stack opens.
-      return open ? stack.map((t, i) => renderTile(t, i === 0 ? info : undefined)) : [renderTile(stack[0], info)];
+      if (!open) return [renderTile(stack[0], info)];
+      return stack.map((t, i) => {
+        // Starred ones were picked out already: they stay.
+        const others = t.job?.binned_at ? [] : stack.filter((x) => x.key !== t.key && !x.job?.favorite);
+        const keep = () => keepOne(t.jobId!, others.map((x) => x.jobId!), info.onToggle);
+        return renderTile(t, i === 0 ? info : undefined, others.length > 0 ? { others: others.length, keep } : undefined);
+      });
     });
   };
 
@@ -1455,61 +1545,73 @@ function Studio() {
               Clear
             </button>
             <span className="flex-1" />
-            <button
-              className="chip text-xs disabled:opacity-50"
-              disabled={bulkBusy || checked.length === 0}
-              onClick={() => bulkFavorite(true)}
-            >
-              ★ Favorite
-            </button>
-            <button
-              className="chip text-xs disabled:opacity-50"
-              disabled={bulkBusy || checked.length === 0}
-              onClick={() => bulkFavorite(false)}
-            >
-              Unfavorite
-            </button>
-            <button
-              className="chip text-xs disabled:opacity-50"
-              disabled={bulkBusy || checked.length === 0}
-              onClick={() => setMoving([...checked])}
-            >
-              Move…
-            </button>
-            <button
-              className="chip text-xs disabled:opacity-50"
-              disabled={bulkBusy || checkedJobs.length === 0}
-              title="Keep them with a character or scene, or use the pictures there"
-              onClick={() =>
-                setAssigning({
-                  jobs: checkedJobs,
-                  preset:
-                    sheetSelected && lastSheet
-                      ? { owner: `avatar:${lastSheet.avatarId}`, slot: sheetSlot("avatar") }
-                      : undefined,
-                })
-              }
-            >
-              Assign to…
-            </button>
-            <button
-              className="chip text-xs disabled:opacity-50"
-              disabled={bulkBusy || joinable.length < 2}
-              title={
-                joinable.length < 2
-                  ? "Select at least 2 finished clips to play them one after another"
-                  : `Play the ${joinUsed} selected clips one after another as a new clip (free)` +
-                    (joinable.length > JOIN_MAX_CLIPS ? `; only the first ${JOIN_MAX_CLIPS} of ${joinable.length} are used` : "") +
-                    (joinable.length < checked.length ? "; pictures and unfinished clips are left out" : "")
-              }
-              onClick={startJoin}
-            >
-              {joinable.length < 2
-                ? "Join clips…"
-                : joinable.length > JOIN_MAX_CLIPS
-                  ? `Join ${joinUsed} clips… (first ${JOIN_MAX_CLIPS} of ${joinable.length})`
-                  : `Join ${joinUsed} clips…`}
-            </button>
+            {place === "bin" ? (
+              <button
+                className="chip text-xs disabled:opacity-50"
+                disabled={bulkBusy || checked.length === 0}
+                onClick={() => bin([...checked], false)}
+              >
+                Put back
+              </button>
+            ) : (
+              <>
+                <button
+                  className="chip text-xs disabled:opacity-50"
+                  disabled={bulkBusy || checked.length === 0}
+                  onClick={() => bulkFavorite(true)}
+                >
+                  ★ Favorite
+                </button>
+                <button
+                  className="chip text-xs disabled:opacity-50"
+                  disabled={bulkBusy || checked.length === 0}
+                  onClick={() => bulkFavorite(false)}
+                >
+                  Unfavorite
+                </button>
+                <button
+                  className="chip text-xs disabled:opacity-50"
+                  disabled={bulkBusy || checked.length === 0}
+                  onClick={() => setMoving([...checked])}
+                >
+                  Move…
+                </button>
+                <button
+                  className="chip text-xs disabled:opacity-50"
+                  disabled={bulkBusy || checkedJobs.length === 0}
+                  title="Keep them with a character or scene, or use the pictures there"
+                  onClick={() =>
+                    setAssigning({
+                      jobs: checkedJobs,
+                      preset:
+                        sheetSelected && lastSheet
+                          ? { owner: `avatar:${lastSheet.avatarId}`, slot: sheetSlot("avatar") }
+                          : undefined,
+                    })
+                  }
+                >
+                  Assign to…
+                </button>
+                <button
+                  className="chip text-xs disabled:opacity-50"
+                  disabled={bulkBusy || joinable.length < 2}
+                  title={
+                    joinable.length < 2
+                      ? "Select at least 2 finished clips to play them one after another"
+                      : `Play the ${joinUsed} selected clips one after another as a new clip (free)` +
+                        (joinable.length > JOIN_MAX_CLIPS ? `; only the first ${JOIN_MAX_CLIPS} of ${joinable.length} are used` : "") +
+                        (joinable.length < checked.length ? "; pictures and unfinished clips are left out" : "")
+                  }
+                  onClick={startJoin}
+                >
+                  {joinable.length < 2
+                    ? "Join clips…"
+                    : joinable.length > JOIN_MAX_CLIPS
+                      ? `Join ${joinUsed} clips… (first ${JOIN_MAX_CLIPS} of ${joinable.length})`
+                      : `Join ${joinUsed} clips…`}
+                </button>
+              </>
+            )}
             <button
               className="chip text-xs hover:text-accent disabled:opacity-50"
               disabled={bulkBusy || checked.length === 0}
@@ -1526,7 +1628,9 @@ function Studio() {
         {tiles.length === 0 ? (
           place !== "all" && Object.keys(query).length === 1 && showResults ? (
             <div className="text-ink-300 text-sm py-12 text-center">
-              {place === "unsorted"
+              {place === "bin"
+                ? "The bin is empty."
+                : place === "unsorted"
                 ? "Nothing to sort. New work that is for nobody yet shows up here."
                 : "This folder is empty. What you make while it is open goes in it, or use Move… on something you already have."}
             </div>
@@ -1589,9 +1693,9 @@ function Studio() {
           onClose={() => setViewKey(null)}
           actions={{
             onFavorite: (job) => {
-              // Un-starring under the Favorites filter drops it from the list:
-              // step to the next result instead of closing.
-              if (job.favorite && favorites) {
+              // Un-starring under the Favorites filter drops it from the list, and
+              // so does a star in the bin: step to the next result instead of closing.
+              if (job.favorite ? favorites : place === "bin") {
                 const i = viewItems.findIndex((x) => x.jobId === job.id);
                 const neighbour = viewItems[i + 1] || viewItems[i - 1];
                 setViewKey(neighbour ? neighbour.key : null);
@@ -1617,6 +1721,8 @@ function Studio() {
             removeBackgroundLabel: removeBgLabel(opModels),
             onUpscale: startUpscale,
             onChange: startChange,
+            onName: setNaming,
+            onPutBack: (job) => bin([job.id], false),
             sourceUrl,
             onOpenSource: openSource,
             onSaveFrame: saveFrame,
@@ -1723,6 +1829,18 @@ function Studio() {
         />
       )}
 
+      {naming && (
+        <NameDialog
+          job={naming}
+          onClose={() => setNaming(null)}
+          onDone={(j) => {
+            setNaming(null);
+            setJobs((cur) => changed(cur, j));
+            toast.success(!j.name ? "Name taken off" : naming.binned_at ? "Named, and out of the bin" : "Named");
+          }}
+        />
+      )}
+
       {changing && (
         <ChangePictureDialog
           source={changing.source}
@@ -1813,6 +1931,10 @@ function TileCard({
   tile,
   small,
   stack,
+  keepOne,
+  binned,
+  onPutBack,
+  onName,
   selected,
   selectMode,
   checked,
@@ -1846,6 +1968,12 @@ function TileCard({
   /** Small tiles: a square of the picture, without its words. */
   small: boolean;
   stack?: StackInfo;
+  /** One of an open stack: keep it and put the others in the bin. */
+  keepOne?: { others: number; keep: () => void };
+  /** It is in the bin. */
+  binned: boolean;
+  onPutBack: () => void;
+  onName: () => void;
   selected: boolean;
   selectMode: boolean;
   checked: boolean;
@@ -1939,7 +2067,11 @@ function TileCard({
     ...downloadAsItems(tile as ViewerItem, onDownload),
   ];
   const menu: TileMenuItem[] = [];
-  if (tile.kind === "job" && job) {
+  if (tile.kind === "job" && job && binned) {
+    menu.push({ label: "Put back", onSelect: onPutBack, title: "Back where it was in Studio" });
+    if (viewable) menu.push(...downloadMenu);
+    menu.push({ label: "Delete for good", onSelect: onDelete, danger: true, title: "Delete it now; this can't be undone" });
+  } else if (tile.kind === "job" && job) {
     if (running) {
       menu.push({ label: "Cancel…", onSelect: onCancel, title: "Stop waiting for this result" });
     }
@@ -2033,6 +2165,8 @@ function TileCard({
         title: "Make an hour-long ambient scene from this image",
       });
     }
+    if (finished)
+      menu.push({ label: job.name ? "Rename…" : "Name…", onSelect: onName, title: "Give it a name you can search for" });
     menu.push({ label: "Move to a folder…", onSelect: onMove, title: "Folders are only for finding things" });
     if (viewable) menu.push(...downloadMenu);
     menu.push({ label: "Delete", onSelect: onDelete, danger: true, title: "Delete this Studio result" });
@@ -2122,7 +2256,7 @@ function TileCard({
           title="Open full size"
         />
       )}
-      {tile.videoUrl && (
+      {tile.videoUrl && !(small && keepOne) && (
         <span
           aria-hidden="true"
           className={clsx(
@@ -2185,6 +2319,21 @@ function TileCard({
           </span>
         )}
       </div>
+
+      {keepOne && !selectMode && (
+        <button
+          type="button"
+          onClick={keepOne.keep}
+          className={clsx(
+            "absolute left-1/2 -translate-x-1/2 chip text-xs whitespace-nowrap bg-ink-900/90 hover:text-white",
+            small ? "bottom-1 py-0.5 px-2 pointer-coarse:min-h-9" : "bottom-14"
+          )}
+          aria-label={`Keep this one and put the other ${keepOne.others} in the bin`}
+          title={`Keep this one and put the other ${keepOne.others} in the bin (you can put them back). Starred ones stay.`}
+        >
+          {small ? "Keep" : "Keep this one"}
+        </button>
+      )}
 
       {tile.kind === "asset" && tile.selectable && (
         <button

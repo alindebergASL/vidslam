@@ -31,7 +31,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import models
-from . import audio_mix, disk, events, render_files, sound_studio, storage, story_compose
+from . import (
+    audio_mix,
+    disk,
+    events,
+    render_files,
+    sound_studio,
+    storage,
+    story_compose,
+    studio_bin,
+)
 
 log = logging.getLogger("avs.story_video")
 
@@ -343,6 +352,8 @@ def start(db: Session, story: models.SoundStory, pictures: list[dict], sound_ren
                             "title": (story.title or "Story")[:200], "story_config_json": cfg,
                             "target_duration_seconds": round(float(source.duration_seconds or 0))},
                            synchronize_session=False))
+        if claimed == 1:
+            studio_bin.take_out(db, {int(p["id"]) for p in pictures if p["kind"] == "studio"})
         db.commit()
         if claimed != 1:
             raise Refused(ALREADY)

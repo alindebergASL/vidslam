@@ -357,6 +357,13 @@ def run_once(*, now: Optional[datetime] = None) -> dict:
             except Exception:  # noqa: BLE001
                 db.rollback()
                 log.exception("event retention failed")
+            try:  # apart: neither one's trouble holds the other up
+                from ..api.studio import purge_bin
+
+                result["emptied_from_bin"] = purge_bin(db)
+            except Exception:  # noqa: BLE001
+                db.rollback()
+                log.exception("emptying Studio's bin failed")
     finally:
         db.close()
     return result

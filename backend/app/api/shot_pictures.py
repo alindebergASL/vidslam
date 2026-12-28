@@ -12,6 +12,7 @@ from .. import models
 from ..db import get_db
 from ..schemas import ShotOut, StudioJobOut, StudioRequest
 from ..schemas.api import ShotPictureChoiceIn, ShotPictureMakeIn
+from ..services import studio_bin
 from ..services import takes as takes_svc
 from ..services.pipeline import STUDIO_DELETED, reference_asset_ids
 from ..services.ratelimit import rate_limit
@@ -100,6 +101,10 @@ def choose_picture(project_id: int, shot_id: int, body: ShotPictureChoiceIn,
         return shot
     _check_first_frame(db, "video_clip", shot.model_override or None, body.studio_job_id, body.asset_id)
     refuse_while_busy(db, shot.project, "A shot's picture")
+    if body.studio_job_id is not None:
+        if body.studio_job_id not in studio_bin.lock_live(db, [body.studio_job_id]):
+            raise HTTPException(404, "The picture to start from was deleted")
+        studio_bin.take_out(db, [body.studio_job_id])
     shot.first_frame_job_id, shot.first_frame_asset_id = body.studio_job_id, body.asset_id
     db.commit()
     db.refresh(shot)

@@ -37,7 +37,7 @@ def guessed_ids(db: Session) -> list[int]:
     for job in db.query(
         Job.id, Job.owner_kind, Job.owner_id, Job.operation, Job.options_json, Job.reference_asset_ids_json,
         Job.first_frame_asset_id, Job.source_asset_id, Job.first_frame_job_id, Job.source_job_id,
-        Job.for_avatar_id, Job.for_ingredient_id, Job.status, Job.created_at,
+        Job.for_avatar_id, Job.for_ingredient_id, Job.status, Job.created_at, Job.binned_at,
     ).order_by(Job.id):
         owner = (job.owner_kind, job.owner_id)
         if job.owner_kind == NOBODY or job.reference_asset_ids_json or job.first_frame_asset_id or job.source_asset_id:
@@ -51,6 +51,6 @@ def guessed_ids(db: Session) -> list[int]:
         guessed[job.id] = owner
         kept = ("avatar", job.for_avatar_id) if job.for_avatar_id else ("ingredient", job.for_ingredient_id)
         theirs = (job.id, job.for_avatar_id, job.for_ingredient_id)
-        if job.status != STUDIO_DELETED and kept == owner and theirs not in saved:
+        if job.status != STUDIO_DELETED and job.binned_at is None and kept == owner and theirs not in saved:
             found.append(job.id)
     return found[::-1]

@@ -305,3 +305,12 @@ def test_migration_0016_adds_the_picture_and_goes_back(tmp_path, monkeypatch):
     command.upgrade(cfg, "head")
     with dbmod.engine.begin() as conn:
         assert conn.execute(text("SELECT prompt, first_frame_job_id FROM video_shots")).all() == [("a lake", None)]
+
+
+def test_a_picture_chosen_from_studios_bin_leaves_it(auth_client):
+    pid, _ = _planned(auth_client)
+    shot = _shot(auth_client, pid)
+    job = _make(auth_client, pid, shot["id"])["id"]
+    auth_client.post("/api/studio/jobs/bulk-bin", json={"ids": [job], "binned": True})
+    assert _choose(auth_client, pid, shot["id"], studio_job_id=job).status_code == 200
+    assert auth_client.get(f"/api/studio/jobs/{job}").json()["binned_at"] is None
