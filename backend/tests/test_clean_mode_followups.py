@@ -309,7 +309,7 @@ def test_clean_ambient_loop_api_check_fills_the_cache_for_the_worker(auth_client
     with SessionLocal() as db:
         project = db.get(models.VideoProject, sid)
         cfg = svc._config_of(project)
-        svc.precheck(project, cfg, svc.plan_loop(cfg))
+        svc.precheck(db, project, cfg, svc.plan_loop(cfg))
     assert len(asked) == first
     assert mock_chat.EXPLICIT_REPLY is None
 
@@ -327,7 +327,7 @@ def test_default_ambient_precheck_asks_nothing(auth_client, monkeypatch, spied):
     with SessionLocal() as db:
         project = db.get(models.VideoProject, sid)
         cfg = svc._config_of(project)
-        svc.precheck(project, cfg, svc.plan_loop(cfg))
+        svc.precheck(db, project, cfg, svc.plan_loop(cfg))
     assert auth_client.post(f"/api/ambient/{sid}/generate-loop").status_code == 202
     assert spied == [] and mock_chat.EXPLICIT_CALLS == []
 

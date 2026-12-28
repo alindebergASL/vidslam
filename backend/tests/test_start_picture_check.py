@@ -380,6 +380,10 @@ def test_a_lip_synced_shot_is_not_checked_against_pictures_it_does_not_use(  # n
         with pytest.raises(UnsafeScriptError):  # no lip-sync model: it is made as an ordinary clip
             pipeline.check_shot_start(db, project, row, "")
         monkeypatch.setattr(providers, "get_avatar", lambda: object())
+        project.voiceover_source = "silent"  # no voice to sync to: an ordinary clip as well
+        with pytest.raises(UnsafeScriptError):
+            pipeline.check_shot_start(db, project, row, "")
+        project.voiceover_source = "tts"
         pipeline.check_shot_start(db, project, row, "")  # its lip-sync uses the portrait only
         with pytest.raises(UnsafeScriptError):  # made as an ordinary clip after all
             pipeline.submit_shot_clip(db, project, row)
@@ -528,3 +532,79 @@ def test_outside_adult_mode_a_long_history_asks_no_more_than_one_prompt(auth_cli
     # Named a minor, harmless: asked about, and made with the filter on.
     assert _animate(auth_client, CALM, first_frame_job_id=teen).status_code == 202
     assert len(judged) > 1 and submits[-1]["references"][0].cast_picture is True
+
+
+def _outage(monkeypatch, fails) -> list[str]:
+    """The model answers "fine", or not at all where `fails(text, how many so far)`."""
+    from app.services import minor_check
+
+    asked: list[str] = []
+
+    def classify(prompt, negative="", context=""):
+        asked.append(prompt)
+        if fails(prompt, len(asked)):
+            raise minor_check.CheckUnavailable("down")
+        return False, "", "m"
+
+    monkeypatch.setattr(minor_check, "_classify", classify)
+    return asked
+
+
+def test_a_window_without_a_verdict_is_decided_by_the_whole_request(auth_client, monkeypatch):
+    """Outside adult mode, a request that waits when the check can't run also
+    waits when only one window (with nothing in it) couldn't be read."""
+    from types import SimpleNamespace
+
+    from app.db import SessionLocal
+    from app.services import minor_check, picture_change
+    from app.services.safety import UnsafePromptError
+
+    aid = _avatar(auth_client)
+    pic = _made(auth_client, aid, "a lake at dawn")
+    steps = [_long(i) * 2 for i in range(12)]  # more than two windows
+    with SessionLocal() as db:
+        waits = _chain(db, pic["id"], ["a lingerie shoot by the lake, " + _long(20), *steps], pic["result_path"])
+        goes = _chain(db, pic["id"], ["a child runs along the shore, " + _long(20), *steps], pic["result_path"])
+
+        def check(frame: int, words: str) -> None:
+            picture_change.check_request(db, SimpleNamespace(prompt=words, first_frame_job_id=frame), "", kind="video")
+
+        asked = _outage(monkeypatch, lambda text, n: "part 11:" in text)
+        with pytest.raises(UnsafePromptError) as e:
+            check(waits, "the boat turns")
+        assert str(e.value) == minor_check.UNAVAILABLE
+        asked = _outage(monkeypatch, lambda text, n: True)
+        with pytest.raises(UnsafePromptError):
+            check(waits, "the boat turns back")
+        assert len(asked) == 1  # stopped at the first, each asked about once
+        # One that goes ahead without a verdict in one prompt goes ahead here
+        # too, but one window missed never hides what the next would refuse.
+        asked = _outage(monkeypatch, lambda text, n: True)
+        check(goes, "the boat turns")
+        assert len(asked) == 2
+        asked = _outage(monkeypatch, lambda text, n: n == 1)
+        check(goes, "the boat slows")
+        assert len(asked) > 2 and len(asked) == len(set(asked))
+
+
+def test_windows_are_cut_between_words_and_fit(client, monkeypatch):
+    from app.services import content_mode, explicit_check, minor_check, picture_change
+
+    before = "a woman aged 24 " * 700
+    for size in (0, 3000, 4900):
+        own = "soft light " * (size // 11)
+        for w in picture_change._windows(before, own, "") or []:
+            head = w.split("\n…\n")[0] if "…" in w else ""
+            assert set(head.split()) <= {"a", "woman", "aged", "24"}
+            assert len(minor_check.classifier_text(w, "")) <= minor_check.JUDGE_WINDOW
+    # Just under the least room: the answer is to shorten; at it, every window fits.
+    base = picture_change._room("", "")
+    for room in range(picture_change.MIN_WINDOW - 5, picture_change.MIN_WINDOW + 120, 7):
+        windows = picture_change._windows(before, "x" * (base - room), "")
+        assert (windows is None) == (room < picture_change.MIN_WINDOW)
+        assert all(picture_change._fits(w, "") for w in windows or [])
+    # A clean deployment's explicit check reads each window whole as well.
+    monkeypatch.setattr(content_mode, "features", lambda: False)
+    assert explicit_check.active()
+    windows = picture_change._windows(before, "she turns", "")
+    assert len(windows) > 1 and all(len(w) <= explicit_check.PART for w in windows)
