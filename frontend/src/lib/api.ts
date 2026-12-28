@@ -2435,6 +2435,9 @@ export const api = {
     ),
   publicAsset: (token: string) => `${API_BASE}/api/public-assets/${token}`,
   studioPreview: (jobId: number) => `${API_BASE}/api/studio/jobs/${jobId}/preview`,
+  /** A small copy of a picture, or a still image of a clip, from its full address (studioPreview, publicAsset):
+   *  "s" for a small tile, "m" for a large one. */
+  small: (url: string, size: "s" | "m") => `${url}${url.includes("?") ? "&" : "?"}thumb=${size}`,
   /** A Studio or Cast picture converted to JPG or PNG. */
   pictureAs: (of: { jobId?: number; assetId?: number }, ext: "jpg" | "png") =>
     `${API_BASE}/api/${of.jobId ? `studio/jobs/${of.jobId}` : `assets/${of.assetId}`}/preview?as=${ext}`,

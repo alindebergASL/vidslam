@@ -12,7 +12,7 @@ from .. import models
 from ..db import get_db
 from ..schemas import AssetOut
 from ..schemas.api import ASSET_TYPES, AssetUpdate
-from ..services import storage
+from ..services import storage, thumbs
 from ..services.pictures import picture_response
 from .auth import require_auth
 
@@ -209,10 +209,7 @@ def delete_asset(asset_id: int, db: Session = Depends(get_db)) -> None:
         from ..services.storage import drop_reference_copy
 
         drop_reference_copy(Path(path))
-        try:
-            Path(path).unlink(missing_ok=True)
-        except OSError:
-            pass
+        thumbs.delete(Path(path))
 
 
 @router.get("/assets/{asset_id}/preview", dependencies=[auth_dep])
@@ -234,7 +231,8 @@ def asset_preview(asset_id: int, ext: Optional[Literal["jpg", "png"]] = Query(No
 
 
 @router.get("/public-assets/{token}")
-def public_asset(token: str, ref: bool = False, db: Session = Depends(get_db)):
+def public_asset(token: str, ref: bool = False, thumb: Optional[Literal["s", "m"]] = None,
+                 db: Session = Depends(get_db)):
     """Tokenized, unauthenticated public asset URL exposed to providers as
     reference images.
 
@@ -260,6 +258,12 @@ def public_asset(token: str, ref: bool = False, db: Session = Depends(get_db)):
         small = reference_copy(Path(a.file_path))
         if small != Path(a.file_path):
             return FileResponse(small, media_type=a.mime_type)
+
+    # `?thumb=s` or `m`: a small copy, for the app's own pages.
+    if thumb and (a.mime_type or "").startswith("image/") and Path(a.file_path).exists():
+        path, mime = Path(a.file_path), a.mime_type
+        db.close()  # making one can wait for its turn: not with a connection
+        return thumbs.response(path, thumb, clip=False, media_type=mime)
 
     presigned = presigned_url_for(Path(a.file_path), content_type=a.mime_type)
     if presigned is not None:

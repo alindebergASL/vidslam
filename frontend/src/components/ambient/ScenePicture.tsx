@@ -62,7 +62,7 @@ export function PicturePicker({ onPick, onClose }: { onPick: (p: PickedImage) =>
                 title={it.label}
               >
                 <div className="aspect-video rounded-md overflow-hidden bg-ink-800 border border-ink-700 group-hover:border-iris/60">
-                  <img src={it.url} alt="" className="w-full h-full object-contain" loading="lazy" />
+                  <img src={api.small(it.url, "s")} alt="" className="w-full h-full object-contain" loading="lazy" />
                 </div>
                 <div className="text-xs text-ink-300 mt-1 truncate">
                   <span className="text-ink-400">{it.kind === "studio" ? "Studio" : "Cast"} · </span>

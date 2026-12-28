@@ -159,7 +159,7 @@ function CastInner() {
               sub: a.persona || a.brand || "—",
               heroUrl:
                 a.assets.find((x) => x.asset_type === "hero")?.public_token &&
-                api.publicAsset(a.assets.find((x) => x.asset_type === "hero")!.public_token),
+                api.small(api.publicAsset(a.assets.find((x) => x.asset_type === "hero")!.public_token), "m"),
               count: a.assets.length,
               usedInProjects: usage.avatar[a.id] || 0,
             }))}
@@ -185,7 +185,7 @@ function CastInner() {
               // Same pick as characters: the main picture, else the first image.
               heroUrl: (() => {
                 const pic = i.assets.find((x) => x.asset_type === "hero") || i.assets[0];
-                return pic?.public_token && api.publicAsset(pic.public_token);
+                return pic?.public_token && api.small(api.publicAsset(pic.public_token), "m");
               })(),
               count: i.assets.length,
               usedInProjects: usage.ingredient[i.id] || 0,
@@ -799,9 +799,19 @@ function DetailDrawer({
             <div key={a.id} className={clsx("card overflow-hidden", busyAsset === a.id && "opacity-60")}>
               <div className="aspect-square bg-ink-800 relative">
                 <img
-                  src={api.publicAsset(a.public_token)}
+                  src={api.small(api.publicAsset(a.public_token), "m")}
+                  loading="lazy"
                   className={clsx("w-full h-full", a.mime_type === "image/png" ? "object-contain checker" : "object-cover")}
                   alt={slotLabel(kind, a.asset_type)}
+                />
+                {/* Over the picture: holding it on a phone reaches the full file, not the small copy. */}
+                <a
+                  href={api.publicAsset(a.public_token)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="absolute inset-0 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+                  aria-label={`Open ${slotLabel(kind, a.asset_type)} image full size`}
+                  title="Open full size"
                 />
                 {a.asset_type === "hero" && (
                   <div className="absolute top-2 left-2 chip text-xs py-0.5">Main</div>

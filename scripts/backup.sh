@@ -109,7 +109,8 @@ log "dump stored: $TARGET/db/$name"
 # ---- media ----
 if [[ -d "$DATA_DIR" ]]; then
   log "mirroring $DATA_DIR"
-  excludes=(--exclude '.readyz-*' --exclude '*.partial' --exclude 'tmp/')
+  # cache/thumbs: small copies the app makes again (/ for rsync, /* for S3).
+  excludes=(--exclude '.readyz-*' --exclude '*.partial' --exclude 'tmp/' --exclude 'cache/thumbs/' --exclude 'cache/thumbs/*')
   if $is_s3; then
     # S3 excludes match the whole key: a render's scratch folder deep in a
     # story's folder (sound/stories/<id>/tmp/) is skipped too.
