@@ -97,26 +97,7 @@ def update_avatar(
 
 @router.delete("/avatars/{avatar_id}", status_code=204)
 def delete_avatar(avatar_id: int, db: Session = Depends(get_db)) -> None:
-    a = db.get(models.Avatar, avatar_id)
-    if a is None:
-        raise HTTPException(404, "avatar not found")
-    # Clean up references so projects never point at a deleted avatar (SQLite
-    # doesn't enforce FKs, so these would otherwise dangle).
-    db.query(models.ProjectCastMember).filter(
-        models.ProjectCastMember.member_kind == "avatar",
-        models.ProjectCastMember.avatar_id == avatar_id,
-    ).delete(synchronize_session=False)
-    db.query(models.VideoProject).filter(
-        models.VideoProject.primary_avatar_id == avatar_id
-    ).update({models.VideoProject.primary_avatar_id: None}, synchronize_session=False)
-    # Its pictures go with it: clips made from them remember they were its.
-    from ..services.pipeline import disown_results, release_saved_results, remember_deleted_pictures
+    """Into Settings' "Recently deleted", with its pictures (api/cast_bin.py)."""
+    from .cast_bin import delete_member
 
-    remember_deleted_pictures(db, list(a.assets))
-    release_saved_results(db, [x.id for x in a.assets])
-    disown_results(db, avatar_id)
-    db.delete(a)
-    db.commit()
-    from ..services import content_mode
-
-    content_mode.set_avatar_adult_ok(avatar_id, False)  # a reused id must not inherit the mark
+    delete_member(db, "avatar", avatar_id)

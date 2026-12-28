@@ -12,7 +12,7 @@ from .. import models
 from ..db import get_db
 from ..schemas import AssetOut
 from ..schemas.api import ASSET_TYPES, AssetUpdate
-from ..services import storage, thumbs
+from ..services import cast_bin, storage, thumbs
 from ..services.pictures import picture_response
 from .auth import require_auth
 
@@ -183,6 +183,7 @@ def delete_asset(asset_id: int, db: Session = Depends(get_db)) -> None:
         .filter(models.AssetGenerationJob.result_path == path)
         .first()
         is not None
+        or cast_bin.holds(db, path)
     )
     # Strip this id from any shot's reference_asset_ids_json so the editor's
     # reference strip + the renderer's lookup don't carry a dangling id.

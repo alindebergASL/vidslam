@@ -279,7 +279,7 @@ def test_migration_0017_adds_both_and_goes_back(tmp_path, monkeypatch):
                   if n == "duration_seconds" else "x" for n in need}
         conn.execute(text(f"INSERT INTO asset_generation_jobs ({', '.join(need)}) "
                           f"VALUES ({', '.join(':' + n for n in need)})"), values)
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "0017")
     with dbmod.engine.begin() as conn:
         assert conn.execute(text("SELECT name, binned_at FROM asset_generation_jobs")).all() == [("", None)]
     command.downgrade(cfg, "0016")

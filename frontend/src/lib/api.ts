@@ -545,6 +545,21 @@ export type LoopPlan = {
 /** Who a Studio result is for; "none" (id 0) = nobody yet. */
 export type StudioOwnerKind = "avatar" | "ingredient" | "none";
 
+/** A deleted character ("avatar") or scene, style or object that can still be put back. */
+export type DeletedCast = {
+  id: number;
+  kind: "avatar" | "ingredient";
+  /** Its id before, and again once it is put back. */
+  ref_id: number;
+  ingredient_kind: string;
+  name: string;
+  pictures: number;
+  projects: number;
+  deleted_at: string;
+  /** Deleted for good after this. */
+  gone_at: string;
+};
+
 export type StudioJob = {
   id: number;
   owner_kind: StudioOwnerKind;
@@ -2566,6 +2581,7 @@ export const api = {
     req<Avatar>("/api/avatars", { method: "POST", body: JSON.stringify(body) }),
   updateAvatar: (id: number, body: Partial<Avatar>) =>
     req<Avatar>(`/api/avatars/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  /** A character goes to "Recently deleted" (castBin), its pictures with it. */
   deleteAvatar: (id: number) => req<void>(`/api/avatars/${id}`, { method: "DELETE" }),
   uploadAvatarAsset: async (
     id: number,
@@ -2585,6 +2601,12 @@ export const api = {
     if (!r.ok) throw new Error(await r.text());
     return (await r.json()) as Asset;
   },
+
+  // Settings, "Recently deleted"
+  castBin: () => req<DeletedCast[]>("/api/cast-bin"),
+  castBinPicture: (id: number) => `${API_BASE}/api/cast-bin/${id}/picture`,
+  restoreCast: (id: number) => req<void>(`/api/cast-bin/${id}/restore`, { method: "POST" }),
+  deleteCastForGood: (id: number) => req<void>(`/api/cast-bin/${id}`, { method: "DELETE" }),
 
   // ingredients
   listIngredients: () => req<Ingredient[]>("/api/ingredients"),

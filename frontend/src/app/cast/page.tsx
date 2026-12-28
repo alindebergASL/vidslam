@@ -50,6 +50,7 @@ function CastInner() {
   const [loaded, setLoaded] = useState(false);
   const [query, setQuery] = useState("");
 
+  const toast = useToast();
   const reload = async () => {
     const [av, ing, ps] = await Promise.all([
       api.listAvatars(),
@@ -64,6 +65,18 @@ function CastInner() {
   useEffect(() => {
     reload();
   }, []);
+
+  const undoDelete = async (kind: "avatar" | "ingredient", id: number, name: string) => {
+    try {
+      const gone = (await api.castBin()).find((x) => x.kind === kind && x.ref_id === id);
+      if (!gone) throw new Error("It was put back or deleted for good already.");
+      await api.restoreCast(gone.id);
+      toast.success(`${name} is back`);
+    } catch (e) {
+      toast.error(errorText(e, "Couldn't put it back"));
+    }
+    await reload().catch(() => undefined);
+  };
 
   // Count how many projects reference each cast member by id+kind so the grid
   // can surface "Used in N" — answers "is this character actually used?" without
@@ -215,8 +228,17 @@ function CastInner() {
         <DetailDrawer
           kind={openKind}
           id={openId}
+          usedIn={usage[openKind][openId] || 0}
           onClose={() => setOpenId(null)}
           onChange={reload}
+          onDeleted={async (name) => {
+            const [kind, id] = [openKind, openId];
+            setOpenId(null);
+            await reload().catch(() => undefined);
+            toast.success(`Deleted ${name}. It waits in Settings for 48 hours.`, {
+              action: { label: "Undo", onClick: () => undoDelete(kind, id, name) },
+            });
+          }}
         />
       )}
     </div>
@@ -438,14 +460,20 @@ function CreateModal({
 function DetailDrawer({
   kind,
   id,
+  usedIn,
   onClose,
   onChange,
+  onDeleted,
 }: {
   kind: "avatar" | "ingredient";
   id: number;
+  /** How many projects it is in. */
+  usedIn: number;
   onClose: () => void;
   onChange: () => void;
+  onDeleted: (name: string) => void;
 }) {
+  const [deleting, setDeleting] = useState(false);
   const [entity, setEntity] = useState<Avatar | Ingredient | null>(null);
   const [assetType, setAssetType] = useState(kind === "avatar" ? "hero" : "hero");
   const [rights, setRights] = useState(false);
@@ -636,6 +664,26 @@ function DetailDrawer({
   };
 
   if (!entity) return null;
+
+  const what = kind === "avatar" ? "character" : (entity as Ingredient).kind;
+  const remove = async () => {
+    const lost = usedIn > 0 ? ` ${usedIn === 1 ? "The project" : `The ${usedIn} projects`} with it will be without it.` : "";
+    if (
+      !window.confirm(
+        `Delete ${entity.name} and its pictures?${lost} You can put it back for 48 hours, in Settings under Recently deleted.`
+      )
+    )
+      return;
+    setDeleting(true);
+    try {
+      if (kind === "avatar") await api.deleteAvatar(id);
+      else await api.deleteIngredient(id);
+      onDeleted(entity.name);
+    } catch (e) {
+      toast.error(errorText(e, "Couldn't delete it"));
+      setDeleting(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-30 bg-black/60 flex" onClick={onClose}>
@@ -956,6 +1004,17 @@ function DetailDrawer({
             }}
           />
         )}
+
+        <div className="mt-8 pt-4 border-t border-ink-800">
+          <button
+            type="button"
+            className="btn-ghost text-xs text-ink-300 hover:text-accent disabled:opacity-50"
+            onClick={remove}
+            disabled={deleting}
+          >
+            {deleting ? "Deleting…" : `Delete this ${what}…`}
+          </button>
+        </div>
       </div>
     </div>
   );
