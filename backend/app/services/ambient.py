@@ -17,7 +17,7 @@ import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, Optional
+from typing import Callable, Optional, Union
 
 from sqlalchemy.orm import Session
 
@@ -1055,17 +1055,19 @@ _PICTURE_CAST_KEY = "_picture_cast"
 
 def set_picture(db: Session, project: models.VideoProject, raw: bytes, origin: str, *,
                 discard_loop: bool = False, cast_avatar: Optional[int] = None,
-                cast_asset: Optional[int] = None, source_job: Optional[int] = None) -> models.VideoProject:
+                cast_asset: Optional[int] = None, source_job: Optional[int] = None,
+                words: str = "") -> models.VideoProject:
     """`cast_avatar`: the picture is this Cast character's (picture_from),
     a copy of their card picture `cast_asset` (None when that isn't known).
-    `source_job`: the Studio result it is a copy of (None: it has none)."""
+    `source_job`: the Studio result it is a copy of (None: it has none).
+    `words`: the prompt a picture the scene made itself was made from."""
     png = _crop_to_aspect(raw, project.aspect_ratio)
     _check_discard(db, project, discard_loop)
     picture_path(project).write_bytes(png)
     _invalidate_loop(project)
     _set_state(project, "picture_origin", origin)
     _set_state(project, _PICTURE_CAST_KEY, {"avatar_id": cast_avatar, "asset_id": cast_asset,
-                                                "job_id": source_job})
+                                                "job_id": source_job, "words": words})
     db.commit()
     db.refresh(project)
     return project
@@ -1093,15 +1095,23 @@ def clear_picture(db: Session, project: models.VideoProject, *, discard_loop: bo
     return project
 
 
-def _picture_source(db: Session, project: models.VideoProject) -> tuple[Optional[int], bool]:
-    """(the Studio result the scene's own picture is a copy of, or None;
-    whether that is known). Its words count with every prompt sent with the
-    picture (picture_change.check_request), also once it is deleted."""
-    origin = _config_of(project).picture_origin
-    if origin not in ("asset", "studio"):
-        return None, True  # no picture, an upload, or one made from the scene's own words
+def _picture_source(db: Session, project: models.VideoProject) -> tuple[Union[int, str, None], bool]:
+    """(what is behind the scene's own picture: the Studio result it is a
+    copy of, also once that is deleted; or the words the scene made it
+    from, when its description says something else now; or None; whether
+    that is known). It counts with every prompt sent with the picture
+    (picture_change.check_request)."""
+    cfg = _config_of(project)
+    origin = cfg.picture_origin
     rec = (project.ambient_config_json or {}).get(_PICTURE_CAST_KEY)
     rec = rec if isinstance(rec, dict) else {}
+    if origin == "generated":
+        words = rec.get("words")
+        if not words:
+            return None, False  # made before they were kept
+        return (None if words == picture_prompt(cfg) else words), True
+    if origin not in ("asset", "studio"):
+        return None, True  # no picture, or an upload
     if "job_id" in rec:
         return rec["job_id"], True
     # Chosen before this was recorded: a Cast picture that is still there says.
@@ -1112,8 +1122,12 @@ def _picture_source(db: Session, project: models.VideoProject) -> tuple[Optional
 def _with_picture(db: Session, project: models.VideoProject, prompt: str) -> Optional[SimpleNamespace]:
     """`prompt` as a request that starts from the scene's picture, as
     picture_change reads one; None when there are no words behind it."""
-    job_id, _ = _picture_source(db, project)
-    return SimpleNamespace(prompt=prompt, first_frame_job_id=job_id) if job_id else None
+    behind, _ = _picture_source(db, project)
+    if not behind:
+        return None
+    if isinstance(behind, str):
+        return SimpleNamespace(prompt=prompt, picture_words=behind)
+    return SimpleNamespace(prompt=prompt, first_frame_job_id=behind)
 
 
 def check_with_picture(db: Session, project: models.VideoProject, prompt: str, negative: str, kind: str) -> None:
@@ -1198,7 +1212,7 @@ def _generate_picture(db: Session, project: models.VideoProject, *, discard_loop
     # previewed here is what the scene would have made anyway.
     png, _ = generate_still(db, cfg, prompt=picture_prompt(cfg), aspect_ratio=project.aspect_ratio,
                             project_id=project.id, endpoint="image.generate(picture)")
-    return set_picture(db, project, png, "generated", discard_loop=discard_loop)
+    return set_picture(db, project, png, "generated", discard_loop=discard_loop, words=picture_prompt(cfg))
 
 
 def picture_from(db: Session, project: models.VideoProject, *, asset_id: Optional[int] = None,
@@ -2213,8 +2227,9 @@ def precheck(db: Session, project: models.VideoProject, cfg: AmbientConfig, plan
       vetted at test time and need no live call (services/vetted_audio.py);
       a custom prompt is always asked. Sound and music prompts are guarded
       in every mode, so their refusal, or their wait, comes here.
-    - Every mode: the prompts sent with a picture from Studio or Cast,
-      read with the words that picture was made from (check_picture_prompts).
+    - Every mode: the prompts sent with a picture from Studio or Cast, or
+      one the scene made from an earlier description, read with the words
+      that picture was made from (check_picture_prompts).
     - A clean deployment: also the picture and clip prompts
       (checked_prompts).
 
@@ -2314,7 +2329,8 @@ def _submit_segment(db: Session, project: models.VideoProject, index: int, *, pr
     seg = db.get(models.VideoShot, chain["segment_ids"][index])
     n = len(chain["segment_ids"])
     refs: list[ImageRef] = []
-    mark = _picture_mark(db, project, seg.prompt or "", seg.negative_prompt or "")  # the loop is made from the scene's picture when it has one
+    # The loop is made from the scene's picture when it has one.
+    mark = _picture_mark(db, project, seg.prompt or "", seg.negative_prompt or "")
     if prev_url:
         refs.append(ImageRef(url=prev_url, role="scene", frame_type="first_frame", **mark))
     if plan.closed and index == n - 1 and chain.get("anchor_url"):

@@ -231,14 +231,15 @@ def _all_words(db: Session, row, opens_on: Iterable[int] = ()) -> tuple[list[str
     """history() of every picture `row` is made from: a "Change this" job's
     source, or the picture a clip starts from (a Studio clip, a storyboard
     shot, or the request for one), chosen for it or (`opens_on`, asset ids)
-    the reference pictures it opens on (opening_assets)."""
+    the reference pictures it opens on (opening_assets). `picture_words`: an
+    ambient scene's own picture has no Studio result, only these."""
     behind: list[_Behind] = []
     if getattr(row, "source_job_id", None) or getattr(row, "first_frame_job_id", None):
         behind.append(_behind_job(db, getattr(row, "source_job_id", None) or row.first_frame_job_id))
     elif getattr(row, "source_asset_id", None) or getattr(row, "first_frame_asset_id", None):
         behind.append(_behind_asset(db, getattr(row, "source_asset_id", None) or row.first_frame_asset_id, row))
     behind += [_behind_asset(db, i) for i in opens_on]
-    words: list[str] = []
+    words: list[str] = [w for w in [(getattr(row, "picture_words", None) or "").strip()] if w]
     complete = True
     for job, known in behind:
         some, read = history(db, job)
@@ -314,10 +315,10 @@ def _windows(before: str, own: str, negative: str) -> Optional[list[str]]:
 
 def _paused(e: Exception) -> bool:
     """The check couldn't run (no verdict), rather than refused."""
-    from . import minor_check
+    from . import explicit_check, minor_check
 
     return str(e) in (minor_check.UNAVAILABLE, minor_check.UNAVAILABLE_CLEAN, minor_check.CREDIT,
-                      minor_check.CREDIT_CLEAN)
+                      minor_check.CREDIT_CLEAN, explicit_check.PROMPT_UNAVAILABLE, explicit_check.PROMPT_CREDIT)
 
 
 def _check_windows(whole: str, windows: list[str], negative: str, kind: str, ask: bool) -> None:
@@ -325,13 +326,18 @@ def _check_windows(whole: str, windows: list[str], negative: str, kind: str, ask
     rules have read the whole. `ask`: it is asked about each (it would be
     about the whole). What happens when it can't answer is decided by the
     whole too: a request that waits then stops at the first window without
-    a verdict. One that may go ahead still has the others read, but not
-    after a second one: in an outage each can take until it times out."""
+    a verdict. One that may go ahead still has the others read; after a
+    second one (in an outage each can take until it times out) only a
+    refusal given before still counts, and nothing more is asked."""
     from . import explicit_check, minor_check
 
     waits = minor_check._fails_closed(whole, negative, kind)
     missed = 0
     for w in windows if ask else []:
+        if missed == 2:
+            if minor_check.cached(minor_check.text_hash(w, negative)) == "minor_sexual":
+                raise UnsafePromptError(minor_check.REFUSED)
+            continue
         try:
             # As a kind that always waits, so that a window without a
             # verdict says so; the question and the verdict are the same.
@@ -340,8 +346,6 @@ def _check_windows(whole: str, windows: list[str], negative: str, kind: str, ask
             if waits or not _paused(e):
                 raise
             missed += 1
-            if missed == 2:
-                break
     if explicit_check.active():
         for w in windows:
             explicit_check.check_prompt(w)
@@ -385,7 +389,7 @@ def check_request(db: Session, row, negative: str = "", *, kind: str,  # noqa: A
     except _Unread:
         raise
     except safety.UnsafeScriptError as e:
-        if _paused(e) or str(e) == minor_check.DECLINED:
+        if _paused(e) or str(e) in (minor_check.DECLINED, explicit_check.PROMPT_DECLINED):
             raise
         raise type(e)(f"{e} {COUNTS_CHANGE if kind == 'image' else COUNTS_CLIP}") from None
 

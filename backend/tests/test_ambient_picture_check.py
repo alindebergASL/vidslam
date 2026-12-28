@@ -128,3 +128,39 @@ def test_the_worker_checks_before_anything_is_paid_for(auth_client, submits, mon
     out = auth_client.get(f"/api/ambient/{sid}").json()
     assert out["loop_status"] == "failed", out["loop_status"]
     assert submits == [] and stills == []
+
+
+def test_a_picture_the_scene_made_keeps_the_words_it_was_made_from(auth_client, submits, monkeypatch):  # noqa: F811
+    """The description may say something else by the time the loop is made."""
+    from app.services import picture_change
+
+    asked: list = []
+    real = picture_change.check_request
+    monkeypatch.setattr(picture_change, "check_request", lambda *a, **k: asked.append(a) or real(*a, **k))
+    sid = _scene(auth_client, scene_prompt=TEEN, look="watercolor")
+    assert auth_client.post(f"/api/ambient/{sid}/picture/generate").status_code == 200
+
+    def describe(words: str) -> None:
+        cfg = auth_client.get(f"/api/ambient/{sid}").json()["config"]
+        r = auth_client.patch(f"/api/ambient/{sid}?discard_loop=true", json={"config": {**cfg, "scene_prompt": words}})
+        assert r.status_code == 200, r.text
+
+    describe(POSE)
+    r = _loop(auth_client, sid)
+    assert r.status_code == 422 and "count too" in r.json()["detail"], r.text
+    assert submits == []
+    describe("waves on a beach")
+    assert _loop(auth_client, sid).status_code == 202
+    assert _sent_marks(submits) == {(True, False)}
+    # Made from the description as it is: nothing more is checked.
+    asked.clear()
+    submits.clear()
+    sid = _scene(auth_client, scene_prompt="waves on a beach", look="watercolor")
+    assert auth_client.post(f"/api/ambient/{sid}/picture/generate").status_code == 200
+    assert _loop(auth_client, sid).status_code == 202
+    assert asked == [] and _sent_marks(submits) == {(False, False)}
+    # Made before its words were kept: not known, so the filter stays on.
+    submits.clear()
+    _set(sid, _picture_cast={"avatar_id": None, "asset_id": None})
+    assert _loop(auth_client, sid).status_code == 202
+    assert asked == [] and _sent_marks(submits) == {(True, False)}

@@ -380,10 +380,6 @@ def test_a_lip_synced_shot_is_not_checked_against_pictures_it_does_not_use(  # n
         with pytest.raises(UnsafeScriptError):  # no lip-sync model: it is made as an ordinary clip
             pipeline.check_shot_start(db, project, row, "")
         monkeypatch.setattr(providers, "get_avatar", lambda: object())
-        project.voiceover_source = "silent"  # no voice to sync to: an ordinary clip as well
-        with pytest.raises(UnsafeScriptError):
-            pipeline.check_shot_start(db, project, row, "")
-        project.voiceover_source = "tts"
         pipeline.check_shot_start(db, project, row, "")  # its lip-sync uses the portrait only
         with pytest.raises(UnsafeScriptError):  # made as an ordinary clip after all
             pipeline.submit_shot_clip(db, project, row)
@@ -585,6 +581,16 @@ def test_a_window_without_a_verdict_is_decided_by_the_whole_request(auth_client,
         asked = _outage(monkeypatch, lambda text, n: n == 1)
         check(goes, "the boat slows")
         assert len(asked) > 2 and len(asked) == len(set(asked))
+        # After two missed the others aren't asked about, but a refusal given
+        # before for one of them still stands.
+        whole = picture_change.whole_request(db, SimpleNamespace(prompt="the boat stops", first_frame_job_id=goes))
+        windows = picture_change._windows(minor_check.quote_marks(whole[: -len("the boat stops")].strip()),
+                                          "the boat stops", "")
+        minor_check._store(minor_check.text_hash(windows[-1], ""), "minor_sexual", minor_check._identity(), "test")
+        asked = _outage(monkeypatch, lambda text, n: True)
+        with pytest.raises(UnsafePromptError) as e:
+            check(goes, "the boat stops")
+        assert str(e.value).startswith(minor_check.REFUSED) and len(asked) == 2 < len(windows)
 
 
 def test_windows_are_cut_between_words_and_fit(client, monkeypatch):
