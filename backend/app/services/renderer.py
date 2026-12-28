@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import math
@@ -451,13 +452,13 @@ def colour_chain(space: str, rng: str, transfer: str = "", primaries: str = "") 
     return f"{conv},{TAG_709}" if conv else TAG_709
 
 
-def _with_colour(vf: str, src: Path) -> str:
+def _with_colour(vf: str, src: Path, timeout: Optional[float] = None) -> str:
     """`vf` with the source's conversion to BT.709. HDR and BT.2020 sources
     are converted after `vf` (its scale): zimg's tone-mapping and gamut
     conversion run on float RGB, about 3x slower at a 1080p source than at
     a 720p output, and 4K phone HDR worse still. Others convert first, on
     the source's own pixels."""
-    space, rng, transfer, primaries = probe_colour(src)
+    space, rng, transfer, primaries = probe_colour(src, timeout)
     chain = colour_chain(space, rng, transfer, primaries)
     if transfer in HDR_TRANSFERS or primaries == "bt2020" or space in ("bt2020nc", "bt2020c"):
         return f"{vf},{chain}"
@@ -1013,15 +1014,20 @@ def _make_thumbnail(src: Path, dst: Path) -> str:
 def still_frame(src: Path, dst: Path, *, timeout: float) -> None:
     """The start of the clip `src` as a JPEG in its true colours (a page's
     still image of it), about 720 px on its short side at most. RuntimeError
-    when it can't be read in `timeout` seconds."""
+    when it can't be read, TimeoutError when not in `timeout` seconds."""
     # 0.1 s in, as a player shows it: some clips open on a blank frame. A clip
     # shorter than that: its first frame.
     fit = "scale='if(gt(iw,ih),-2,min(720,iw))':'if(gt(iw,ih),min(720,ih),-2)'"
     log = ""
+    until = time.monotonic() + timeout
     for source in (["-ss", "0.1", "-i", str(src)], ["-i", str(src)]):
-        rc, log = _jpeg_frame(src, dst, source, fit, timeout=timeout)
+        rc, log = _jpeg_frame(src, dst, source, fit, timeout=max(until - time.monotonic(), 0.1))
         if rc == 0 and dst.is_file():
             return
+        if rc < 0:  # out of time, or killed: says nothing about the clip
+            raise TimeoutError(f"no still image in time: {log[-500:]}")
+        if "No space left on device" in log:
+            raise OSError(errno.ENOSPC, "no space left for a still image")
     raise RuntimeError(f"no still image: {log[-500:]}")
 
 
@@ -1032,13 +1038,17 @@ def _jpeg_frame(src: Path, dst: Path, source: list[str], vf: str = "null",
                 timeout: Optional[float] = None) -> tuple[int, str]:
     """One frame of `src` (`source`: its input arguments, with the seek) as
     a JPEG in its true colours, through RGB: FFmpeg's own JPEGs keep the
-    video's BT.709 numbers, which every JPEG reader takes for BT.601."""
+    video's BT.709 numbers, which every JPEG reader takes for BT.601.
+    `timeout`: for reading its colours and the frame together."""
     from PIL import Image
 
     png = dst.with_name(f".{dst.stem}_frame.png")
+    until = None if timeout is None else time.monotonic() + timeout
     try:
+        chain = _with_colour(vf, src, timeout)
+        left = None if until is None else max(until - time.monotonic(), 0.1)
         rc, log = _run(["ffmpeg", "-y", *source, "-frames:v", "1", "-vf",
-                        f"{_with_colour(vf, src)},format=rgb24", "-update", "1", str(png)], timeout=timeout)
+                        f"{chain},format=rgb24", "-update", "1", str(png)], timeout=left)
         if rc == 0 and png.is_file():
             with Image.open(png) as im:
                 for quality in (92, 85, 75):

@@ -245,13 +245,22 @@ export function ShotPictureDialog({
                   className={clsx("rounded-md border p-2 space-y-2", inUse ? "border-accent" : "border-ink-700")}
                 >
                   {ready ? (
-                    <a href={api.studioPreview(j.id)} target="_blank" rel="noreferrer" title="Open it full size">
+                    <div className="relative">
                       <img
                         src={api.small(api.studioPreview(j.id), "m")}
                         alt={j.prompt}
                         className="w-full h-56 rounded-sm bg-black object-contain"
                       />
-                    </a>
+                      {/* Over the picture: holding it on a phone reaches the full file, not the small copy. */}
+                      <a
+                        href={api.studioPreview(j.id)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="absolute inset-0 rounded-sm focus-visible:outline-2 focus-visible:outline-accent"
+                        aria-label="Open the picture full size"
+                        title="Open it full size"
+                      />
+                    </div>
                   ) : RUNNING.includes(j.status) ? (
                     <div
                       className="h-56 rounded-sm skeleton flex items-center justify-center text-xs text-ink-300"

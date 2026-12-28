@@ -1,7 +1,9 @@
 """Small copies of pictures and still images of clips, for Studio's tiles."""
 from __future__ import annotations
 
+import errno
 import io
+import os
 import subprocess
 import threading
 import time
@@ -101,6 +103,13 @@ def test_a_file_that_cannot_be_read_falls_back(auth_client, tmp_path):
     assert (r.status_code, r.content, r.headers["cache-control"]) == (200, b"not a picture", "no-store")
     r = auth_client.get(f"/api/studio/jobs/{bad['video_clip']}/preview?thumb=s")  # the page shows the clip
     assert (r.status_code, r.headers["cache-control"]) == (503, "no-store")
+    webp = tmp_path / "bad.webp"
+    webp.write_bytes(b"not a picture")
+    with SessionLocal() as db:
+        db.get(AssetGenerationJob, bad["image"]).result_path = str(webp)
+        db.commit()
+    r = auth_client.get(f"/api/studio/jobs/{bad['image']}/preview?thumb=s")
+    assert (r.status_code, r.headers["content-type"]) == (200, "image/webp")
 
 
 def test_too_many_at_once_get_the_stored_file(tmp_path, monkeypatch):
@@ -147,7 +156,7 @@ def test_what_is_there_already_is_filled_in_and_goes_with_its_file(auth_client, 
     assert all(p.exists() for p in small)
     assert auth_client.delete(f"/api/studio/jobs/{jobs[0]['id']}").status_code == 204
     assert not path.exists() and not any(p.exists() for p in small)
-    # One that can't be read is tried once, and the time given is kept to.
+    # One that can't be read isn't tried each time, and the time given is kept to.
     bad = tmp_path / "bad.png"
     bad.write_bytes(b"no")
     assert thumbs.fill([str(bad)], seconds=30) == 0 and thumbs._failed(bad).exists()
@@ -169,3 +178,106 @@ def test_filling_runs_once_at_a_time(monkeypatch, busy):
             thumbs._filling.release()
     else:
         assert thumbs.start_filling() is True and done.wait(5)
+
+
+@pytest.fixture
+def quiet(client, monkeypatch):
+    """thumbs with nothing remembered from other tests."""
+    from app.services import thumbs
+
+    monkeypatch.setattr(thumbs, "_later", {})
+    monkeypatch.setattr(thumbs, "_complete", set())
+    return thumbs
+
+
+@pytest.mark.parametrize("problem", [TimeoutError("slow"), MemoryError(), OSError(errno.ENOSPC, "disk full")])
+def test_a_passing_problem_is_not_held_against_a_file(quiet, tmp_path, monkeypatch, problem):
+    pic = _save(tmp_path / "a.png", (900, 900))
+    real = quiet._make
+
+    def fails(path):
+        raise problem
+
+    monkeypatch.setattr(quiet, "_make", fails)
+    assert quiet.fill([str(pic)], seconds=30) == 0
+    assert not quiet._failed(pic).exists()
+    monkeypatch.setattr(quiet, "_make", real)
+    assert quiet.fill([str(pic)], seconds=30) == 0  # left alone for a few minutes, so others get their turn
+    quiet._later[str(pic)] = 0.0
+    assert quiet.fill([str(pic)], seconds=30) == 1
+
+
+def test_a_file_that_could_not_be_read_is_tried_again_after_a_day(quiet, tmp_path):
+    pic = tmp_path / "a.png"
+    pic.write_bytes(b"no")
+    assert quiet.thumbnail(pic, "s") is None  # a page's request leaves the marker too
+    marker = quiet._failed(pic)
+    assert marker.exists() and quiet._given_up(pic)
+    old = time.time() - quiet.FAILED_SECONDS - 60
+    os.utime(marker, (old, old))
+    assert not quiet._given_up(pic)
+    assert quiet.fill([str(pic)], seconds=30) == 0 and quiet._given_up(pic)  # still broken: another day
+
+
+def test_a_clip_that_takes_too_long_is_a_passing_problem(tmp_path, monkeypatch):
+    """Reading its colours counts towards the time too."""
+    from app.services import renderer
+
+    given: list = []
+
+    def run(cmd, timeout=None, *a, **k):
+        given.append((cmd[0], timeout))
+        return -1, "timed out"
+
+    monkeypatch.setattr(renderer, "_run", run)
+    with pytest.raises(TimeoutError):
+        renderer.still_frame(tmp_path / "a.mp4", tmp_path / "a.jpg", timeout=5)
+    assert [c for c, _ in given] == ["ffprobe", "ffmpeg"] and all(t is not None and t <= 5 for _, t in given)
+
+
+@pytest.mark.parametrize("during", [True, False])
+def test_a_file_deleted_while_its_copy_is_made_leaves_none(quiet, tmp_path, monkeypatch, during):
+    pic = _save(tmp_path / "a.png", (900, 900))
+    copies = [quiet.thumb_path(pic, s) for s in ("s", "m")]
+    real = Image.Image.save
+
+    def save(self, fp, *a, **k):
+        if during and pic.exists():
+            quiet.delete(pic)
+        return real(self, fp, *a, **k)
+
+    monkeypatch.setattr(Image.Image, "save", save)
+    quiet.thumbnail(pic, "s")
+    if not during:
+        assert all(c.exists() for c in copies)
+        quiet.delete(pic)
+    assert not pic.exists() and not any(c.exists() for c in copies)
+
+
+def test_what_belongs_to_no_file_is_tidied_once_a_day(quiet, tmp_path):
+    kept, gone = (_save(tmp_path / f"{n}.png", (900, 900)) for n in ("kept", "gone"))
+    assert quiet.fill([str(kept), str(gone)], seconds=30) == 2
+    out = quiet._dir()
+    half, fresh = out / ".half.tmp", out / ".fresh.tmp"
+    half.touch()
+    fresh.touch()
+    old = time.time() - 7200
+    for f in out.iterdir():
+        if f != fresh:
+            os.utime(f, (old, old))
+    assert quiet.tidy([str(kept)]) == 3  # the two copies, and the half-made file
+    assert fresh.exists() and not half.exists()
+    assert all(quiet.thumb_path(kept, s).exists() and not quiet.thumb_path(gone, s).exists() for s in ("s", "m"))
+    os.utime(fresh, (old, old))
+    assert quiet.tidy([str(kept)]) == 0 and fresh.exists()  # not again today
+
+
+def test_two_processes_do_not_fill_at_the_same_time(quiet, tmp_path, auth_client):
+    from app.services.previews import _flock
+
+    _picture(auth_client, _avatar(auth_client))
+    lock = quiet._dir().parent / "thumbs.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with _flock(lock) as got:  # as another process would
+        assert got and quiet.fill_stored(seconds=30) == 0
+    assert quiet.fill_stored(seconds=30) == 1
