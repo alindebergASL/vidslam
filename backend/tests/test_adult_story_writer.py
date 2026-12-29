@@ -142,7 +142,8 @@ def test_the_job_asks_again_before_it_pays(client, monkeypatch, told):
     assert not told
 
 
-def test_a_child_only_in_the_chapter_plan_counts(auth_client, monkeypatch, told):
+@pytest.mark.parametrize("summary", ["In the morning their 8-year-old son comes home.", "Tim, 9, comes home."])
+def test_a_child_only_in_the_chapter_plan_counts(auth_client, monkeypatch, told, summary):
     """Every chapter call is sent the whole plan (host review of PR 117)."""
     from app.providers.mock_chat import MockChatProvider
 
@@ -151,7 +152,7 @@ def test_a_child_only_in_the_chapter_plan_counts(auth_client, monkeypatch, told)
 
     def outline(self, **kw):  # noqa: ANN001, ANN003, ANN202
         plan = json.loads(real(self, **kw))
-        plan["chapters"][-1]["summary"] = "In the morning their 8-year-old son comes home."
+        plan["chapters"][-1]["summary"] = summary
         return json.dumps(plan)
 
     monkeypatch.setattr(MockChatProvider, "story_outline", outline)
@@ -161,7 +162,8 @@ def test_a_child_only_in_the_chapter_plan_counts(auth_client, monkeypatch, told)
     assert s["writer"]["child"] is True
 
 
-@pytest.mark.parametrize("line", ["# Their 8-year-old son comes home", "// their daughter is 7 years old",
+@pytest.mark.parametrize("line", ["# Their 8-year-old son comes home", "# Tim, 9",
+                                  "// their daughter is 7 years old", "// Ellie (7) wakes up",
                                   "[sfx: an 8-year-old boy laughing | 3s]"])
 def test_a_child_in_a_part_no_voice_reads_counts(auth_client, monkeypatch, told, line):
     from app.services import sound_studio
@@ -174,3 +176,14 @@ def test_a_child_in_a_part_no_voice_reads_counts(auth_client, monkeypatch, told,
     # Any other rewrite goes ahead, without the rule.
     sound_studio.enhance_text("MARA: Good night, love.", "tighten", story_text=script)
     assert told == [("enhance_prompt", False)]
+
+
+def test_ordinary_headings_cues_and_plans_are_not_a_child():
+    from app.services import sound_studio, story_script
+
+    script = ("@cast MARA [left]: adult, 35, a keeper\n# Chapter 12: The Cabin\n"
+              "[sfx: soft rain on the window | 6s | under]\nMARA [whispers]: Come here. (pause 5)\n"
+              "@bed ambience \"a crackling fire\"\n// room 12, their 10th anniversary\nMARA: Good night.\n")
+    doc = story_script.parse(script, max_minutes=0)
+    other = sound_studio.unvoiced_text(script, doc) + "\nChapter 7\nAt 7 they open the wine. Two years later."
+    assert "Chapter 12" in other and not sound_studio.has_child(doc, title="The Cabin", premise=ROMANCE, other=other)

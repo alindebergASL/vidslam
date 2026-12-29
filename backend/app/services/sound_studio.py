@@ -538,7 +538,7 @@ def has_child(doc: StoryDoc, *, title: str = "", premise: str = "", other: str =
     minor's age (safety.mentions_minor: a "lullaby" in an adult's line is
     not a child). `other`: what else the writer is sent and no voice reads
     (unvoiced_text: headings, sound cues, notes; the chapter plan), read a
-    line at a time as a spoken line is."""
+    line at a time by the wide hints ("Tim, 9")."""
     from .minor_check import minor_hint
     from .safety import mentions_minor
 
@@ -547,7 +547,7 @@ def has_child(doc: StoryDoc, *, title: str = "", premise: str = "", other: str =
         return True
     if any(mentions_minor(f"{i.speaker}: {i.voice_text}") for i in doc.speech()):
         return True
-    return any(mentions_minor(ln) for ln in other.splitlines() if ln.strip())
+    return any(minor_hint(ln) for ln in other.splitlines() if ln.strip())
 
 
 def child_writer(doc: StoryDoc, *, title: str = "", premise: str = "", other: str = "") -> str:
