@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import base64
 from urllib.parse import quote
 
 import httpx
 
 from ..config import get_settings
 from ..services import provider_keys
-from .base import TTSProvider
+from .base import TimedSpeech, TTSProvider
 
 # Models that read audio tags ([whispers], [short pause]...) in place.
 # Any other model would speak them, so they're taken out first.
@@ -22,6 +23,19 @@ def _accept(output_format: str) -> str:
     if fmt.startswith("opus"):
         return "audio/opus"
     return "audio/mpeg"
+
+
+def _timed_speech(data: dict, text: str) -> TimedSpeech:
+    """The audio of a with-timestamps answer, with its times when they are
+    there for exactly the text that was sent."""
+    speech = TimedSpeech(base64.b64decode(data["audio_base64"]))
+    a = data.get("alignment")
+    a = a if isinstance(a, dict) else {}
+    starts, ends = a.get("character_start_times_seconds") or [], a.get("character_end_times_seconds") or []
+    if "".join(map(str, a.get("characters") or [])) == text and len(starts) == len(ends) == len(text) \
+            and all(isinstance(t, (int, float)) for t in (*starts, *ends)):
+        speech.times = [(float(s), float(e)) for s, e in zip(starts, ends, strict=True)]
+    return speech
 
 
 class ElevenLabsTTSProvider(TTSProvider):
@@ -71,7 +85,8 @@ class ElevenLabsTTSProvider(TTSProvider):
         them changes what an existing caller gets): model_id, output_format
         (e.g. "mp3_44100_128", "pcm_48000"; sent as a query parameter), seed
         (an integer, for repeatable takes), voice_settings and speed (merged
-        into voice_settings)."""
+        into voice_settings), with_times (TimedSpeech: when each character
+        is heard, for captions; plain speech when the model has no times)."""
         s = get_settings()
         opts = settings or {}
         vid = voice_id or s.elevenlabs_default_voice_id
@@ -101,9 +116,16 @@ class ElevenLabsTTSProvider(TTSProvider):
             body["seed"] = int(opts["seed"]) % 4294967296
         output_format = str(opts.get("output_format") or "")
         params = {"output_format": output_format} if output_format else None
+        timed = bool(opts.get("with_times"))
         with httpx.Client(timeout=180.0) as client:
-            r = client.post(url, headers=self._headers(accept_audio=True, accept=_accept(output_format)),
-                            json=body, params=params)
+            if timed:
+                r = client.post(f"{url}/with-timestamps", headers=self._headers(), json=body, params=params)
+                # Refused before anything was made (a model without times):
+                # the voice matters more than its times.
+                timed = r.status_code not in (400, 404, 405, 422)
+            if not timed:
+                r = client.post(url, headers=self._headers(accept_audio=True, accept=_accept(output_format)),
+                                json=body, params=params)
             r.raise_for_status()
         from ..services import spend
 
@@ -114,4 +136,4 @@ class ElevenLabsTTSProvider(TTSProvider):
         rate = s.tts_rate(model_id) if is_story(opts) else float(s.cost_tts_per_1k_chars)
         spend.record_rate_card("elevenlabs", "tts", model_id,
                                chars / 1000 * rate, note=f"{chars} chars")
-        return r.content
+        return _timed_speech(r.json(), text) if timed else r.content

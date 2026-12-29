@@ -6,25 +6,103 @@ from pathlib import Path
 
 from ..schemas.storyboard import CaptionChunk
 
+# The end of a spoken sentence or clause, on the word before the pause.
+SENTENCE_END = re.compile(r"""[.!?…][.!?…"'”’»)\]]*[-–—]*$""")
+CLAUSE_END = re.compile(r"""[,;:–—-]["'”’»)\]]*[-–—]*$""")
+# Words that belong to the next one: a caption doesn't end on them.
+_LEADS_ON = frozenset("a an the and or but of to in on at by for from with my your his her its our their this that is are "
+                      "was were be i".split())
+_ABBREVIATION = re.compile(r"^(?:mr|mrs|ms|dr|prof|st|vs|etc|e\.g|i\.e|[a-z])\.$", re.I)
+
+
+def has_words(text: str) -> bool:
+    """Something in it is said: not only an emoji or a dash."""
+    return any(ch.isalnum() for ch in text)
+
+
+def spoken_units(text: str) -> list[str]:
+    """The text's words, each with the emoji or lone dash after it (before
+    it, at the start): those aren't said on their own. ["👇"] when there
+    is nothing else."""
+    out: list[str] = []
+    ahead = ""
+    for w in text.split():
+        if has_words(w):
+            out.append(ahead + w)
+            ahead = ""
+        elif out:
+            out[-1] += " " + w
+        else:
+            ahead += w + " "
+    return out or ([ahead.strip()] if ahead else [])
+
+
+def _said(unit: str) -> str:
+    """The word itself, without the emoji around it."""
+    return next((w for w in unit.split() if has_words(w)), unit)
+
+
+def ends_sentence(word: str) -> bool:
+    word = _said(word)
+    return bool(SENTENCE_END.search(word)) and not _ABBREVIATION.match(word)
+
+
+def ends_clause(word: str) -> bool:
+    return bool(CLAUSE_END.search(word) or CLAUSE_END.search(_said(word)))
+
+
+def word_weight(word: str) -> float:
+    """About how long a word takes to say, in letters: a digit is a word of
+    its own ("7" is "seven")."""
+    return 1.0 + sum(4.0 if c.isdigit() else 1.0 for c in word if c.isalnum())
+
+
+def _cut_cost(words: list[str], ideal: int) -> float:
+    """How badly these words read as one caption."""
+    cost = 0.4 * max(ideal - len(words), 0) ** 2 + (2.0 if len(words) == 1 else 0.0)
+    cost += 0.6 * sum(1 for w in words[:-1] if ends_clause(w))  # rather cut at the comma
+    if ends_sentence(words[-1]) or ends_clause(words[-1]):
+        return cost
+    last = _said(words[-1])
+    return cost + (2.0 if last.lower() in _LEADS_ON or _ABBREVIATION.match(last) else 1.0)
+
+
+def chunk_texts(script: str, max_words: int = 5) -> list[str]:
+    """The script as caption texts of at most `max_words` words. A caption
+    ends where a sentence does. A longer sentence is cut where it reads
+    best: at a comma, into parts of about the same size, not after "the" or
+    "a". A one-word sentence joins the next one: alone it would only flash
+    by. An emoji stays with the word before it."""
+    sentences: list[list[str]] = [[]]
+    for w in spoken_units(script):
+        sentences[-1].append(w)
+        if len(sentences[-1]) > 1 and ends_sentence(w):
+            sentences.append([])
+    out: list[str] = []
+    ideal = max(max_words - 1, 1)
+    for words in sentences:
+        # best[k]: the cheapest way to cut the first k words, and its last cut.
+        best: list[tuple[float, int]] = [(0.0, 0)]
+        for k in range(1, len(words) + 1):
+            best.append(min((best[i][0] + _cut_cost(words[i:k], ideal), i) for i in range(max(0, k - max_words), k)))
+        cuts, k = [], len(words)
+        while k > 0:
+            cuts.append((best[k][1], k))
+            k = best[k][1]
+        out += [" ".join(words[a:b]) for a, b in reversed(cuts)]
+    return out
+
 
 def chunk_script(script: str, total_seconds: float, max_words: int = 5) -> list[CaptionChunk]:
-    """Split a script into mobile-friendly caption chunks (~max_words each) with
-    evenly-spread start hints across total_seconds. Used to (re)derive captions
-    when the spoken script is edited."""
-    words = [w for w in re.split(r"\s+", script.strip()) if w]
-    if not words:
-        return []
-    chunks: list[str] = []
-    buf: list[str] = []
-    for w in words:
-        buf.append(w)
-        if len(buf) >= max_words:
-            chunks.append(" ".join(buf))
-            buf = []
-    if buf:
-        chunks.append(" ".join(buf))
-    per = (total_seconds / len(chunks)) if chunks else 0.0
-    return [CaptionChunk(start_hint=round(i * per, 2), text=t) for i, t in enumerate(chunks)]
+    """Split a script into mobile-friendly caption chunks (chunk_texts) with
+    start hints across total_seconds, each chunk's share as long as its
+    words. Used to (re)derive captions when the spoken script is edited; the
+    render moves them to where the voice says them (caption_timing.py)."""
+    texts = chunk_texts(script, max_words)
+    weights = [sum(word_weight(w) for w in t.split()) for t in texts]
+    per = total_seconds / sum(weights) if texts else 0.0
+    return [CaptionChunk(start_hint=round(sum(weights[:i]) * per, 2), text=t) for i, t in enumerate(texts)]
+
 
 # ASS style presets per `caption_style` value used in the project model.
 # Colors are ASS &HBBGGRR& (alpha=00 opaque).

@@ -248,6 +248,15 @@ class VideoProvider(Protocol):
         ...
 
 
+class TimedSpeech(bytes):
+    """Speech that came with its times: `times` has (start, end) in seconds
+    for every character of the text it was made from. A provider that knows
+    them returns this when settings with_times is set (ElevenLabs); others
+    return plain bytes."""
+
+    times: list[tuple[float, float]] = []
+
+
 class TTSProvider(Protocol):
     def synthesize(
         self,

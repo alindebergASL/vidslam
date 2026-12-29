@@ -372,7 +372,7 @@ function Inner() {
       const r = await api.duplicateShot(projectId, shot.id);
       toast.success(
         `Shot ${shot.shot_order} duplicated as shot ${r.shot?.shot_order ?? ""}, without a clip${
-          r.captions_resynced ? " · captions fitted to the new length" : ""
+          r.captions_resynced ? " · captions made again" : ""
         }`
       );
       applyShotEdit(r);
