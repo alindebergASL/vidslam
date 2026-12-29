@@ -3,6 +3,7 @@ keyframes only at the loops' own starts; and the finished file is proved to
 be what was made. Real ffmpeg, at a small size."""
 from __future__ import annotations
 
+import struct
 import subprocess
 from fractions import Fraction
 from pathlib import Path
@@ -279,6 +280,21 @@ def test_a_good_video_passes(made):
     a, b, tile = made
     said = _check(tile("f.mp4", [a, b, b, a]), [a, b, b, a])
     assert "192 pictures, BT.709, every one as made" in said[0]
+
+
+@pytest.mark.parametrize("rate", r.NATIVE_RATES, ids=str)
+def test_a_piece_states_its_exact_length(tmp_path, rate):
+    """A length in milliseconds lost a part of a picture, and FFmpeg after
+    9.1 joins the next piece there."""
+    p = tmp_path / "p.mp4"
+    for args in (r._X264, r._video_args(180, grain=False, gop=48), r._lossless_args()):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x180:r={rate}",
+                        "-frames:v", "10", *args, str(p)], check=True)
+        data = p.read_bytes()
+        at = data.index(b"mvhd") + 4
+        assert data[at] == 0, "the short form"
+        unit, length = struct.unpack(">II", data[at + 12:at + 20])
+        assert Fraction(length, unit) == 10 / rate
 
 
 def test_a_piece_out_of_place_fails(made):

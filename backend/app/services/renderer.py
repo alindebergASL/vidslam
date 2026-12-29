@@ -1156,8 +1156,14 @@ class AmbientRenderOutputs:
     audio: dict = field(default_factory=dict)
 
 
+# The unit an MP4 states its length in: one every frame rate here divides
+# (NATIVE_RATES), so a piece's length is a whole number of pictures. In
+# milliseconds, the default, 100 pictures at 24 fps are 4.166 s, and FFmpeg
+# after 9.1 starts the piece joined to them that much early.
+EXACT_LENGTH = ["-movie_timescale", "120000"]
+
 # Shared x264 settings so every tiled piece is bit-compatible for `-c copy`.
-_X264 = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "20", *BT709_TAGS]
+_X264 = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "20", *BT709_TAGS, *EXACT_LENGTH]
 
 
 _FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
@@ -2149,7 +2155,7 @@ def _single_unit_pieces(unit: Loop, pieces: _Pieces, *, total: int, fade_seconds
 # The copies get none but the ones asked for (-g: x264's own is every 250
 # pictures), because a timer's encode repeats theirs.
 _LOSSLESS = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-qp", "0", *BT709_TAGS,
-             "-g", "1000000", "-sc_threshold", "0"]
+             *EXACT_LENGTH, "-g", "1000000", "-sc_threshold", "0"]
 
 # Grain pulse. At crf 20 a still, grainy picture keeps its grain on the
 # keyframes and smooths it away in the pictures after them. A loop that
@@ -2214,7 +2220,7 @@ def _video_args(side: int, *, grain: bool, gop: int, keys: Optional[list[int]] =
     big = side > BIG_SIDE
     base = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast"]
     look = ["-crf", str(GRAIN_CRF.get(side, GRAIN_CRF_OTHER)), "-tune", "grain"] if grain else ["-crf", "20"]
-    return [*base, *look, *BT709_TAGS, "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
+    return [*base, *look, *BT709_TAGS, *EXACT_LENGTH, "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
             "-flags", "+cgop", *(["-threads", "2"] if big else []),
             "-x264-params", "stitchable=1" + (":sync-lookahead=0" if big else ""), *_keys(keys or [])]
 
