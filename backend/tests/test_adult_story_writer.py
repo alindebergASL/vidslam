@@ -283,6 +283,26 @@ def test_an_age_said_aloud_is_read_with_the_premise(client, monkeypatch, ages, l
         assert sound_studio.child_writer(doc, premise=YEARS)
 
 
+def test_every_spoken_line_is_read(client, monkeypatch, ages):
+    """Host review of PR 119: a child no pattern catches."""
+    from app.services import minor_check, sound_studio, story_script
+
+    _adult_mode(monkeypatch)
+    monkeypatch.setattr(ages, "UNDER_18_REPLY", {"under_18": False})
+    line = "MARA: The smallest one still can't tie her own shoes."
+    assert not minor_check.minor_hint(line) and not sound_studio._MAYBE_AGE_RE.search(line)
+    calm = "MARA: The rain fell.\n" * 9
+    doc = story_script.parse(f"@cast MARA [left]: adult, 38\n{calm}{line}\n{calm}", max_minutes=0)
+    assert sound_studio.child_writer(doc, premise=YEARS, other="# The harbour") == ""
+    assert line in ages.UNDER_18_CALLS[-1] and "# The harbour" in ages.UNDER_18_CALLS[-1]
+    # Too long for that: the lines that may name an age, never a cut text.
+    ages.UNDER_18_CALLS.clear()
+    calm = f"MARA: {'The rain fell on the roof. ' * 12}\n" * 200
+    doc = story_script.parse(f"@cast MARA [left]: adult, 38\n{calm}MARA: At 15 I ran away.\n{calm}", max_minutes=0)
+    assert sound_studio.child_writer(doc, premise=YEARS) == ""
+    assert len(ages.UNDER_18_CALLS) == 1 and "MARA: At 15 I ran away." in ages.UNDER_18_CALLS[0]
+
+
 def test_a_long_story_is_read_in_parts(client, monkeypatch, ages):
     from app.services import sound_studio, story_script
 

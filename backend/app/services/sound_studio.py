@@ -566,8 +566,8 @@ ADULTS_CLEARED_MAX = 500
 # The most the planner reads in one check (minor_check.JUDGE_WINDOW): a
 # longer text is never cut, it counts as a child.
 ADULTS_TEXT_MAX = 6000
-# A long story's lines with a number are read in parts, each with the title,
-# premise and cast in front; more parts than this count as a child.
+# A long story is read in parts, each with the title, premise and cast in
+# front, and in at most this many (see only_adults).
 ADULTS_PARTS_MAX = 8
 
 
@@ -595,7 +595,7 @@ _MAYBE_AGE_RE = re.compile(r"\b(?:[3-9]|1[0-7]|three|four|five|six|seven|eight|n
 def _near_ages(lines: list[str]) -> list[str]:
     """The lines with a hint of an age or a child, or any number from 3 to 17
     ("at 15 I ran away" is no hint by itself), each with its two neighbours
-    on either side."""
+    on either side: what is read of a story too long to read whole."""
     from .minor_check import minor_hint
 
     keep = sorted({k for i, ln in enumerate(lines) if _MAYBE_AGE_RE.search(ln) or minor_hint(ln)
@@ -625,8 +625,11 @@ def _adults_parts(head: str, lines: list[str]) -> Optional[list[str]]:
 def only_adults(doc: StoryDoc, *, title: str = "", premise: str = "", other: str = "") -> bool:
     """For a story has_child says yes to: whether a number is all that hints
     at a child, and the planner, reading it in context, says it is no one's
-    age and everyone is an adult. Every spoken line with a number that could
-    be an age is read with it, whatever raised the question. Only in adult mode (the writer is the
+    age and everyone is an adult. It is shown every spoken line and every
+    line of `other`, whatever raised the question. A story too long for that
+    (ADULTS_PARTS_MAX) is judged by the lines that may name an age
+    (_near_ages): the weaker reading, since a child no pattern catches isn't
+    shown. Only in adult mode (the writer is the
     planner either way otherwise). False for a clear word or age, an unsure
     planner, a refusal, an error or a text too long to read whole: the story
     then counts as one with a child in it, as before."""
@@ -643,7 +646,8 @@ def only_adults(doc: StoryDoc, *, title: str = "", premise: str = "", other: str
         return False
     head = "\n\n".join(f"{label}:\n{part}" for label, part in (
         ("Title", title.strip()), ("Premise", premise.strip()), ("Cast", cast.strip())) if part)
-    parts = _adults_parts(head, _near_ages(lines) + _near_ages(spoken))
+    # Spoken lines first: a new chapter then changes only the last parts.
+    parts = _adults_parts(head, spoken + lines) or _adults_parts(head, _near_ages(spoken) + _near_ages(lines))
     return parts is not None and all(_reads_adults(p) for p in parts)
 
 
