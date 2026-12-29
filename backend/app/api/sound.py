@@ -449,7 +449,7 @@ def enhance(story_id: int, body: EnhanceIn, db: Session = Depends(get_db)) -> Re
     if not text.strip():
         raise HTTPException(422, "There is nothing to rewrite there.")
     if body.action == sound_studio.ADULT_ACTION:
-        why = sound_studio.adult_rewrite_blocked(sound_studio.parse_story(story), title=story.title or "",
+        why = sound_studio.adult_rewrite_blocked(story.script_text or "", title=story.title or "",
                                                  premise=story.premise or "")
         if why:
             raise HTTPException(422, why)

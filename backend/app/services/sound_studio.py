@@ -531,22 +531,26 @@ PROVIDER_ERROR = ("The writer ({model}) returned an error ({what}); Resume tries
                   "model in Settings -> Models.")
 
 
-def has_child(doc: StoryDoc, *, title: str = "", premise: str = "") -> bool:
+def has_child(doc: StoryDoc, *, title: str = "", premise: str = "", other: str = "") -> bool:
     """Whether a child is in the story, for choosing its writer: the cast,
     title or premise by the wide hints (minor_check.minor_hint, as the
     story checks read them), or a spoken line that names a child or a
     minor's age (safety.mentions_minor: a "lullaby" in an adult's line is
-    not a child)."""
+    not a child). `other`: what else the writer is sent and no voice reads
+    (unvoiced_text: headings, sound cues, notes; the chapter plan), read a
+    line at a time as a spoken line is."""
     from .minor_check import minor_hint
     from .safety import mentions_minor
 
     head = [story_script.cast_header(doc), title, premise]
     if any(minor_hint(p) for p in head if (p or "").strip()):
         return True
-    return any(mentions_minor(f"{i.speaker}: {i.voice_text}") for i in doc.speech())
+    if any(mentions_minor(f"{i.speaker}: {i.voice_text}") for i in doc.speech()):
+        return True
+    return any(mentions_minor(ln) for ln in other.splitlines() if ln.strip())
 
 
-def child_writer(doc: StoryDoc, *, title: str = "", premise: str = "") -> str:
+def child_writer(doc: StoryDoc, *, title: str = "", premise: str = "", other: str = "") -> str:
     """The writer model for a story with a child in it (has_child): the
     planner (Settings -> Models), never the adult text model or its
     fallback. "" for any other story (the active chat model, as before).
@@ -555,22 +559,23 @@ def child_writer(doc: StoryDoc, *, title: str = "", premise: str = "") -> str:
     loosened, the writer is chosen."""
     from . import model_registry
 
-    if not has_child(doc, title=title, premise=premise):
+    if not has_child(doc, title=title, premise=premise, other=other):
         return ""
     return model_registry.active_model("chat")
 
 
-def adult_rewrite_blocked(doc: StoryDoc, *, title: str = "", premise: str = "") -> str:
+def adult_rewrite_blocked(text: str, *, title: str = "", premise: str = "") -> str:
     """Why the "adult" rewrite isn't done, or "": only in adult mode, and
-    never for a story with a child in it (has_child), whatever part of it
-    is rewritten."""
+    never for a story with a child in it (has_child, on the script `text`),
+    whatever part of it is rewritten."""
     from . import content_mode
 
     if not content_mode.features():
         return "This server writes general-audience stories only."
     if not content_mode.adult_mode():
         return "Turn on Adult mode first (Settings -> Adult content)."
-    if has_child(doc, title=title, premise=premise):
+    doc = story_script.parse(text, max_minutes=0)
+    if has_child(doc, title=title, premise=premise, other=unvoiced_text(text, doc)):
         return "This story mentions a child or a young age, so it can't be made more adult."
     return ""
 
@@ -977,10 +982,13 @@ def write_story(db: Session, story_id: int, gen: str = "") -> None:
         outline = writer.get("outline")
         if not outline:
             seen_version = story.script_version or 0
+            doc = parse_story(story)
+            writer_model = child_writer(doc, title=story.title or "", premise=story.premise or "",
+                                        other=unvoiced_text(story.script_text or "", doc))
             reply, used = _ask(lambda chat: chat.story_outline(
                 premise=story.premise or "", title=story.title or "", minutes=minutes, style=style,
                 sfx_density=density, chapters=n), text=story.premise or "", alive=still_mine,
-                writer=child_writer(parse_story(story), title=story.title or "", premise=story.premise or ""))
+                writer=writer_model)
             outline = read_outline(reply, n, text=story.premise or "", model=used)
             header = cast_lines(outline)
             # The cast (who each character is, and their age) is checked with
@@ -991,7 +999,8 @@ def write_story(db: Session, story_id: int, gen: str = "") -> None:
             # title and summary) and the title saved: checked as prose with
             # the cast, explicit content too on a clean deployment.
             check_prose(outline_text(outline), story_script.parse(header, style=style, max_minutes=0))
-            writer.update({"outline": outline, "chapters_done": 0, "chapters": n, "model": used})
+            writer.update({"outline": outline, "chapters_done": 0, "chapters": n, "model": used,
+                           "child": bool(writer_model)})
             fields: dict = {}
             old = story.script_text or ""
             if not writer.get("replace") and not parse_story(story, old).speech():
@@ -1019,10 +1028,14 @@ def write_story(db: Session, story_id: int, gen: str = "") -> None:
                                   minutes=minutes, cap=cap, left=total - i,
                                   squeeze=float(writer.get("squeeze") or 1.0), index=i)
             # The cast the outline gave (and anything written so far) says
-            # whether a child is in the story: the writer is chosen for it.
-            writer_model = child_writer(parse_story(story, f"{header}\n\n{seen_text}"),
-                                        title=outline.get("title") or story.title or "",
-                                        premise=story.premise or "")
+            # whether a child is in the story, and so does the chapter plan,
+            # which every chapter call is sent: the writer is chosen for it.
+            sofar = f"{header}\n\n{seen_text}"
+            doc = parse_story(story, sofar)
+            writer_model = child_writer(doc, title=outline.get("title") or story.title or "",
+                                        premise=story.premise or "",
+                                        other="\n".join((unvoiced_text(sofar, doc), cast_lines(outline),
+                                                         outline_text(outline))))
             reply, used = _ask(lambda chat, i=i, previous=previous, per=per: chat.story_chapter(
                 premise=story.premise or "", outline=outline, index=i, minutes=per, style=style,
                 sfx_density=density, previous=previous), text=story.premise or "", alive=still_mine,
@@ -1253,19 +1266,19 @@ def enhance_text(text: str, action: str, *, header: str = "", style: str = "", t
     # What no voice reads is sent to the model too: checked first (a script
     # saved before these checks may hold some).
     sent = f"{header}\n\n{text}" if header else text
-    check_unvoiced(sent, story_script.parse(sent, style=style, max_minutes=0))
+    sent_doc = story_script.parse(sent, style=style, max_minutes=0)
+    check_unvoiced(sent, sent_doc)
     # The writer is chosen from the whole saved story (`story_text`) as well
     # as what is sent: a child named only in an earlier chapter still means
     # the planner, for every piece of one Enhance.
-    writer = child_writer(story_script.parse(sent, style=style, max_minutes=0), title=title, premise=premise)
+    writer = child_writer(sent_doc, title=title, premise=premise, other=unvoiced_text(sent, sent_doc))
     if not writer and story_text.strip():
-        writer = child_writer(story_script.parse(story_text, style=style, max_minutes=0), title=title,
-                              premise=premise)
+        whole = story_script.parse(story_text, style=style, max_minutes=0)
+        writer = child_writer(whole, title=title, premise=premise, other=unvoiced_text(story_text, whole))
     if action == ADULT_ACTION:
         # Asked here too: adult mode may be switched off while the job runs.
         why = ("This story mentions a child or a young age, so it can't be made more adult." if writer else
-               adult_rewrite_blocked(story_script.parse(sent, style=style, max_minutes=0), title=title,
-                                     premise=premise))
+               adult_rewrite_blocked(sent, title=title, premise=premise))
         if why:
             raise UnsafeScriptError(why)
     out = _bare(prompting.enhance(text, "audio_script", direction=direction(action, minutes),

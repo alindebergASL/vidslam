@@ -140,3 +140,37 @@ def test_the_job_asks_again_before_it_pays(client, monkeypatch, told):
     with pytest.raises(UnsafeScriptError, match="mentions a child"):
         sound_studio.enhance_text("MARA: Good night.", "adult", story_text="MARA: Our daughter Ellie is 7 years old.")
     assert not told
+
+
+def test_a_child_only_in_the_chapter_plan_counts(auth_client, monkeypatch, told):
+    """Every chapter call is sent the whole plan (host review of PR 117)."""
+    from app.providers.mock_chat import MockChatProvider
+
+    _adult_mode(monkeypatch)
+    real = MockChatProvider.story_outline
+
+    def outline(self, **kw):  # noqa: ANN001, ANN003, ANN202
+        plan = json.loads(real(self, **kw))
+        plan["chapters"][-1]["summary"] = "In the morning their 8-year-old son comes home."
+        return json.dumps(plan)
+
+    monkeypatch.setattr(MockChatProvider, "story_outline", outline)
+    s = _written(auth_client, premise=ROMANCE, target_minutes=12)
+    chapters = [on for name, on in told if name == "story_chapter"]
+    assert len(chapters) >= 2 and not any(chapters)  # from the first chapter on
+    assert s["writer"]["child"] is True
+
+
+@pytest.mark.parametrize("line", ["# Their 8-year-old son comes home", "// their daughter is 7 years old",
+                                  "[sfx: an 8-year-old boy laughing | 3s]"])
+def test_a_child_in_a_part_no_voice_reads_counts(auth_client, monkeypatch, told, line):
+    from app.services import sound_studio
+
+    _adult_mode(monkeypatch)
+    script = f"@cast MARA [left]: adult keeper\n# One\nMARA: Good night, love.\n{line}\nMARA: Sleep well.\n"
+    s = _new(auth_client, premise=ROMANCE, script_text=script)
+    r = _rewrite(auth_client, s)
+    assert r.status_code == 422 and "mentions a child" in r.json()["detail"], r.text
+    # Any other rewrite goes ahead, without the rule.
+    sound_studio.enhance_text("MARA: Good night, love.", "tighten", story_text=script)
+    assert told == [("enhance_prompt", False)]
