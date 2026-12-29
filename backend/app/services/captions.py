@@ -6,25 +6,69 @@ from pathlib import Path
 
 from ..schemas.storyboard import CaptionChunk
 
+# The end of a spoken sentence or clause, on the word before the pause.
+SENTENCE_END = re.compile(r"""[.!?…][.!?…"'”’»)\]]*[-–—]*$""")
+CLAUSE_END = re.compile(r"""[,;:–—-]["'”’»)\]]*[-–—]*$""")
+# Words that belong to the next one: a caption doesn't end on them.
+_LEADS_ON = frozenset("a an the and or but of to in on at by for from with my your his her its our their this that is are "
+                      "was were be i".split())
+_ABBREVIATION = re.compile(r"^(?:mr|mrs|ms|dr|prof|st|vs|etc|e\.g|i\.e|[a-z])\.$", re.I)
+
+
+def ends_sentence(word: str) -> bool:
+    return bool(SENTENCE_END.search(word)) and not _ABBREVIATION.match(word)
+
+
+def word_weight(word: str) -> float:
+    """About how long a word takes to say, in letters: a digit is a word of
+    its own ("7" is "seven")."""
+    return 1.0 + sum(4.0 if c.isdigit() else 1.0 for c in word if c.isalnum())
+
+
+def _cut_cost(words: list[str], ideal: int) -> float:
+    """How badly these words read as one caption."""
+    cost = 0.4 * (len(words) - ideal) ** 2 + (2.0 if len(words) == 1 else 0.0)
+    if ends_sentence(words[-1]) or CLAUSE_END.search(words[-1]):
+        return cost
+    return cost + (2.0 if words[-1].lower() in _LEADS_ON or _ABBREVIATION.match(words[-1]) else 1.0)
+
+
+def chunk_texts(script: str, max_words: int = 5) -> list[str]:
+    """The script as caption texts of at most `max_words` words. A caption
+    ends where a sentence does. A longer sentence is cut where it reads
+    best: at a comma, into parts of about the same size, not after "the" or
+    "a". A one-word sentence joins the next one: alone it would only flash
+    by."""
+    sentences: list[list[str]] = [[]]
+    for w in script.split():
+        sentences[-1].append(w)
+        if len(sentences[-1]) > 1 and ends_sentence(w):
+            sentences.append([])
+    out: list[str] = []
+    ideal = max(max_words - 1, 1)
+    for words in sentences:
+        # best[k]: the cheapest way to cut the first k words, and its last cut.
+        best: list[tuple[float, int]] = [(0.0, 0)]
+        for k in range(1, len(words) + 1):
+            best.append(min((best[i][0] + _cut_cost(words[i:k], ideal), i) for i in range(max(0, k - max_words), k)))
+        cuts, k = [], len(words)
+        while k > 0:
+            cuts.append((best[k][1], k))
+            k = best[k][1]
+        out += [" ".join(words[a:b]) for a, b in reversed(cuts)]
+    return out
+
 
 def chunk_script(script: str, total_seconds: float, max_words: int = 5) -> list[CaptionChunk]:
-    """Split a script into mobile-friendly caption chunks (~max_words each) with
-    evenly-spread start hints across total_seconds. Used to (re)derive captions
-    when the spoken script is edited."""
-    words = [w for w in re.split(r"\s+", script.strip()) if w]
-    if not words:
-        return []
-    chunks: list[str] = []
-    buf: list[str] = []
-    for w in words:
-        buf.append(w)
-        if len(buf) >= max_words:
-            chunks.append(" ".join(buf))
-            buf = []
-    if buf:
-        chunks.append(" ".join(buf))
-    per = (total_seconds / len(chunks)) if chunks else 0.0
-    return [CaptionChunk(start_hint=round(i * per, 2), text=t) for i, t in enumerate(chunks)]
+    """Split a script into mobile-friendly caption chunks (chunk_texts) with
+    start hints across total_seconds, each chunk's share as long as its
+    words. Used to (re)derive captions when the spoken script is edited; the
+    render moves them to where the voice says them (caption_timing.py)."""
+    texts = chunk_texts(script, max_words)
+    weights = [sum(word_weight(w) for w in t.split()) for t in texts]
+    per = total_seconds / sum(weights) if texts else 0.0
+    return [CaptionChunk(start_hint=round(sum(weights[:i]) * per, 2), text=t) for i, t in enumerate(texts)]
+
 
 # ASS style presets per `caption_style` value used in the project model.
 # Colors are ASS &HBBGGRR& (alpha=00 opaque).

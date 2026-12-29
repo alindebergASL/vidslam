@@ -1225,14 +1225,17 @@ def make_variant_audio(db: Session, variant: models.HookVariant) -> dict:
 
 
 def hook_captions(hook_text: str, rest_text: str, window: float, body_seconds: float,
-                  speech_seconds: Optional[float] = None) -> list["CaptionTiming"]:
+                  speech_seconds: Optional[float] = None, *, script: str = "",
+                  audio: Optional[Path] = None) -> list["CaptionTiming"]:
     """The opening's caption chunks spread over the time it is spoken
     (`speech_seconds`, the fitted line before its padding; the whole window
     when unknown), the rest of the script's over [window, end of the body).
     The rest is spoken from the window on in the base voiceover and in every
-    variant, so its captions are the same in all of them (the control too).
+    variant, so its captions are the same in all of them (the control too):
+    where the base voiceover `audio`, which reads `script`, says them.
     A caption ends no later than the next one starts."""
-    from .captions import CaptionTiming, chunk_script
+    from .caption_timing import follow, spoken_words
+    from .captions import CaptionTiming, chunk_script, chunk_texts
 
     body = max(float(body_seconds or 0), 1.0)
     window = min(max(float(window or 0), 0.0), body)
@@ -1252,7 +1255,17 @@ def hook_captions(hook_text: str, rest_text: str, window: float, body_seconds: f
 
     spread(hook_text, 0.0, head_end)
     if rest_text.strip() and window < body:
-        spread(rest_text, window, body)
+        # Its last words of the base voiceover, as many as it has.
+        spoken = spoken_words(script, audio)
+        count = sum(1 for w in rest_text.split() if any(c.isalnum() for c in w))
+        rest = follow(chunk_texts(rest_text), (spoken or [])[-count:] if count else None, opening=False)
+        if rest and rest[-1].start >= window:
+            for c in rest:
+                c.start = max(c.start, window)
+                c.end = max(c.end, c.start)
+            out += [c for c in rest if c.end > c.start]
+        else:
+            spread(rest_text, window, body)
     for a, b in zip(out, out[1:], strict=False):
         if a.end > b.start:
             a.end = b.start
@@ -2145,7 +2158,8 @@ def compose_variant(db: Session, variant_id: int) -> Optional[models.Render]:
         raw = raw_hook_path(db, project, variant)
         if not is_original(db, variant, base) and raw.is_file():
             speech = min(_probe_duration(raw), window) or window
-        timed = hook_captions(variant.hook_text, rest_of_script(script), window, body, speech)
+        timed = hook_captions(variant.hook_text, rest_of_script(script), window, body, speech,
+                              script=script, audio=Path(base.audio_path))
         _compose(db, project, render, clips, Path(variant.audio_path), timed, plan=None, settings=look,
                  voice_fingerprint=variant.audio_fingerprint, hook_window=window, hook_variant_id=variant.id,
                  hook_text=variant.hook_text, script=replace_first_sentence(script, variant.hook_text),

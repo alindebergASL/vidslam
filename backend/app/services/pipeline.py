@@ -26,7 +26,7 @@ from ..providers import (
 from ..providers.base import CastContext, ImageRef
 from ..providers.refusals import ContentRefused, is_content_refusal, is_refusal_text
 from ..schemas.storyboard import StoryboardPlan
-from . import alerts, events, fingerprints, render_files, storage, takes
+from . import alerts, caption_timing, events, fingerprints, render_files, storage, takes
 from .captions import CaptionTiming, chunks_to_timed
 from .image_ops import NOBODY
 from .model_registry import active_model as _active_model
@@ -1731,12 +1731,13 @@ def generate_audio(
     tts = get_tts()
     voice_id = fingerprints.tts_voice_id(db, project)
     try:
-        audio_bytes = tts.synthesize(text=plan.cleaned_voice_script, voice_id=voice_id)
+        audio_bytes = tts.synthesize(text=plan.cleaned_voice_script, voice_id=voice_id, settings={"with_times": True})
         out_dir = storage.render_subdir(project.id)
         name = (f"voice_{render_id}" if render_id
                 else f"voice_{fingerprints.voice_fingerprint(db, project)[:16]}")
         audio_path = out_dir / f"{name}.m4a"
         audio_path.write_bytes(audio_bytes)
+        caption_timing.keep_times(audio_path, audio_bytes, plan.cleaned_voice_script)
         _log_provider_call(
             db,
             project_id=project.id,
@@ -1938,7 +1939,7 @@ def make_voiceover_preview(db: Session, project: models.VideoProject) -> dict:
     voice_id = fingerprints.tts_voice_id(db, project)
     out_dir = storage.render_subdir(project.id)
     try:
-        data = tts.synthesize(text=script, voice_id=voice_id)
+        data = tts.synthesize(text=script, voice_id=voice_id, settings={"with_times": True})
     except Exception as e:  # noqa: BLE001
         _log_provider_call(db, project_id=project.id, provider=_pname(tts), endpoint="tts.synthesize",
                            request_summary={"chars": len(script), "preview": True},
@@ -1950,10 +1951,12 @@ def make_voiceover_preview(db: Session, project: models.VideoProject) -> dict:
     # pointing at the audio it was made with.
     path = out_dir / f"voice_preview_{fingerprint[:16]}.m4a"
     path.write_bytes(data)
+    caption_timing.keep_times(path, data, script)
     old = voiceover_preview_path(project)
     if old is not None and old != path and not db.query(models.Render.id).filter(
             models.Render.project_id == project.id, models.Render.audio_path == str(old)).first():
         old.unlink(missing_ok=True)
+        caption_timing.drop_times(old)
     cost = round(_tts_cost(script), 4)
     project.voiceover_preview_json = {
         "path": str(path), "fingerprint": fingerprint,
@@ -2809,9 +2812,17 @@ def voice_cut_seconds(clips: list[ComposeClip], audio: Optional[Path], end_card:
     return round(past, 1) if past > 0.05 else 0.0
 
 
-def base_captions(plan: StoryboardPlan, body_seconds: float) -> list[CaptionTiming]:
-    """The plan's captions over the video's body (its clips, not the end card)."""
-    return chunks_to_timed(plan.caption_chunks, max(body_seconds, 1.0))
+def base_captions(plan: StoryboardPlan, body_seconds: float, audio: Optional[Path] = None,
+                  script: Optional[str] = None) -> list[CaptionTiming]:
+    """The plan's captions, each while the voiceover `audio` says it
+    (`script`: what it says, the plan's script by default), over the end
+    card too when the voice runs on there. Spread over the video's body
+    (its clips, not the end card) without a voice, or when they don't say
+    what it says."""
+    texts = [c.text for c in plan.caption_chunks]
+    spoken = caption_timing.spoken_words(plan.cleaned_voice_script if script is None else script, audio) \
+        if texts else None
+    return caption_timing.follow(texts, spoken) or chunks_to_timed(plan.caption_chunks, max(body_seconds, 1.0))
 
 
 def _compose(
@@ -3062,9 +3073,9 @@ def compose_render(db: Session, render_id: int) -> models.Render:
     try:
         _check_cancel(db, render)
         clips = shot_clips(project)
-        timed = base_captions(plan, sum(clip_seconds(c) for c in clips))
-        _compose(db, project, render, clips, Path(render.audio_path) if render.audio_path else None,
-                 timed, plan=plan, voice_fingerprint=render.voice_fingerprint or "")
+        audio = Path(render.audio_path) if render.audio_path else None
+        timed = base_captions(plan, sum(clip_seconds(c) for c in clips), audio)
+        _compose(db, project, render, clips, audio, timed, plan=plan, voice_fingerprint=render.voice_fingerprint or "")
         render.status = "completed"
         _settle_project(db, project, "completed")
         events.render_event(db, render, project, "completed")
@@ -3354,9 +3365,9 @@ def recompose_project(db: Session, project_id: int) -> models.Render:
     db.refresh(render)
 
     try:
-        timed = base_captions(plan, sum(clip_seconds(c) for c in clips))
-        _check_cancel(db, render)
         spoken = _spoken_texts(db, project, audio, audio_fp)
+        timed = base_captions(plan, sum(clip_seconds(c) for c in clips), audio, (spoken or {}).get("script"))
+        _check_cancel(db, render)
         _compose(db, project, render, clips, audio, timed, plan=plan, voice_fingerprint=audio_fp,
                  **(spoken or {}))
         render.status = "completed"
