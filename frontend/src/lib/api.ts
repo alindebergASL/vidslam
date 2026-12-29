@@ -3204,7 +3204,7 @@ export const api = {
   soundConfig: () => req<SoundConfig>("/api/sound/config"),
   /** The voices of a service ("": the default) and the name of the usual one. Free. */
   soundVoices: (provider = "", model = "") =>
-    req<{ voices: StoryVoice[]; usual: string }>(
+    req<{ voices: StoryVoice[]; usual: string; usual_ok: boolean }>(
       `/api/sound/voices?provider=${encodeURIComponent(provider)}&model=${encodeURIComponent(model)}`,
     ),
   listStories: () => req<SoundStorySummary[]>("/api/sound/stories"),

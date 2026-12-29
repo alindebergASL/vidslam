@@ -51,7 +51,8 @@ function RouteSelect({
 const serviceOf = (route: string) => (route.startsWith("openrouter|") ? route : "elevenlabs");
 
 // One read of a service's voices per page load, shared by the characters.
-const voiceLists = new Map<string, Promise<{ voices: StoryVoice[]; usual: string }>>();
+type VoiceList = Awaited<ReturnType<typeof api.soundVoices>>;
+const voiceLists = new Map<string, Promise<VoiceList>>();
 function voiceList(route: string) {
   const service = serviceOf(route);
   let got = voiceLists.get(service);
@@ -79,12 +80,14 @@ function VoiceChoice({
   disabled: boolean;
   onChange: (id: string) => void;
 }) {
-  const [list, setList] = useState<{ voices: StoryVoice[]; usual: string } | null>(null);
+  const [list, setList] = useState<VoiceList | null>(null);
   const [error, setError] = useState("");
   const [tries, setTries] = useState(0);
   const [open, setOpen] = useState(false);
   const [find, setFind] = useState("");
   const [typed, setTyped] = useState("");
+  const service = serviceOf(route);
+  useEffect(() => setList(null), [service]); // never another service's voices
   useEffect(() => {
     let on = true;
     setError("");
@@ -103,15 +106,21 @@ function VoiceChoice({
     preview_url: list?.voices.find((v) => v.name === list.usual)?.preview_url ?? "",
     about: "",
   };
+  // The app refuses this service's usual voice: one has to be chosen.
+  const mustChoose = list?.usual_ok === false;
   const now = value ? list?.voices.find((v) => v.voice_id === value) : usual;
   const words = find.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = [usual, ...(list?.voices ?? [])].filter((v) =>
+  const shown = [...(mustChoose ? [] : [usual]), ...(list?.voices ?? [])].filter((v) =>
     words.every((w) => `${v.name} ${v.about}`.toLowerCase().includes(w)),
   );
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-2">
-        <span className="flex-1 min-w-0 truncate text-ink-100">{now?.name ?? `Voice ${value.slice(0, 8)}…`}</span>
+        {mustChoose && !value ? (
+          <span className="flex-1 min-w-0 text-amber-200">Choose a voice</span>
+        ) : (
+          <span className="flex-1 min-w-0 truncate text-ink-100">{now?.name ?? `Voice ${value.slice(0, 8)}…`}</span>
+        )}
         <VoiceSampleButton url={now?.preview_url} name={now?.name} />
         <button
           type="button"
@@ -177,6 +186,9 @@ function VoiceChoice({
                 ))}
                 {!shown.length && <li className="px-2 py-1.5 text-ink-400">No voice matches.</li>}
               </ul>
+              {list.voices.length > 0 && !list.voices.some((v) => v.preview_url) && (
+                <p className="text-ink-400">This service has no free samples. Make a preview to hear a voice.</p>
+              )}
             </>
           )}
           <form
@@ -204,10 +216,20 @@ function VoiceChoice({
               Use
             </button>
           </form>
-          {typed && list && !list.voices.some((v) => v.voice_id === typed) && serviceOf(route) === "elevenlabs" && (
+          {typed && list && !list.voices.some((v) => v.voice_id === typed) && service === "elevenlabs" && (
             <p className="text-ink-400">
               Not in the list above. Add the voice to your voices at ElevenLabs first, or it may be refused when you
-              save.
+              save.{" "}
+              <button
+                type="button"
+                className="underline"
+                onClick={() => {
+                  voiceLists.delete(service);
+                  setTries((n) => n + 1);
+                }}
+              >
+                Refresh the list
+              </button>
             </p>
           )}
         </>

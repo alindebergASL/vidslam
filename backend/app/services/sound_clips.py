@@ -765,8 +765,8 @@ def child_voice(v: dict) -> bool:
 def voice_choices(provider: str = "", model: str = "") -> dict:
     """The voices a character can be given on this route (free to ask):
     {"voices": [{"voice_id", "name", "preview_url", "about"}], "usual": the
-    name of the voice used when none is chosen, or ""}. A voice
-    check_voices would refuse (a child's, where adult features are on) or
+    name of the voice used when none is chosen, or "", "usual_ok": whether
+    a character can be left on it}. A voice check_voices would refuse (a child's, where adult features are on) or
     with an id it wouldn't take is left out. Raises as get_tts_for does, or
     VoiceListUnavailable."""
     from ..providers.registry import get_tts_for
@@ -783,22 +783,23 @@ def voice_choices(provider: str = "", model: str = "") -> dict:
         log.warning("voice list of %s could not be read: %s", provider or "the default", str(e)[:300])
         raise VoiceListUnavailable("The voice list couldn't be read; try again.") from None
     grown = content_mode.features()
-    out, usual = [], ""
+    out, usual, usual_ok = [], "", True
     for v in listed:
         vid = str(v.get("voice_id") or "") if isinstance(v, dict) else ""
         if not VOICE_ID_RE.match(vid):
             continue
         name = str(v.get("name") or vid)
+        if grown and child_voice(v):
+            usual_ok = usual_ok and vid != usual_id
+            continue
         if vid == usual_id:
             usual = name
-        if grown and child_voice(v):
-            continue
         labels = v.get("labels") if isinstance(v.get("labels"), dict) else {}
         about = [str(labels.get(k) or "").replace("_", " ").strip()
                  for k in ("gender", "age", "accent", "descriptive", "description")]
         out.append({"voice_id": vid, "name": name, "preview_url": str(v.get("preview_url") or ""),
                     "about": ", ".join(dict.fromkeys(x for x in about if x))[:120]})
-    return {"voices": sorted(out, key=lambda x: x["name"].lower()), "usual": usual}
+    return {"voices": sorted(out, key=lambda x: x["name"].lower()), "usual": usual, "usual_ok": usual_ok}
 
 
 def check_voices(names: Iterable[str], cast: Optional[dict], settings: Optional[dict]) -> None:
@@ -807,9 +808,10 @@ def check_voices(names: Iterable[str], cast: Optional[dict], settings: Optional[
     the provider lists (list_voices: VoiceNotAllowed otherwise, the mock
     reads any id) whose name and labels don't say it is a child's voice
     (child_voice)
-    (UnsafeScriptError, for any speaker). The default voice (no id) is the
-    deployment's own and isn't asked about. VoiceListUnavailable when the
-    list can't be read."""
+    (UnsafeScriptError, for any speaker). The usual voice (no id) is judged
+    the same way when the provider lists it; one it doesn't list, or whose
+    list can't be read, is the deployment's own choice and is taken.
+    VoiceListUnavailable when the list a chosen voice needs can't be read."""
     from ..providers.mock_tts import MockTTSProvider
     from ..providers.registry import get_tts_for, unwrap
     from . import content_mode
@@ -820,28 +822,38 @@ def check_voices(names: Iterable[str], cast: Optional[dict], settings: Optional[
     for name in names:
         p = sound_estimate.voice_params(name, cast, settings)
         vid = str(p.get("voice") or "").strip()
-        if not vid:
-            continue
-        if not VOICE_ID_RE.match(vid):
+        if vid and not VOICE_ID_RE.match(vid):
             raise VoiceNotAllowed(f"{name}'s voice id isn't a valid voice id (1-64 letters, digits, '_' or '-').")
         routes.setdefault((p["provider"], p["model"]), []).append((name, vid))
     if not routes or not content_mode.features():
         return
     for (provider, model), members in sorted(routes.items()):
+        chosen = any(vid for _, vid in members)
+        usual_id = ""
         try:
             tts = get_tts_for(provider, model)
             listed = tts.list_voices() or []
-        except ProviderUnavailable:
-            raise
-        except ValueError as e:  # an unknown provider, an OpenRouter voice without a model
-            raise VoiceNotAllowed(str(e)) from None
-        except Exception as e:  # noqa: BLE001 — a provider error: nothing can be checked
+            if not all(vid for _, vid in members) and hasattr(tts, "resolve_voice"):
+                usual_id = str(tts.resolve_voice("") or "")
+        except Exception as e:  # noqa: BLE001 — nothing can be checked
+            if not chosen:
+                log.warning("the usual %s voice could not be checked: %s", provider, str(e)[:300])
+                continue
+            if isinstance(e, ProviderUnavailable):
+                raise
+            if isinstance(e, ValueError):  # an unknown provider, an OpenRouter voice without a model
+                raise VoiceNotAllowed(str(e)) from None
             raise VoiceListUnavailable(f"The {provider} voice list couldn't be read, so the voices can't be "
                                        f"checked; try again. ({str(e)[:120]})") from None
         by_id = {str(v.get("voice_id") or ""): v for v in listed if isinstance(v, dict)}
         any_id = isinstance(unwrap(tts), MockTTSProvider)
         for name, vid in members:
-            v = by_id.get(vid)
+            v = by_id.get(vid or usual_id)
+            if not vid:
+                if v is not None and child_voice(v):
+                    raise UnsafeScriptError(f"{name} has no voice chosen, and this service's usual voice is "
+                                            "labelled as a child's voice; pick an adult voice from the list.")
+                continue
             if v is None:
                 if any_id:
                     continue
