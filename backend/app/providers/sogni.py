@@ -1213,6 +1213,9 @@ def workflow_state(wf: dict) -> tuple[str, Optional[str]]:
         # waiting on a person has failed as far as the pipeline is concerned.
         if wf.get("awaitingCostApproval"):
             return "failed", "Sogni is waiting for cost approval (not approved automatically)"
+        if "safety" in str(wf.get("waitingReason") or "").lower():
+            # Read as a refusal from this text alone too (refusals.py).
+            return "failed", "Sogni held this for a safety review, so nothing was made."
         return "failed", f"Sogni is waiting for: {wf.get('waitingReason') or 'user input'}"
     if status == "running":
         return "running", None

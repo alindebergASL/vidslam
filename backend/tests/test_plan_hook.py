@@ -74,6 +74,13 @@ def test_planner_prompt_asks_for_the_hook():
     assert "exact first sentence of `cleaned_voice_script`" in text and "stop the scroll" in text
 
 
+def test_planner_prompt_keeps_people_out_of_avoid_lists():
+    from app.providers import openrouter_chat
+
+    text = (Path(openrouter_chat.__file__).parent.parent / "prompts" / "storyboard_system.md").read_text()
+    assert "Never put words for people's sex or age in" in text and '"photo of a real person"' in text
+
+
 def _planned(auth_client, script="Stop scrolling now! Here is the rest. More words.") -> int:
     pid = auth_client.post("/api/projects", json={"title": "H", "original_script": script,
                                                   "target_duration_seconds": 6}).json()["id"]

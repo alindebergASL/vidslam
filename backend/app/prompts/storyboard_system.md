@@ -95,4 +95,9 @@ No prose, no markdown, no preamble. JSON only.
     to stop the scroll (a question, a bold claim, a surprising number or the start
     of a story). Copy it character for character from the script; the script must
     begin with it.
-11. **Output is JSON only.** Do not include explanations.
+11. **Avoid lists**: `negative_prompt` names flaws and styles to keep out ("blurry,
+    extra fingers, cartoon, watermark"). Never put words for people's sex or age in
+    it ("woman", "real man", "adult", "old"): picture services can read those as a
+    request to change who is shown. To keep out the look of a real-life photo,
+    write "photo of a real person".
+12. **Output is JSON only.** Do not include explanations.

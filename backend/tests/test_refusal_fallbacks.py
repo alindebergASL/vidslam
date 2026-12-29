@@ -19,7 +19,8 @@ PNG = b"\x89PNG\r\n\x1a\nfake"
 
 # Refusals as providers word them (OpenRouter keeps the vendor's reason).
 REFUSALS = [
-    "Sogni is waiting for: safety_review_required",
+    "Sogni is waiting for: safety_review_required",  # errors saved before the wording below
+    "Sogni held this for a safety review, so nothing was made.",
     "OpenRouter image 400: Your request was rejected by the safety system. (OpenAI)",
     'OpenRouter image 403: openai/gpt-image-2 requires moderation on OpenAI. Your input was flagged for "sexual".',
     "OpenRouter image 400: Output data may contain inappropriate content. (Alibaba)",
@@ -212,7 +213,7 @@ def test_sogni_safety_pause_is_final_for_an_ambient_still(client, live_sogni_and
         start = router.post(SOGNI_WF).mock(return_value=_sogni_paused("safety_review_required"))
         fallback = router.post(OR_IMAGES).mock(return_value=httpx.Response(200, json={
             "data": [{"b64_json": base64.b64encode(PNG).decode()}]}))
-        with pytest.raises(SogniError, match="safety_review_required") as e:
+        with pytest.raises(SogniError, match="held this for a safety review") as e:
             _still(cfg)
     assert e.value.refused
     assert start.called and not fallback.called  # the unfiltered fallback never saw it
