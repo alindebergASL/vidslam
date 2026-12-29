@@ -1163,8 +1163,8 @@ def parse_explicit_verdict(reply: str) -> dict:
 
 def parse_under_18(reply: str) -> dict:
     """{"under_18": bool, "reason": str} from a classify_under_18 reply: one
-    JSON object only (strict_json) with a plain true or false; raises
-    ModelDeclined on a refusal, ValueError on anything else."""
+    JSON object only (strict_json) with a plain true or false, given once;
+    raises ModelDeclined on a refusal, ValueError on anything else."""
     from ..services.prompting import refusal
 
     reply = _clean_reply(reply)
@@ -1174,7 +1174,7 @@ def parse_under_18(reply: str) -> dict:
         raise ModelDeclined("the model declined to answer")
     data = strict_json(reply)
     verdict = data.get("under_18")
-    if not isinstance(verdict, bool):
+    if not isinstance(verdict, bool) or len(re.findall(r"under_18", reply, re.I)) != 1:
         raise ValueError(f"unreadable story ages reply: {reply[:120]!r}")
     return {"under_18": verdict, "reason": str(data.get("reason") or "")[:500]}
 

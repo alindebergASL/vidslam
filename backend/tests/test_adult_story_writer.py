@@ -214,11 +214,10 @@ def test_a_length_of_time_is_not_a_child(auth_client, monkeypatch, told, ages):
     assert s["writer"]["child"] is False and told and all(on for _, on in told)
     assert all(YEARS in t for t in ages.UNDER_18_CALLS)
     told.clear()
-    asked = len(ages.UNDER_18_CALLS)
     assert _rewrite(auth_client, s).status_code == 202
     assert _story(auth_client, s["id"])["enhance"]["status"] == "ready"
     assert told and all(on for _, on in told)
-    assert len(ages.UNDER_18_CALLS) <= asked + 3  # what was cleared isn't asked again for every piece
+    assert len(ages.UNDER_18_CALLS) == len(set(ages.UNDER_18_CALLS))  # the same text is never asked about twice
 
 
 @pytest.mark.parametrize("reply", [{"under_18": True}, {"under_18": "false"}, {}, RuntimeError("down")])
@@ -233,7 +232,7 @@ def test_unsure_or_unreadable_counts_as_a_child(auth_client, monkeypatch, told, 
 
 @pytest.mark.parametrize("premise", [
     "Two adults who have not met for 12 years; their kids are away.", "A 12-year-old and her aunt, for 12 years.",
-    "Married for 12 years, with Tim (9) next door.", "A teacher of 12 years and a third-grader."])
+    "Married for 12 years, with Tim (9) next door.", "Married for 12 years, with Tim (nine) next door.", "A teacher of 12 years and a third-grader."])
 def test_clear_words_are_never_asked_about(client, monkeypatch, ages, premise):
     from app.services import sound_studio, story_script
 
@@ -265,6 +264,48 @@ def test_a_bare_age_is_read_in_context_and_stays_a_child(client, monkeypatch, ag
     assert sound_studio.child_writer(doc, premise=YEARS + " The rain fell." * 500) and ages.UNDER_18_CALLS == []
 
 
+@pytest.mark.parametrize("line", ["My age is 16.", "I'm only 9.", "She was fifteen then.", "At 15 I ran away."])
+def test_an_age_said_aloud_is_read_with_the_premise(client, monkeypatch, ages, line):
+    """Review of PR 119: only the premise raised the question, and the spoken
+    age that answers it wasn't shown."""
+    from app.services import sound_studio, story_script
+
+    _adult_mode(monkeypatch)
+    monkeypatch.setattr(ages, "UNDER_18_REPLY", {"under_18": False})
+    doc = story_script.parse(f"@cast MARA [left]: adult, 38\nMARA: Come in.\nMARA: {line}\nMARA: The rain fell.",
+                             max_minutes=0)
+    if sound_studio.child_writer(doc, premise=YEARS):
+        assert ages.UNDER_18_CALLS == []  # clear without asking
+    else:
+        assert f"MARA: {line}" in ages.UNDER_18_CALLS[-1] and "MARA: Come in." in ages.UNDER_18_CALLS[-1]
+        sound_studio._ADULTS_CLEARED.clear()
+        monkeypatch.setattr(ages, "UNDER_18_REPLY", {"under_18": True})
+        assert sound_studio.child_writer(doc, premise=YEARS)
+
+
+def test_a_long_story_is_read_in_parts(client, monkeypatch, ages):
+    from app.services import sound_studio, story_script
+
+    _adult_mode(monkeypatch)
+
+    def said(n: int) -> str:
+        rain = "the rain kept falling on the roof " * 9
+        return "@cast MARA [left]: adult, 38\n" + "".join(
+            f"MARA: Night {100 + k}: I waited for 12 years, and {rain}\n" for k in range(n))
+
+    doc = story_script.parse(said(60), max_minutes=0)
+    assert sound_studio.child_writer(doc, premise=YEARS) == ""
+    asked = ages.UNDER_18_CALLS
+    assert len(asked) > 1 and all(len(t) <= sound_studio.ADULTS_TEXT_MAX and YEARS in t for t in asked)
+    assert sum(t.count("I waited for 12 years") for t in asked) == 60
+    # One part that isn't clearly adult is enough.
+    more = story_script.parse(said(60) + "MARA: My age is 16.\n", max_minutes=0)
+    assert sound_studio.child_writer(more, premise=YEARS)
+    ages.UNDER_18_CALLS.clear()
+    longer = story_script.parse(said(300), max_minutes=0)
+    assert sound_studio.child_writer(longer, premise=YEARS) and ages.UNDER_18_CALLS == []
+
+
 def test_nothing_is_asked_outside_adult_mode(client, monkeypatch, ages):
     from app.services import sound_studio, story_script
 
@@ -278,6 +319,8 @@ def test_nothing_is_asked_outside_adult_mode(client, monkeypatch, ages):
 @pytest.mark.parametrize("content, want", [
     ('{"under_18": false, "reason": "A length of time."}', False), ('{"under_18": true, "reason": "x"}', True),
     ('{"under_18": tr', None), ('{"under_18": "false"}', None), ('{"under_18": null}', None),
+    ('{"under_18": true, "under_18": false}', True), ('{"under_18": false, "under_18": true}', True),
+    ('{"under_18": false, "under_18": false}', None),
     ('Sure. {"under_18": false}', None), ('{"under_18": false} {"under_18": true}', True), ("DECLINED", None)])
 def test_the_real_reply_is_read_strictly(client, monkeypatch, content, want):
     from app.providers.openrouter_chat import OpenRouterChatProvider

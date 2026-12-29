@@ -566,6 +566,15 @@ ADULTS_CLEARED_MAX = 500
 # The most the planner reads in one check (minor_check.JUDGE_WINDOW): a
 # longer text is never cut, it counts as a child.
 ADULTS_TEXT_MAX = 6000
+# A long story's lines with a number are read in parts, each with the title,
+# premise and cast in front; more parts than this count as a child.
+ADULTS_PARTS_MAX = 8
+
+
+# "Tim (nine)": as clear as "Tim (9)" is to the word lists.
+_NAME_AGE_RE = re.compile(r"\b(?!(?:chapter|part|scene|act|episode|take|book|room)\b)[a-z][\w'’-]*\s*\(\s*(?:"
+                          r"\d|1[0-7]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|"
+                          r"fourteen|fifteen|sixteen|seventeen)\s*\)", re.I)
 
 
 def _clear_child(text: str) -> bool:
@@ -575,35 +584,74 @@ def _clear_child(text: str) -> bool:
     from .minor_check import _AGE_N, minor_hint
     from .safety import mentions_minor_wide
 
-    return mentions_minor_wide(text) or minor_hint(re.sub(rf"\b{_AGE_N}\b", " ", text, flags=re.I))
+    return (mentions_minor_wide(text) or bool(_NAME_AGE_RE.search(text))
+            or minor_hint(re.sub(rf"\b{_AGE_N}\b", " ", text, flags=re.I)))
+
+
+_MAYBE_AGE_RE = re.compile(r"\b(?:[3-9]|1[0-7]|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|"
+                           r"fourteen|fifteen|sixteen|seventeen)\b", re.I)
+
+
+def _near_ages(lines: list[str]) -> list[str]:
+    """The lines with a hint of an age or a child, or any number from 3 to 17
+    ("at 15 I ran away" is no hint by itself), each with its two neighbours
+    on either side."""
+    from .minor_check import minor_hint
+
+    keep = sorted({k for i, ln in enumerate(lines) if _MAYBE_AGE_RE.search(ln) or minor_hint(ln)
+                   for k in range(max(0, i - 2), min(len(lines), i + 3))})
+    return [lines[k] for k in keep]
+
+
+def _adults_parts(head: str, lines: list[str]) -> Optional[list[str]]:
+    """What the planner is asked about: `head` with the lines, in parts of at
+    most ADULTS_TEXT_MAX; None when it can't all be read."""
+    label = "\n\nLines:"
+    room = ADULTS_TEXT_MAX - len(head) - len(label)
+    if room < 0 or any(len(ln) + 1 > room for ln in lines):
+        return None
+    parts, size = [""], 0
+    for ln in lines:
+        if size + len(ln) + 1 > room:
+            parts.append("")
+            size = 0
+        parts[-1] += f"\n{ln}"
+        size += len(ln) + 1
+    if len(parts) > ADULTS_PARTS_MAX:
+        return None
+    return [f"{head}{label}{p}" if p else head for p in parts]
 
 
 def only_adults(doc: StoryDoc, *, title: str = "", premise: str = "", other: str = "") -> bool:
     """For a story has_child says yes to: whether a number is all that hints
     at a child, and the planner, reading it in context, says it is no one's
-    age and everyone is an adult. Only in adult mode (the writer is the
+    age and everyone is an adult. Every spoken line with a number that could
+    be an age is read with it, whatever raised the question. Only in adult mode (the writer is the
     planner either way otherwise). False for a clear word or age, an unsure
     planner, a refusal, an error or a text too long to read whole: the story
     then counts as one with a child in it, as before."""
-    from . import content_mode, minor_check
-    from .minor_check import minor_hint
+    from . import content_mode
     from .safety import mentions_minor
 
     if not content_mode.adult_mode():
         return False
     cast = story_script.cast_header(doc)
     lines = [ln for ln in other.splitlines() if ln.strip()]
+    spoken = [f"{i.speaker}: {' '.join(i.voice_text.split())}" for i in doc.speech()]
     if any(_clear_child(p) for p in (*_whole_and_lines(cast, title, premise), *lines)) or any(
-            mentions_minor(f"{i.speaker}: {i.voice_text}") for i in doc.speech()):
+            mentions_minor(ln) for ln in spoken):
         return False
-    # The lines with a number, each with its neighbours.
-    near = sorted({k for i, ln in enumerate(lines) if minor_hint(ln)
-                   for k in range(max(0, i - 2), min(len(lines), i + 3))})
-    text = "\n\n".join(f"{label}:\n{part}" for label, part in (
-        ("Title", title.strip()), ("Premise", premise.strip()), ("Cast", cast.strip()),
-        ("Lines", "\n".join(lines[k] for k in near))) if part)
-    if len(text) > ADULTS_TEXT_MAX:
-        return False
+    head = "\n\n".join(f"{label}:\n{part}" for label, part in (
+        ("Title", title.strip()), ("Premise", premise.strip()), ("Cast", cast.strip())) if part)
+    parts = _adults_parts(head, _near_ages(lines) + _near_ages(spoken))
+    return parts is not None and all(_reads_adults(p) for p in parts)
+
+
+def _reads_adults(text: str) -> bool:
+    """The planner's answer about one part: True only for a plain "no one is
+    under 18". Kept for this process; an error or a refusal is not."""
+    from . import minor_check
+
     try:
         chat, model = minor_check._classifier()
         key = (minor_check._identity() or model, text)
