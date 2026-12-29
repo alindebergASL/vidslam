@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Install ffmpeg/ffprobe and the DejaVu fonts the renderer and mock
-# providers use. apt first (bounded, so a mirror outage can't hang the job),
-# then prebuilt files from GitHub releases for whatever is still missing.
+# providers use. apt first (bounded, so a mirror outage can't hang the job,
+# and tried again: what was downloaded is kept, and from the second try the
+# runner's nearby mirror is left out), then prebuilt files from GitHub
+# releases for whatever is still missing. The prebuilt FFmpeg is a release
+# build: a development build once placed pictures differently and failed
+# tests nobody had broken.
 set -uo pipefail
 
 FONT_DIR=/usr/share/fonts/truetype/dejavu
+MIRRORS=/etc/apt/apt-mirrors.txt  # nearest first
+RELEASE=ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz
 have_all() {
   command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null && [ -f "$FONT_DIR/DejaVuSans-Bold.ttf" ]
 }
@@ -12,8 +18,15 @@ have_all() {
 if ! have_all; then
   APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
   timeout 240 sudo apt-get $APT update || echo "apt update failed or timed out"
-  timeout 240 sudo apt-get $APT install -y --no-install-recommends ffmpeg fonts-dejavu-core \
-    || echo "apt install failed or timed out; falling back to GitHub release downloads"
+  for attempt in 1 2 3; do
+    timeout 180 sudo apt-get $APT install -y --no-install-recommends ffmpeg fonts-dejavu-core && break
+    echo "apt install attempt $attempt failed or timed out"
+    sleep 5
+    sudo dpkg --configure -a || true  # in case it was stopped halfway through unpacking
+    if grep -qs "^[^#]*//archive.ubuntu.com" "$MIRRORS"; then
+      sudo sed -i "/azure/d" "$MIRRORS"
+    fi
+  done
 fi
 
 fetch() {  # url dest
@@ -26,9 +39,9 @@ fetch() {  # url dest
 
 tmp=$(mktemp -d)
 if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-  echo "installing a static ffmpeg build"
-  fetch https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz "$tmp/ffmpeg.tar.xz" || exit 1
-  tar -xJf "$tmp/ffmpeg.tar.xz" -C "$tmp"
+  echo "installing a prebuilt ffmpeg release"
+  fetch "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$RELEASE" "$tmp/ffmpeg.tar.xz" || exit 1
+  tar -xJf "$tmp/ffmpeg.tar.xz" -C "$tmp" || exit 1
   sudo install -m 0755 "$tmp"/ffmpeg-*/bin/ffmpeg "$tmp"/ffmpeg-*/bin/ffprobe /usr/local/bin/
 fi
 if [ ! -f "$FONT_DIR/DejaVuSans-Bold.ttf" ]; then
