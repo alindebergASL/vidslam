@@ -141,6 +141,44 @@ def test_only_captions_that_say_what_the_voice_says():
     assert ct.follow(texts, None) is None and ct.follow([], said) is None
 
 
+def test_an_emoji_does_not_cost_the_timing(tmp_path):
+    script = "You lose money every day. Follow for more! 👇"
+    assert chunk_texts(script) == ["You lose money every day.", "Follow for more! 👇"]
+    assert chunk_texts("🔥 Stop now. Look — here -") == ["🔥 Stop now.", "Look — here -"]
+    assert chunk_texts("👇") == ["👇"]
+    f = tmp_path / "v.wav"
+    starts = _recording(f, "You lose money every day. Follow for more!", pauses={"day.": 0.7})
+    spoken = ct.spoken_words(script, f)
+    # The planner's captions, some only an emoji.
+    for texts in (chunk_texts(script), ["You lose money every day.", "Follow for more!", "👇"],
+                  ["🔥", "You lose money every day.", "👀", "Follow for more!"]):
+        timed = ct.follow(texts, spoken)
+        assert len(timed) == 2 and " ".join(c.text for c in timed) == " ".join(texts)
+        assert timed[1].start == pytest.approx(starts[5], abs=0.12)
+    assert ct.follow(["👇"], spoken) is None
+
+
+def test_no_recording_can_fail_a_video(tmp_path, monkeypatch):
+    from app.services import hook_lab
+    from app.services.pipeline import base_captions
+
+    plain, tagged = tmp_path / "plain.wav", tmp_path / "tagged.wav"
+    _recording(plain, SCRIPT, pauses={"night.": 0.9})
+    # A title in cp1252, as old recorders write it.
+    title = "Aufnahme für Zoë".encode("cp1252") + b"\0\0"
+    tag = b"LIST" + (4 + 8 + len(title)).to_bytes(4, "little") + b"INFOINAM" + len(title).to_bytes(4, "little") + title
+    raw = plain.read_bytes() + tag
+    tagged.write_bytes(raw[:4] + (len(raw) - 8).to_bytes(4, "little") + raw[8:])
+    assert ct.spoken_words(SCRIPT, tagged) == ct.spoken_words(SCRIPT, plain) is not None
+
+    def slow(*a, **k):
+        raise subprocess.TimeoutExpired("ffmpeg", 120)
+
+    monkeypatch.setattr(hook_lab, "detect_silences", slow)
+    plan = SimpleNamespace(caption_chunks=chunk_script(SCRIPT, 12.0), cleaned_voice_script=SCRIPT)
+    assert [c.start for c in base_captions(plan, 12.0, plain)] == [c.start_hint for c in plan.caption_chunks]
+
+
 # ---------- the provider's own times ----------
 
 
@@ -151,7 +189,7 @@ def test_the_providers_times_are_kept_with_their_audio(tmp_path):
     f.write_bytes(data)
     ct.keep_times(f, data, "Hi there — you.")
     assert [(w.text, round(w.start, 2), round(w.end, 2)) for w in ct.spoken_words("ignored", f)] == [
-        ("Hi", 0.0, 0.2), ("there—", 0.3, 0.8), ("you.", 1.1, 1.4)]
+        ("Hi", 0.0, 0.2), ("there —", 0.3, 0.8), ("you.", 1.1, 1.4)]
     f.write_bytes(b"another recording")
     assert ct._kept(f) is None
     ct.keep_times(f, b"plain", "x")

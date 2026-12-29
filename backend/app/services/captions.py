@@ -15,8 +15,40 @@ _LEADS_ON = frozenset("a an the and or but of to in on at by for from with my yo
 _ABBREVIATION = re.compile(r"^(?:mr|mrs|ms|dr|prof|st|vs|etc|e\.g|i\.e|[a-z])\.$", re.I)
 
 
+def has_words(text: str) -> bool:
+    """Something in it is said: not only an emoji or a dash."""
+    return any(ch.isalnum() for ch in text)
+
+
+def spoken_units(text: str) -> list[str]:
+    """The text's words, each with the emoji or lone dash after it (before
+    it, at the start): those aren't said on their own. ["👇"] when there
+    is nothing else."""
+    out: list[str] = []
+    ahead = ""
+    for w in text.split():
+        if has_words(w):
+            out.append(ahead + w)
+            ahead = ""
+        elif out:
+            out[-1] += " " + w
+        else:
+            ahead += w + " "
+    return out or ([ahead.strip()] if ahead else [])
+
+
+def _said(unit: str) -> str:
+    """The word itself, without the emoji around it."""
+    return next((w for w in unit.split() if has_words(w)), unit)
+
+
 def ends_sentence(word: str) -> bool:
+    word = _said(word)
     return bool(SENTENCE_END.search(word)) and not _ABBREVIATION.match(word)
+
+
+def ends_clause(word: str) -> bool:
+    return bool(CLAUSE_END.search(word) or CLAUSE_END.search(_said(word)))
 
 
 def word_weight(word: str) -> float:
@@ -28,10 +60,11 @@ def word_weight(word: str) -> float:
 def _cut_cost(words: list[str], ideal: int) -> float:
     """How badly these words read as one caption."""
     cost = 0.4 * max(ideal - len(words), 0) ** 2 + (2.0 if len(words) == 1 else 0.0)
-    cost += 0.6 * sum(1 for w in words[:-1] if CLAUSE_END.search(w))  # rather cut at the comma
-    if ends_sentence(words[-1]) or CLAUSE_END.search(words[-1]):
+    cost += 0.6 * sum(1 for w in words[:-1] if ends_clause(w))  # rather cut at the comma
+    if ends_sentence(words[-1]) or ends_clause(words[-1]):
         return cost
-    return cost + (2.0 if words[-1].lower() in _LEADS_ON or _ABBREVIATION.match(words[-1]) else 1.0)
+    last = _said(words[-1])
+    return cost + (2.0 if last.lower() in _LEADS_ON or _ABBREVIATION.match(last) else 1.0)
 
 
 def chunk_texts(script: str, max_words: int = 5) -> list[str]:
@@ -39,9 +72,9 @@ def chunk_texts(script: str, max_words: int = 5) -> list[str]:
     ends where a sentence does. A longer sentence is cut where it reads
     best: at a comma, into parts of about the same size, not after "the" or
     "a". A one-word sentence joins the next one: alone it would only flash
-    by."""
+    by. An emoji stays with the word before it."""
     sentences: list[list[str]] = [[]]
-    for w in script.split():
+    for w in spoken_units(script):
         sentences[-1].append(w)
         if len(sentences[-1]) > 1 and ends_sentence(w):
             sentences.append([])

@@ -694,12 +694,14 @@ def _lipsynced(db: Session, clip: "ComposeClip") -> bool:
 # ---------- where the opening ends in the base voiceover ----------
 
 
-def detect_silences(path: Path, *, noise_db: float = -35.0, min_seconds: float = 0.15) -> list[tuple[float, float]]:
+def detect_silences(path: Path, *, noise_db: float = -35.0, min_seconds: float = 0.15,
+                    timeout: Optional[float] = None) -> list[tuple[float, float]]:
     """Pauses in an audio file (ffmpeg silencedetect): [(start, end)]."""
     proc = subprocess.run(
         ["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af",
          f"silencedetect=noise={noise_db}dB:d={min_seconds}", "-f", "null", "-"],
-        capture_output=True, text=True)
+        # A recording's tags are printed too, in whatever encoding they have.
+        capture_output=True, text=True, errors="replace", timeout=timeout)
     out: list[tuple[float, float]] = []
     start: Optional[float] = None
     for line in (proc.stderr or "").splitlines():

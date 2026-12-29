@@ -23,7 +23,14 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Optional
 
-from .captions import CLAUSE_END, CaptionTiming, ends_sentence, word_weight
+from .captions import (
+    CaptionTiming,
+    ends_clause,
+    ends_sentence,
+    has_words,
+    spoken_units,
+    word_weight,
+)
 
 log = logging.getLogger(__name__)
 
@@ -41,15 +48,8 @@ def _key(word: str) -> str:
 
 
 def _words(text: str) -> list[str]:
-    """The script's words. A lone dash belongs to the word before it: it is
-    a pause, not something said."""
-    out: list[str] = []
-    for w in (text or "").split():
-        if _key(w):
-            out.append(w)
-        elif out:
-            out[-1] += w
-    return out
+    """What is said in the text (spoken_units)."""
+    return [w for w in spoken_units(text or "") if has_words(w)]
 
 
 # ---------- the provider's own times ----------
@@ -92,7 +92,7 @@ def _kept(audio: Path) -> Optional[list[Spoken]]:
             if said:
                 out.append(Spoken(m.group(), float(starts[said[0]]), float(ends[said[-1]])))
             elif out:
-                out[-1] = Spoken(out[-1].text + m.group(), out[-1].start, out[-1].end)
+                out[-1] = Spoken(f"{out[-1].text} {m.group()}", out[-1].start, out[-1].end)
         ok = all(a.start <= b.start and a.start <= a.end for a, b in zip(out, out[1:], strict=False))
         return out if out and ok and out[-1].end > 0 else None
     except FileNotFoundError:
@@ -116,7 +116,7 @@ def _gap_cost(word: str, pause: float) -> float:
     """How odd a pause of this length is after `word`."""
     if ends_sentence(word):
         return 0.0
-    if CLAUSE_END.search(word):
+    if ends_clause(word):
         return 0.4
     return 0.8 + 3.0 * min(pause, 1.0)  # a breath: a little less than leaving the pause out (`skipped`)
 
@@ -215,21 +215,26 @@ def by_pauses(words: list[str], total: float, silences: list[tuple[float, float]
 
 def spoken_words(script: str, audio: Optional[Path]) -> Optional[list[Spoken]]:
     """When each word of the voiceover `audio` is heard; None when that
-    can't be told. `script` is what it says; the provider's own times bring
-    the text that was read."""
+    can't be told, for whatever reason: a video is never lost over its
+    captions' timing. `script` is what it says; the provider's own times
+    bring the text that was read."""
     from .hook_lab import detect_silences
     from .renderer import _probe_duration
 
     if audio is None or not audio.is_file():
         return None
-    kept = _kept(audio)
-    if kept is not None:
-        return kept
-    words = _words(script)
-    total = _probe_duration(audio) if words else 0.0
-    if total <= 0:
+    try:
+        kept = _kept(audio)
+        if kept is not None:
+            return kept
+        words = _words(script)
+        total = _probe_duration(audio) if words else 0.0
+        if total <= 0:
+            return None
+        return by_pauses(words, total, detect_silences(audio, min_seconds=_BREATH, timeout=120))
+    except Exception:  # noqa: BLE001
+        log.exception("couldn't tell when the words of %s are said", audio)
         return None
-    return by_pauses(words, total, detect_silences(audio, min_seconds=_BREATH))
 
 
 # ---------- captions on the words ----------
@@ -241,10 +246,22 @@ _BRIDGE = 1.0  # a shorter gap than this is bridged: no flicker between captions
 
 def follow(texts: list[str], spoken: Optional[list[Spoken]], *, opening: bool = True) -> Optional[list[CaptionTiming]]:
     """The captions `texts`, each from its first word to its last as heard
-    in `spoken`. None when they aren't the same words. `opening`: they open
+    in `spoken`; one without words (an emoji) joins the one before it. None
+    when they aren't the same words. `opening`: they open
     the video, so the first is there from its first frame when the voice
     starts soon."""
     said = [(_key(s.text), s) for s in spoken or []]
+    joined: list[str] = []
+    ahead = ""
+    for t in texts:
+        if has_words(t):
+            joined.append(ahead + t)
+            ahead = ""
+        elif joined:
+            joined[-1] += " " + t.strip()
+        else:
+            ahead += t.strip() + " "
+    texts = joined
     shown: list[tuple[str, int]] = [(_key(w), i) for i, t in enumerate(texts) for w in _words(t)]
     if not said or not shown:
         return None
