@@ -902,7 +902,10 @@ def test_resync_captions_uses_the_shots_as_they_are_now(auth_client):
     r = auth_client.delete(f"/api/projects/{pid}/shots/{body[0]['id']}").json()
     after_delete = r["project"]["generated_plan_json"]["caption_chunks"]
     total = sum(s["duration_seconds"] for s in _body(auth_client, pid))
-    assert len(after_delete) == 2 and after_delete[1]["start_hint"] == round(total / 2, 2)
+    from app.services.captions import chunk_script
+
+    script = r["project"]["generated_plan_json"]["cleaned_voice_script"]
+    assert len(after_delete) == 2 and after_delete == [c.model_dump() for c in chunk_script(script, total)]
 
     out = auth_client.patch(f"/api/projects/{pid}/plan", json={"resync_captions": True}).json()
     assert out["generated_plan_json"]["caption_chunks"] == after_delete, "not the planner's old shot list"

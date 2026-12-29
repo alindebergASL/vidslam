@@ -54,6 +54,8 @@ def test_a_caption_ends_where_a_sentence_does():
     assert chunk_texts("We met Dr. Lee at 3.5 miles.") == ["We met Dr. Lee", "at 3.5 miles."]
     assert chunk_texts("In 1912, a small observatory in the Andes recorded something strange.") == [
         "In 1912, a small", "observatory in the Andes", "recorded something strange."]
+    assert chunk_texts("Try it tomorrow, before your first coffee, and tell me what you see.") == [
+        "Try it tomorrow,", "before your first coffee,", "and tell me", "what you see."]
     assert chunk_texts("") == [] and chunk_script("  ", 5) == []
 
 

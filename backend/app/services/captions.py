@@ -27,7 +27,8 @@ def word_weight(word: str) -> float:
 
 def _cut_cost(words: list[str], ideal: int) -> float:
     """How badly these words read as one caption."""
-    cost = 0.4 * (len(words) - ideal) ** 2 + (2.0 if len(words) == 1 else 0.0)
+    cost = 0.4 * max(ideal - len(words), 0) ** 2 + (2.0 if len(words) == 1 else 0.0)
+    cost += 0.6 * sum(1 for w in words[:-1] if CLAUSE_END.search(w))  # rather cut at the comma
     if ends_sentence(words[-1]) or CLAUSE_END.search(words[-1]):
         return cost
     return cost + (2.0 if words[-1].lower() in _LEADS_ON or _ABBREVIATION.match(words[-1]) else 1.0)
