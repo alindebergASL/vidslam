@@ -94,7 +94,7 @@ export function AddShotDialog({
         duration_seconds: duration,
       });
       toast.success(
-        `Shot ${r.shot?.shot_order ?? ""} added${r.captions_resynced ? " · captions fitted to the new length" : ""}`
+        `Shot ${r.shot?.shot_order ?? ""} added${r.captions_resynced ? " · captions made again" : ""}`
       );
       onDone(r);
     } catch (e: any) {
@@ -159,7 +159,7 @@ export function AddShotDialog({
           video or tap a “New clip” button on the shot.
         </li>
         <EditImpactNote impact={impact} verb="Adding it" />
-        <li>The video gets longer, so captions are spread over the new length.</li>
+        <li>The video gets longer, and the captions are made again from the script.</li>
       </ul>
       <div className="flex justify-end gap-2">
         <button className="btn-ghost text-xs" onClick={onClose}>
@@ -203,7 +203,7 @@ export function DeleteShotDialog({
       const r = await api.deleteShot(project.id, shot.id);
       toast.success(
         `Shot deleted${r.clips_discarded > 0 ? ` · ${r.clips_discarded} clip${r.clips_discarded === 1 ? "" : "s"} removed` : ""}${
-          r.captions_resynced ? " · captions fitted to the new length" : ""
+          r.captions_resynced ? " · captions made again" : ""
         }`
       );
       onDone(r);
@@ -227,7 +227,7 @@ export function DeleteShotDialog({
           <li>It has no clip yet, so nothing paid for is lost.</li>
         )}
         {!endCard && <EditImpactNote impact={impact} verb="Deleting it" />}
-        {!endCard && <li>The video gets shorter, so captions are spread over the new length.</li>}
+        {!endCard && <li>The video gets shorter, and the captions are made again from the script.</li>}
         <li>Finished videos under Versions stay as they are.</li>
       </ul>
       <div className="flex justify-end gap-2">
@@ -269,7 +269,7 @@ export function DuplicateShotDialog({
           {impact && impact.new_clip_cost > 0 ? `, about ${usd(impact.new_clip_cost)}` : ""}) when you generate the video.
         </li>
         <EditImpactNote impact={impact} verb="The copy" />
-        <li>The video gets longer, so captions are spread over the new length.</li>
+        <li>The video gets longer, and the captions are made again from the script.</li>
       </ul>
       <div className="flex justify-end gap-2">
         <button className="btn-ghost text-xs" onClick={onClose}>

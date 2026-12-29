@@ -340,7 +340,7 @@ class ShotEditOut(BaseModel):
     """Result of adding, duplicating or deleting a shot."""
     project: ProjectOut
     shot: Optional[ShotOut] = None  # the new shot (None after a delete)
-    # Captions were spread over the new total shot time.
+    # Captions were made again from the script.
     captions_resynced: bool = False
     # Delete only: clip files thrown away (the shot's takes).
     clips_discarded: int = 0
