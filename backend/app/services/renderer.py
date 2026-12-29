@@ -1159,7 +1159,9 @@ class AmbientRenderOutputs:
 # The unit an MP4 states its length in: one every frame rate here divides
 # (NATIVE_RATES), so a piece's length is a whole number of pictures. In
 # milliseconds, the default, 100 pictures at 24 fps are 4.166 s, and FFmpeg
-# after 9.1 starts the piece joined to them that much early.
+# after 9.1 starts the piece joined to them that much early. Only together
+# with -r: without it FFmpeg 7.1 gives the last picture no length, and a
+# piece this exact then plays without it.
 EXACT_LENGTH = ["-movie_timescale", "120000"]
 
 # Shared x264 settings so every tiled piece is bit-compatible for `-c copy`.

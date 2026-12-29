@@ -187,7 +187,8 @@ def test_a_change_of_take_reads_the_old_take_only_for_the_dissolve(tmp_path, b_f
     finally:
         r._RATE.reset(token)
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", str(a), "-i", str(b),
-                    "-filter_complex", whole, "-map", "[v]", *r._LOSSLESS, str(tmp_path / "w.mp4")], check=True)
+                    "-filter_complex", whole, "-map", "[v]", *r._LOSSLESS, "-r", "24", str(tmp_path / "w.mp4")],
+                   check=True)
     made = _pictures(tmp_path / "t.mp4")
     assert len(made) == b_frames + 1 and made == _pictures(tmp_path / "w.mp4")
 
@@ -283,18 +284,19 @@ def test_a_good_video_passes(made):
 
 
 @pytest.mark.parametrize("rate", r.NATIVE_RATES, ids=str)
-def test_a_piece_states_its_exact_length(tmp_path, rate):
+def test_a_piece_states_its_exact_length_and_plays_whole(tmp_path, rate):
     """A length in milliseconds lost a part of a picture, and FFmpeg after
     9.1 joins the next piece there."""
     p = tmp_path / "p.mp4"
     for args in (r._X264, r._video_args(180, grain=False, gop=48), r._lossless_args()):
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=320x180:r={rate}",
-                        "-frames:v", "10", *args, str(p)], check=True)
+                        "-frames:v", "10", *args, "-r", str(rate), str(p)], check=True)
         data = p.read_bytes()
         at = data.index(b"mvhd") + 4
         assert data[at] == 0, "the short form"
         unit, length = struct.unpack(">II", data[at + 12:at + 20])
         assert Fraction(length, unit) == 10 / rate
+        assert len([x for x in _pictures(p) if x]) == 10
 
 
 def test_a_piece_out_of_place_fails(made):
