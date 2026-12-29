@@ -145,6 +145,17 @@ def sound_wrap(unit: Path) -> Optional[tuple[float, float]]:
 # ---------- the finished file ----------
 
 
+def picture_colour(path: Path) -> tuple[str, ...]:
+    """The first picture's own colour tags, in BT709's order. The file names
+    them a second time, and from FFmpeg 8.1 ffprobe's stream entries are the
+    file's: a player that goes by the picture would show other colours."""
+    rc, said = _run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1", "-show_entries",
+                     "frame=color_space,color_range,color_transfer,color_primaries", "-of", "default=nw=1",
+                     str(path)])
+    found = dict(re.findall(r"^(color_\w+)=(\S+)", said, re.M)) if rc == 0 else {}
+    return tuple(found.get(k, "") for k in ("color_space", "color_range", "color_transfer", "color_primaries"))
+
+
 def same_headers(pieces: list[Path]) -> None:
     """Raise VideoCheckFailed unless the pieces share one H.264 header (SPS
     and PPS). A video joined from them by copying names only the first
@@ -203,9 +214,9 @@ def check_delivered(final: Path, pieces: list[Path], *, frames: int, fps: float,
     around each kind of join. Returns log lines."""
     from . import renderer
 
-    tags = renderer.probe_colour(final)
-    if tags != BT709:
-        raise VideoCheckFailed(f"the finished video's colour tags are {tags}, not BT.709")
+    for tags in (renderer.probe_colour(final), picture_colour(final)):
+        if tags != BT709:
+            raise VideoCheckFailed(f"the finished video's colour tags are {tags}, not BT.709")
     listing = final.with_name("ambient_check.txt")
     try:
         data: dict[Path, list[str]] = {}
