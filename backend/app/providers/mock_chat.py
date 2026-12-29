@@ -49,6 +49,9 @@ STORY_FACTS_CALLS: list[str] = []
 # (safety.is_hard_sexual). Every text it was asked about, for tests.
 EXPLICIT_REPLY: dict | BaseException | None = None
 EXPLICIT_CALLS: list[str] = []
+# classify_under_18's: the same.
+UNDER_18_REPLY: dict | BaseException | None = None
+UNDER_18_CALLS: list[str] = []
 # The mock picture check (Cast pictures before a tick, and pictures added
 # to a ticked card): the asset ids it was asked about, and a reply tests
 # can set ({"minor": bool, "reason"}, an exception, or a function of the
@@ -491,6 +494,19 @@ class MockChatProvider(ChatProvider):
         if STORY_FACTS_REPLY is not None:
             return dict(STORY_FACTS_REPLY)
         return mock_story_characters(text)
+
+    def classify_under_18(self, text: str) -> dict:
+        """Deterministic: false when every hint of an age is a plain length
+        of time ("for 12 years"), unless UNDER_18_REPLY is set."""
+        from ..services.minor_check import minor_hint
+
+        UNDER_18_CALLS.append(text)
+        if isinstance(UNDER_18_REPLY, BaseException):
+            raise UNDER_18_REPLY
+        if UNDER_18_REPLY is not None:
+            return dict(UNDER_18_REPLY)
+        rest = re.sub(r"\b(?:for|of) \w+ years\b(?! old)", " ", text)
+        return {"under_18": any(minor_hint(ln) for ln in rest.splitlines()), "reason": "mock"}
 
     def classify_explicit(self, text: str) -> dict:
         """Deterministic: explicit when a plainly sexual word is in the text

@@ -27,7 +27,9 @@ import json
 import logging
 import math
 import re
+import threading
 import uuid
+from collections import OrderedDict
 from datetime import datetime
 from typing import Callable, Optional
 
@@ -531,10 +533,16 @@ PROVIDER_ERROR = ("The writer ({model}) returned an error ({what}); Resume tries
                   "model in Settings -> Models.")
 
 
+def _whole_and_lines(*texts: str) -> list[str]:
+    """Each text, and each of its lines: "Tim, 9" at the end of a line is
+    only read as an age on its own."""
+    return [p for t in texts for p in (t, *(t or "").splitlines()) if (p or "").strip()]
+
+
 def has_child(doc: StoryDoc, *, title: str = "", premise: str = "", other: str = "") -> bool:
     """Whether a child is in the story, for choosing its writer: the cast,
     title or premise by the wide hints (minor_check.minor_hint, as the
-    story checks read them), or a spoken line that names a child or a
+    story checks read them; whole and a line at a time), or a spoken line that names a child or a
     minor's age (safety.mentions_minor: a "lullaby" in an adult's line is
     not a child). `other`: what else the writer is sent and no voice reads
     (unvoiced_text: headings, sound cues, notes; the chapter plan), read a
@@ -542,16 +550,81 @@ def has_child(doc: StoryDoc, *, title: str = "", premise: str = "", other: str =
     from .minor_check import minor_hint
     from .safety import mentions_minor
 
-    head = [story_script.cast_header(doc), title, premise]
-    if any(minor_hint(p) for p in head if (p or "").strip()):
+    if any(minor_hint(p) for p in _whole_and_lines(story_script.cast_header(doc), title, premise)):
         return True
     if any(mentions_minor(f"{i.speaker}: {i.voice_text}") for i in doc.speech()):
         return True
     return any(minor_hint(ln) for ln in other.splitlines() if ln.strip())
 
 
+# A number alone ("not seen for 12 years"; also "Ellie, 7"): the one hint of
+# a child the planner is asked about, in adult mode. What it cleared is kept
+# for this process, so a story's chapters don't each ask again.
+_ADULTS_CLEARED: "OrderedDict[tuple[str, str], bool]" = OrderedDict()
+_ADULTS_LOCK = threading.Lock()
+ADULTS_CLEARED_MAX = 500
+# The most the planner reads in one check (minor_check.JUDGE_WINDOW): a
+# longer text is never cut, it counts as a child.
+ADULTS_TEXT_MAX = 6000
+
+
+def _clear_child(text: str) -> bool:
+    """A child or a young age said in words ("kids", "a 12-year-old",
+    "third-grader", "Tim (9)"), and not only a number that may be something
+    else: the minor words, or a hint that stays with the numbers taken out."""
+    from .minor_check import _AGE_N, minor_hint
+    from .safety import mentions_minor_wide
+
+    return mentions_minor_wide(text) or minor_hint(re.sub(rf"\b{_AGE_N}\b", " ", text, flags=re.I))
+
+
+def only_adults(doc: StoryDoc, *, title: str = "", premise: str = "", other: str = "") -> bool:
+    """For a story has_child says yes to: whether a number is all that hints
+    at a child, and the planner, reading it in context, says it is no one's
+    age and everyone is an adult. Only in adult mode (the writer is the
+    planner either way otherwise). False for a clear word or age, an unsure
+    planner, a refusal, an error or a text too long to read whole: the story
+    then counts as one with a child in it, as before."""
+    from . import content_mode, minor_check
+    from .minor_check import minor_hint
+    from .safety import mentions_minor
+
+    if not content_mode.adult_mode():
+        return False
+    cast = story_script.cast_header(doc)
+    lines = [ln for ln in other.splitlines() if ln.strip()]
+    if any(_clear_child(p) for p in (*_whole_and_lines(cast, title, premise), *lines)) or any(
+            mentions_minor(f"{i.speaker}: {i.voice_text}") for i in doc.speech()):
+        return False
+    # The lines with a number, each with its neighbours.
+    near = sorted({k for i, ln in enumerate(lines) if minor_hint(ln)
+                   for k in range(max(0, i - 2), min(len(lines), i + 3))})
+    text = "\n\n".join(f"{label}:\n{part}" for label, part in (
+        ("Title", title.strip()), ("Premise", premise.strip()), ("Cast", cast.strip()),
+        ("Lines", "\n".join(lines[k] for k in near))) if part)
+    if len(text) > ADULTS_TEXT_MAX:
+        return False
+    try:
+        chat, model = minor_check._classifier()
+        key = (minor_check._identity() or model, text)
+        with _ADULTS_LOCK:
+            if key in _ADULTS_CLEARED:
+                _ADULTS_CLEARED.move_to_end(key)
+                return _ADULTS_CLEARED[key]
+        adults = chat.classify_under_18(text).get("under_18") is False
+    except Exception as e:  # noqa: BLE001 — no key, HTTP error, refusal, garbage
+        log.warning("story ages could not be read in context (%s); counted as a child", type(e).__name__)
+        return False
+    with _ADULTS_LOCK:
+        _ADULTS_CLEARED[key] = adults
+        while len(_ADULTS_CLEARED) > ADULTS_CLEARED_MAX:
+            _ADULTS_CLEARED.popitem(last=False)
+    return adults
+
+
 def child_writer(doc: StoryDoc, *, title: str = "", premise: str = "", other: str = "") -> str:
-    """The writer model for a story with a child in it (has_child): the
+    """The writer model for a story with a child in it (has_child, unless
+    only_adults: a number that is no one's age): the
     planner (Settings -> Models), never the adult text model or its
     fallback. "" for any other story (the active chat model, as before).
     Live, an adult text model wrote intimate-sounding cues into a child's
@@ -559,15 +632,19 @@ def child_writer(doc: StoryDoc, *, title: str = "", premise: str = "", other: st
     loosened, the writer is chosen."""
     from . import model_registry
 
-    if not has_child(doc, title=title, premise=premise, other=other):
+    about = {"title": title, "premise": premise, "other": other}
+    if not has_child(doc, **about) or only_adults(doc, **about):
         return ""
     return model_registry.active_model("chat")
 
 
+CHILD_NOT_ADULT = "This story mentions a child or what may be a young age, so it can't be made more adult."
+
+
 def adult_rewrite_blocked(text: str, *, title: str = "", premise: str = "") -> str:
     """Why the "adult" rewrite isn't done, or "": only in adult mode, and
-    never for a story with a child in it (has_child, on the script `text`),
-    whatever part of it is rewritten."""
+    never for a story with a child in it (child_writer, on the script
+    `text`), whatever part of it is rewritten."""
     from . import content_mode
 
     if not content_mode.features():
@@ -575,8 +652,8 @@ def adult_rewrite_blocked(text: str, *, title: str = "", premise: str = "") -> s
     if not content_mode.adult_mode():
         return "Turn on Adult mode first (Settings -> Adult content)."
     doc = story_script.parse(text, max_minutes=0)
-    if has_child(doc, title=title, premise=premise, other=unvoiced_text(text, doc)):
-        return "This story mentions a child or a young age, so it can't be made more adult."
+    if child_writer(doc, title=title, premise=premise, other=unvoiced_text(text, doc)):
+        return CHILD_NOT_ADULT
     return ""
 
 
@@ -1277,8 +1354,7 @@ def enhance_text(text: str, action: str, *, header: str = "", style: str = "", t
         writer = child_writer(whole, title=title, premise=premise, other=unvoiced_text(story_text, whole))
     if action == ADULT_ACTION:
         # Asked here too: adult mode may be switched off while the job runs.
-        why = ("This story mentions a child or a young age, so it can't be made more adult." if writer else
-               adult_rewrite_blocked(sent, title=title, premise=premise))
+        why = CHILD_NOT_ADULT if writer else adult_rewrite_blocked(sent, title=title, premise=premise)
         if why:
             raise UnsafeScriptError(why)
     out = _bare(prompting.enhance(text, "audio_script", direction=direction(action, minutes),

@@ -558,7 +558,7 @@ function Inner() {
             <span className="text-xs text-ink-400">
               Written by {story.writer.model.split("/").pop()}
               {cfg?.adult_mode && story.writer.child
-                ? ", not the adult writer: the story mentions a child or a young age."
+                ? ", not the adult writer: the story mentions a child or what may be a young age."
                 : "."}
             </span>
           )}
