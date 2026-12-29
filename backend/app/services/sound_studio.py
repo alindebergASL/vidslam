@@ -52,7 +52,8 @@ STYLES = tuple(story_script.WPM_BY_STYLE)
 # Styles left out on a clean deployment (romance-type presets).
 ADULT_STYLES = ("romance",)
 SFX_DENSITIES = ("none", "low", "medium", "high")
-ENHANCE_ACTIONS = ("tighten", "lengthen", "asmr", "sfx", "sleep", "reduce_sfx", "slower")
+ENHANCE_ACTIONS = ("tighten", "lengthen", "asmr", "sfx", "sleep", "reduce_sfx", "slower", "adult")
+ADULT_ACTION = "adult"  # adult mode only (adult_rewrite_blocked)
 WRITER_KEY = "writer"
 ENHANCE_KEY = "enhance"
 TASK_KEY = "task"
@@ -559,6 +560,21 @@ def child_writer(doc: StoryDoc, *, title: str = "", premise: str = "") -> str:
     return model_registry.active_model("chat")
 
 
+def adult_rewrite_blocked(doc: StoryDoc, *, title: str = "", premise: str = "") -> str:
+    """Why the "adult" rewrite isn't done, or "": only in adult mode, and
+    never for a story with a child in it (has_child), whatever part of it
+    is rewritten."""
+    from . import content_mode
+
+    if not content_mode.features():
+        return "This server writes general-audience stories only."
+    if not content_mode.adult_mode():
+        return "Turn on Adult mode first (Settings -> Adult content)."
+    if has_child(doc, title=title, premise=premise):
+        return "This story mentions a child or a young age, so it can't be made more adult."
+    return ""
+
+
 def _ask(call: Callable, *, text: str = "", alive: Optional[Callable[[], bool]] = None,
          writer: str = "") -> tuple[str, str]:
     """One writer call through the active chat model (prompting._chat_for:
@@ -598,6 +614,7 @@ def _ask(call: Callable, *, text: str = "", alive: Optional[Callable[[], bool]] 
         used = getattr(chat, "model", "") or m or model_registry.active_model("chat")
         if room != 1.0:
             chat.writer_room = room
+        chat.adult_story = adult and not writer  # a story with a child in it has a `writer`
         failed.pop("what", None)
         try:
             return call(chat), used
@@ -1006,7 +1023,7 @@ def write_story(db: Session, story_id: int, gen: str = "") -> None:
             writer_model = child_writer(parse_story(story, f"{header}\n\n{seen_text}"),
                                         title=outline.get("title") or story.title or "",
                                         premise=story.premise or "")
-            reply, _ = _ask(lambda chat, i=i, previous=previous, per=per: chat.story_chapter(
+            reply, used = _ask(lambda chat, i=i, previous=previous, per=per: chat.story_chapter(
                 premise=story.premise or "", outline=outline, index=i, minutes=per, style=style,
                 sfx_density=density, previous=previous), text=story.premise or "", alive=still_mine,
                 writer=writer_model)
@@ -1040,6 +1057,8 @@ def write_story(db: Session, story_id: int, gen: str = "") -> None:
             # such as a character's age, count): nothing unsafe is saved.
             check_whole(text)
             writer["chapters_done"] = i + 1
+            writer["model"] = used
+            writer["child"] = bool(writer_model)
             writer.pop("replace", None)
             writer.pop("squeeze", None)
             save(expect=seen_version, script_text=text, script_version=seen_version + 1)
@@ -1126,7 +1145,10 @@ def can_resume(story: models.SoundStory) -> bool:
 def writer_progress(story: models.SoundStory) -> dict:
     w = (story.progress_json or {}).get(WRITER_KEY) or {}
     return {"chapters_done": int(w.get("chapters_done") or 0), "chapters": int(w.get("chapters") or 0),
-            "has_outline": bool(w.get("outline")), "finished": bool(w.get("finished"))}
+            "has_outline": bool(w.get("outline")), "finished": bool(w.get("finished")),
+            # Who wrote the newest chapter, and whether that was the general
+            # writer because a child is in the story (child_writer).
+            "model": str(w.get("model") or ""), "child": bool(w.get("child"))}
 
 
 def reset_writer(story: models.SoundStory, *, replace: bool = False) -> None:
@@ -1226,6 +1248,7 @@ def enhance_text(text: str, action: str, *, header: str = "", style: str = "", t
     heading. Raises EnhanceRefused, UnsafeScriptError or EmptyRewrite (an
     empty reply, or only the heading back, is never a rewrite)."""
     from . import prompting
+    from .safety import UnsafeScriptError
 
     # What no voice reads is sent to the model too: checked first (a script
     # saved before these checks may hold some).
@@ -1238,8 +1261,15 @@ def enhance_text(text: str, action: str, *, header: str = "", style: str = "", t
     if not writer and story_text.strip():
         writer = child_writer(story_script.parse(story_text, style=style, max_minutes=0), title=title,
                               premise=premise)
+    if action == ADULT_ACTION:
+        # Asked here too: adult mode may be switched off while the job runs.
+        why = ("This story mentions a child or a young age, so it can't be made more adult." if writer else
+               adult_rewrite_blocked(story_script.parse(sent, style=style, max_minutes=0), title=title,
+                                     premise=premise))
+        if why:
+            raise UnsafeScriptError(why)
     out = _bare(prompting.enhance(text, "audio_script", direction=direction(action, minutes),
-                                  writer=writer)["text"])
+                                  writer=writer, adult_story=True)["text"])
     out = _reply_cast(text, out, header)
     first = text.lstrip().splitlines()[0] if text.strip() else ""
     if first.startswith("#") and not out.startswith(first):

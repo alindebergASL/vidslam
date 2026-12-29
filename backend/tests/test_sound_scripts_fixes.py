@@ -109,7 +109,8 @@ def test_a_cancelled_writer_does_not_undo_a_fresh_write(auth_client, monkeypatch
     # The old job stopped without saving chapter 2 or putting its outline back.
     assert got["status"] == "scripting" and got["task"] == "writer"
     assert got["script_text"].count("# Chapter") == 1
-    assert got["writer"] == {"chapters_done": 0, "chapters": 0, "has_outline": False, "finished": False}
+    assert got["writer"] == {"chapters_done": 0, "chapters": 0, "has_outline": False, "finished": False,
+                             "model": "", "child": False}
     assert [i for k, i in mock_chat.STORY_CALLS if k == "chapter"] == [0, 1]
     mock_chat.STORY_CALLS.clear()
     story_script_job(sid, claim_token=second["token"])

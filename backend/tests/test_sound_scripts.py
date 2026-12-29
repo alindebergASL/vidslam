@@ -65,7 +65,8 @@ def test_mock_writer_writes_a_parseable_30_minute_script(auth_client):
     assert {"NARRATOR", "MARA"} <= set(doc.cast) and doc.cast["MARA"].pan == "left"
     assert not doc.warnings and doc.sfx() and len(doc.speech()) > 100
     assert got["parsed"]["warnings"] == [] and got["writer"] == {
-        "chapters_done": 6, "chapters": 6, "has_outline": True, "finished": True}
+        "chapters_done": 6, "chapters": 6, "has_outline": True, "finished": True,
+        "model": got["writer"]["model"], "child": False}
     # The outline once, then one call per chapter; the script saved per chapter.
     assert mock_chat.STORY_CALLS[0][0] == "outline"
     assert [i for k, i in mock_chat.STORY_CALLS if k == "chapter"] == [0, 1, 2, 3, 4, 5]
