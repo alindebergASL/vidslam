@@ -37,7 +37,7 @@ import subprocess
 from typing import Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
@@ -64,6 +64,7 @@ from ..services import (
     explicit_check,
     prompting,
     provider_gate,
+    provider_keys,
     sound_clips,
     sound_estimate,
     sound_studio,
@@ -201,6 +202,20 @@ def config() -> dict:
                        "openrouter_models": openrouter},
             "preview_max_minutes": sound_clips.PREVIEW_MAX_MINUTES,
             "max_clip_chars": sound_clips.MAX_CLIP_CHARS}
+
+
+@router.get("/voices")
+def voices(provider: str = Query("", max_length=40), model: str = Query("", max_length=120)) -> dict:
+    """The voices a character can be given, with the provider's free
+    samples (sound_clips.voice_choices). Nothing is paid for."""
+    try:
+        return sound_clips.voice_choices(provider, model)
+    except provider_keys.ProviderUnavailable as e:
+        raise HTTPException(409, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    except sound_clips.VoiceListUnavailable as e:
+        raise HTTPException(502, str(e)) from None
 
 
 # ---------- stories ----------

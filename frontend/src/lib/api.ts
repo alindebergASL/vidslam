@@ -1966,6 +1966,9 @@ export type SoundStory = SoundStorySummary & {
   parsed: StoryParse;
 };
 
+/** A voice a character can be given; `about`: "female, young, british". */
+export type StoryVoice = { voice_id: string; name: string; preview_url: string; about: string };
+
 export type SoundConfig = {
   max_minutes: number;
   styles: string[];
@@ -3199,6 +3202,11 @@ export const api = {
 
   // Sound Studio (audio stories)
   soundConfig: () => req<SoundConfig>("/api/sound/config"),
+  /** The voices of a service ("": the default) and the name of the usual one. Free. */
+  soundVoices: (provider = "", model = "") =>
+    req<{ voices: StoryVoice[]; usual: string }>(
+      `/api/sound/voices?provider=${encodeURIComponent(provider)}&model=${encodeURIComponent(model)}`,
+    ),
   listStories: () => req<SoundStorySummary[]>("/api/sound/stories"),
   getStory: (id: number) => req<SoundStory>(`/api/sound/stories/${id}`),
   createStory: (body: {

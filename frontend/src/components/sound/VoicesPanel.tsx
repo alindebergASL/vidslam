@@ -2,7 +2,8 @@
 import { useEffect, useState } from "react";
 import { Fold } from "@/components/sound/Steps";
 import { useToast } from "@/components/Toaster";
-import { api, errorText, type CastVoice, type SoundConfig, type SoundStory } from "@/lib/api";
+import { VoiceSampleButton } from "@/components/VoiceSampleButton";
+import { api, errorText, type CastVoice, type SoundConfig, type SoundStory, type StoryVoice } from "@/lib/api";
 
 const ELEVEN_LABEL: Record<string, string> = {
   eleven_v4: "ElevenLabs v4 (default)",
@@ -43,6 +44,175 @@ function RouteSelect({
         </option>
       ))}
     </select>
+  );
+}
+
+/** What a route's voices belong to: ElevenLabs' models share theirs, an OpenRouter model has its own. */
+const serviceOf = (route: string) => (route.startsWith("openrouter|") ? route : "elevenlabs");
+
+// One read of a service's voices per page load, shared by the characters.
+const voiceLists = new Map<string, Promise<{ voices: StoryVoice[]; usual: string }>>();
+function voiceList(route: string) {
+  const service = serviceOf(route);
+  let got = voiceLists.get(service);
+  if (!got) {
+    const [provider, model] = service.split("|");
+    got = api.soundVoices(provider, model);
+    voiceLists.set(service, got);
+    // A failed read is asked for again next time.
+    got.catch(() => voiceLists.delete(service));
+  }
+  return got;
+}
+
+/** A character's voice: its name, a free sample, and the list to choose from. */
+function VoiceChoice({
+  name,
+  route,
+  value,
+  disabled,
+  onChange,
+}: {
+  name: string;
+  route: string;
+  value: string;
+  disabled: boolean;
+  onChange: (id: string) => void;
+}) {
+  const [list, setList] = useState<{ voices: StoryVoice[]; usual: string } | null>(null);
+  const [error, setError] = useState("");
+  const [tries, setTries] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [find, setFind] = useState("");
+  const [typed, setTyped] = useState("");
+  useEffect(() => {
+    let on = true;
+    setError("");
+    voiceList(route).then(
+      (l) => on && setList(l),
+      (e) => on && setError(errorText(e, "Couldn't load the voices")),
+    );
+    return () => {
+      on = false;
+    };
+  }, [route, tries]);
+
+  const usual: StoryVoice = {
+    voice_id: "",
+    name: list?.usual ? `The usual voice (${list.usual})` : "The usual voice",
+    preview_url: list?.voices.find((v) => v.name === list.usual)?.preview_url ?? "",
+    about: "",
+  };
+  const now = value ? list?.voices.find((v) => v.voice_id === value) : usual;
+  const words = find.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = [usual, ...(list?.voices ?? [])].filter((v) =>
+    words.every((w) => `${v.name} ${v.about}`.toLowerCase().includes(w)),
+  );
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-2">
+        <span className="flex-1 min-w-0 truncate text-ink-100">{now?.name ?? `Voice ${value.slice(0, 8)}…`}</span>
+        <VoiceSampleButton url={now?.preview_url} name={now?.name} />
+        <button
+          type="button"
+          className="btn-ghost text-xs"
+          aria-expanded={open}
+          aria-label={open ? `Close ${name}'s voices` : `Choose ${name}'s voice`}
+          disabled={disabled}
+          onClick={() => {
+            if (!open && error) setTries((n) => n + 1); // the last read failed: ask again
+            setOpen(!open);
+          }}
+        >
+          {open ? "Close" : "Choose…"}
+        </button>
+      </div>
+      {open && !disabled && (
+        <>
+          {error ? (
+            <p className="text-amber-200">
+              {error}{" "}
+              <button type="button" className="underline" onClick={() => setTries((n) => n + 1)}>
+                Try again
+              </button>
+            </p>
+          ) : !list ? (
+            <p className="text-ink-400">Loading the voices…</p>
+          ) : (
+            <>
+              {list.voices.length > 8 && (
+                <input
+                  className="input text-xs"
+                  type="search"
+                  placeholder="Find a voice: name, female, british…"
+                  aria-label={`Find a voice for ${name}`}
+                  value={find}
+                  onChange={(e) => setFind(e.target.value)}
+                />
+              )}
+              <ul className="max-h-64 overflow-y-auto rounded-md border border-ink-700 divide-y divide-ink-800" aria-label={`Voices for ${name}`}>
+                {shown.map((v) => (
+                  <li key={v.voice_id || "usual"} className="flex items-center gap-2 px-2 py-1.5">
+                    <VoiceSampleButton url={v.preview_url} name={v.name} />
+                    <span className="flex-1 min-w-0">
+                      <span className="block truncate text-ink-100">{v.name}</span>
+                      {v.about && <span className="block truncate text-ink-400">{v.about}</span>}
+                    </span>
+                    {v.voice_id === value ? (
+                      <span className="chip text-xs py-0.5 chip-active">In use</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-ghost text-xs"
+                        aria-label={`Use ${v.name} for ${name}`}
+                        onClick={() => {
+                          onChange(v.voice_id);
+                          setOpen(false);
+                        }}
+                      >
+                        Use
+                      </button>
+                    )}
+                  </li>
+                ))}
+                {!shown.length && <li className="px-2 py-1.5 text-ink-400">No voice matches.</li>}
+              </ul>
+            </>
+          )}
+          <form
+            className="flex items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!typed) return;
+              onChange(typed);
+              setTyped("");
+              setOpen(false);
+            }}
+          >
+            <input
+              className="input text-xs flex-1 min-w-0"
+              placeholder="Or paste a voice ID"
+              aria-label={`A voice ID for ${name}`}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              value={typed}
+              maxLength={64}
+              onChange={(e) => setTyped(e.target.value.trim())}
+            />
+            <button type="submit" className="btn-ghost text-xs" disabled={!typed}>
+              Use
+            </button>
+          </form>
+          {typed && list && !list.voices.some((v) => v.voice_id === typed) && serviceOf(route) === "elevenlabs" && (
+            <p className="text-ink-400">
+              Not in the list above. Add the voice to your voices at ElevenLabs first, or it may be refused when you
+              save.
+            </p>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 
@@ -90,6 +260,14 @@ export function VoicesPanel({
   };
   const pickRoute = (v: string) => {
     setEdited(true);
+    if (serviceOf(v) !== serviceOf(route)) {
+      // Characters that follow the story change service with it.
+      setCast((c) =>
+        Object.fromEntries(
+          Object.entries(c).map(([n, m]) => [n, m.provider || m.model ? m : { ...m, voice_id: "" }]),
+        ),
+      );
+    }
     setRoute(v);
   };
 
@@ -137,21 +315,23 @@ export function VoicesPanel({
               value={routeOf(m.provider, m.model)}
               onChange={(v) => {
                 const [provider, model] = v ? v.split("|") : ["", ""];
-                setMember(name, { provider, model });
+                // A voice belongs to its service: another service's doesn't know it.
+                const moved = serviceOf(v || route) !== serviceOf(routeOf(m.provider, m.model) || route);
+                setMember(name, moved ? { provider, model, voice_id: "" } : { provider, model });
               }}
               config={config}
               disabled={disabled}
               label={`${name}'s voice service`}
               inheritLabel="Same as the story"
             />
-            <input
-              className="input text-xs"
-              placeholder="Voice ID (empty: the usual voice)"
-              aria-label={`${name}'s voice ID`}
+            <VoiceChoice
+              // Another service has other voices: the list starts again.
+              key={routeOf(m.provider, m.model) || route}
+              name={name}
+              route={routeOf(m.provider, m.model) || route}
               value={m.voice_id ?? ""}
               disabled={disabled}
-              maxLength={120}
-              onChange={(e) => setMember(name, { voice_id: e.target.value.trim() })}
+              onChange={(id) => setMember(name, { voice_id: id })}
             />
             <label className="flex items-center gap-2">
               <span className="text-ink-400">Speed</span>
@@ -176,7 +356,7 @@ export function VoicesPanel({
         );
       })}
       <p className="text-xs text-ink-400">
-        Changing a voice means its lines are made, and paid for, again.
+        ▶ plays a voice&apos;s free sample. Changing a voice means its lines are made, and paid for, again.
       </p>
       <button type="button" className="btn-ghost" disabled={disabled || saving} onClick={save}>
         {saving ? "Saving…" : "Save voices"}

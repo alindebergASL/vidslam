@@ -762,6 +762,45 @@ def child_voice(v: dict) -> bool:
     return bool(CHILD_VOICE_RE.search(_voice_words(v)))
 
 
+def voice_choices(provider: str = "", model: str = "") -> dict:
+    """The voices a character can be given on this route (free to ask):
+    {"voices": [{"voice_id", "name", "preview_url", "about"}], "usual": the
+    name of the voice used when none is chosen, or ""}. A voice
+    check_voices would refuse (a child's, where adult features are on) or
+    with an id it wouldn't take is left out. Raises as get_tts_for does, or
+    VoiceListUnavailable."""
+    from ..providers.registry import get_tts_for
+    from . import content_mode
+    from .provider_keys import ProviderUnavailable
+
+    try:
+        tts = get_tts_for(provider, model)
+        listed = tts.list_voices() or []
+        usual_id = str(tts.resolve_voice("") or "")
+    except (ProviderUnavailable, ValueError):
+        raise
+    except Exception as e:  # noqa: BLE001 — a provider error
+        log.warning("voice list of %s could not be read: %s", provider or "the default", str(e)[:300])
+        raise VoiceListUnavailable("The voice list couldn't be read; try again.") from None
+    grown = content_mode.features()
+    out, usual = [], ""
+    for v in listed:
+        vid = str(v.get("voice_id") or "") if isinstance(v, dict) else ""
+        if not VOICE_ID_RE.match(vid):
+            continue
+        name = str(v.get("name") or vid)
+        if vid == usual_id:
+            usual = name
+        if grown and child_voice(v):
+            continue
+        labels = v.get("labels") if isinstance(v.get("labels"), dict) else {}
+        about = [str(labels.get(k) or "").replace("_", " ").strip()
+                 for k in ("gender", "age", "accent", "descriptive", "description")]
+        out.append({"voice_id": vid, "name": name, "preview_url": str(v.get("preview_url") or ""),
+                    "about": ", ".join(dict.fromkeys(x for x in about if x))[:120]})
+    return {"voices": sorted(out, key=lambda x: x["name"].lower()), "usual": usual}
+
+
 def check_voices(names: Iterable[str], cast: Optional[dict], settings: Optional[dict]) -> None:
     """The voice every character in `names` is read with: a valid id
     (VoiceNotAllowed); and where adult features are on, one of the voices
@@ -807,7 +846,7 @@ def check_voices(names: Iterable[str], cast: Optional[dict], settings: Optional[
                 if any_id:
                     continue
                 raise VoiceNotAllowed(f"{name}'s voice {vid} isn't one of the {provider} voices; pick one "
-                                      "from the list.")
+                                      "from the list, or add it to your voices there first.")
             if child_voice(v):
                 raise UnsafeScriptError(f"{name}'s voice is labelled as a child's voice; pick an "
                                         "adult voice.")
