@@ -15,6 +15,7 @@ import { VideoPanel } from "@/components/sound/VideoPanel";
 import { VoicesPanel } from "@/components/sound/VoicesPanel";
 import {
   DiffView,
+  ADULT_ENHANCE_ACTION,
   ENHANCE_ACTIONS,
   PriceNote,
   ScriptView,
@@ -553,6 +554,14 @@ function Inner() {
               {est ? ` (${usd(est.write.cost)})` : ""}
             </button>
           )}
+          {!!story.writer.model && hasLines && (
+            <span className="text-xs text-ink-400">
+              Written by {story.writer.model.split("/").pop()}
+              {cfg?.adult_mode && story.writer.child
+                ? ", not the adult writer: the story mentions a child or a young age."
+                : "."}
+            </span>
+          )}
         </div>
       <div className="grid gap-4 lg:grid-cols-[16rem_1fr]">
         <aside className="flex flex-col gap-3">
@@ -613,7 +622,8 @@ function Inner() {
             chapters={parsed.chapters}
             storySeconds={parsed.est_seconds}
             maxMinutes={cfg?.max_minutes ?? 90}
-                        onRun={enhance}
+            adult={!!cfg?.adult_mode}
+            onRun={enhance}
           />
           {undo && text === undo.after && (
             <button type="button" className="btn-ghost" onClick={doUndo}>
@@ -794,12 +804,15 @@ function EnhanceMenu({
   chapters,
   storySeconds,
   maxMinutes,
+  adult,
   onRun,
 }: {
   disabled: boolean;
   chapters: SoundStory["parsed"]["chapters"];
   storySeconds: number;
   maxMinutes: number;
+  /** Adult mode is on: "More adult" is offered. */
+  adult: boolean;
   onRun: (action: StoryEnhanceAction, scope: StoryEnhanceScope, opts: { chapterLine?: number; minutes?: number }) => void;
 }) {
   const [action, setAction] = useState<StoryEnhanceAction>("tighten");
@@ -820,7 +833,7 @@ function EnhanceMenu({
       <label className="text-xs flex flex-col gap-1">
         <span className="text-ink-400">What</span>
         <select className="input" value={action} onChange={(e) => setAction(e.target.value as StoryEnhanceAction)}>
-          {ENHANCE_ACTIONS.map((a) => (
+          {(adult ? [...ENHANCE_ACTIONS, ADULT_ENHANCE_ACTION] : ENHANCE_ACTIONS).map((a) => (
             <option key={a.id} value={a.id}>
               {a.label}: {a.hint}
             </option>

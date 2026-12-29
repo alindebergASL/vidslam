@@ -164,7 +164,7 @@ class RenderIn(BaseModel):
 
 
 class EnhanceIn(BaseModel):
-    action: Literal["tighten", "lengthen", "asmr", "sfx", "sleep", "reduce_sfx", "slower"]
+    action: Literal["tighten", "lengthen", "asmr", "sfx", "sleep", "reduce_sfx", "slower", "adult"]
     scope: Literal["selection", "chapter", "story"] = "selection"
     start: Optional[int] = Field(default=None, ge=0)
     end: Optional[int] = Field(default=None, ge=0)

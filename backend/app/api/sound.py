@@ -192,6 +192,8 @@ def config() -> dict:
     return {"max_minutes": sound_studio.max_minutes(),
             "styles": [s for s in sound_studio.STYLES if adult or s not in sound_studio.ADULT_STYLES],
             "enhance_sync_max": prompting.AUDIO_SCRIPT_MAX,
+            # The "More adult" rewrite is offered.
+            "adult_mode": content_mode.adult_mode(),
             "minutes_per_chapter": sound_studio.MINUTES_PER_CHAPTER_CALL,
             "voices": {"default": {"provider": provider, "model": model},
                        "providers": list(sound_clips.VOICE_PROVIDERS),
@@ -446,6 +448,11 @@ def enhance(story_id: int, body: EnhanceIn, db: Session = Depends(get_db)) -> Re
         raise HTTPException(409, "The selection doesn't match the saved script; save first.")
     if not text.strip():
         raise HTTPException(422, "There is nothing to rewrite there.")
+    if body.action == sound_studio.ADULT_ACTION:
+        why = sound_studio.adult_rewrite_blocked(story.script_text or "", title=story.title or "",
+                                                 premise=story.premise or "")
+        if why:
+            raise HTTPException(422, why)
     cap = sound_studio.max_minutes()
     minutes = body.minutes
     if minutes is not None and minutes > cap:

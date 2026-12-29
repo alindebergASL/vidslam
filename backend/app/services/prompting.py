@@ -283,12 +283,15 @@ def _chat_for(model: str):
     return OpenRouterChatProvider(model=model)
 
 
-def enhance(text: str, kind: str, model: str = "", *, direction: str = "", writer: str = "") -> dict:
+def enhance(text: str, kind: str, model: str = "", *, direction: str = "", writer: str = "",
+            adult_story: bool = False) -> dict:
     """A better prompt from the text model (the planner; DeepSeek in adult
     mode): {"text", "model"} with the model that wrote it. `model` is the
     target generation model (for a model-family hint). `writer`: the chat
     model to ask instead (sound_studio.child_writer for a story with a
     child in it); its decline is never retried with the adult fallback.
+    `adult_story`: an audio story the caller found no child in; in adult
+    mode its writer is told adult content is allowed.
 
     Never returns a refusal as the prompt. In adult mode a model that
     declines is retried once with ADULT_TEXT_FALLBACK_MODEL; outside adult
@@ -308,6 +311,7 @@ def enhance(text: str, kind: str, model: str = "", *, direction: str = "", write
     def run(m: str) -> tuple[str, str]:
         chat = _chat_for(m)
         if kind == "audio_script":
+            chat.adult_story = adult and adult_story and not writer
             out = chat.enhance_prompt(text, kind, model or "", direction=direction)
         else:
             out = chat.enhance_prompt(text, kind, model or "")

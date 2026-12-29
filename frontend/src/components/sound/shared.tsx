@@ -112,6 +112,13 @@ export const ENHANCE_ACTIONS: { id: StoryEnhanceAction; label: string; hint: str
   { id: "slower", label: "Slower pace", hint: "Shorter sentences and more pauses, nothing new" },
 ];
 
+/** Offered while Adult mode is on; the server refuses it for a story that mentions a child. */
+export const ADULT_ENHANCE_ACTION: (typeof ENHANCE_ACTIONS)[number] = {
+  id: "adult",
+  label: "More adult",
+  hint: "Open and detailed, no cutting away",
+};
+
 export const usd = (n: number) => (n > 0 && n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`);
 
 export function fmtMinutes(seconds: number): string {

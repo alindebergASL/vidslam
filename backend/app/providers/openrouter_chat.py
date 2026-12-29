@@ -213,7 +213,8 @@ class OpenRouterChatProvider(ChatProvider):
             "model": self.model,
             "temperature": 0.4,
             "messages": [
-                {"role": "system", "content": enhance_system_prompt(kind, model, direction)},
+                {"role": "system", "content": enhance_system_prompt(kind, model, direction,
+                                                                    adult_story=self.adult_story)},
                 {"role": "user", "content": text},
             ],
         }
@@ -250,6 +251,10 @@ class OpenRouterChatProvider(ChatProvider):
     # The writer's room is max_tokens times this: a re-ask after a reply
     # that ran out of room sets it higher (sound_studio._ask).
     writer_room: float = 1.0
+    # The story writer is told that adult content between adults is allowed
+    # (_ADULT_STORY_RULE). Set only in adult mode, for a story with no child
+    # in it (sound_studio._ask, prompting.enhance).
+    adult_story: bool = False
 
     def _story_call(self, user: str, *, note: str, max_tokens: int) -> str:
         """One writer call under story_system(): the reply text as is (the
@@ -265,7 +270,7 @@ class OpenRouterChatProvider(ChatProvider):
             "temperature": 0.8,
             "max_tokens": room,
             "messages": [
-                {"role": "system", "content": story_system()},
+                {"role": "system", "content": story_system(self.adult_story)},
                 {"role": "user", "content": user},
             ],
         }
@@ -1390,9 +1395,9 @@ def model_family_hint(kind: str, model: str) -> str:
     return ""
 
 
-def enhance_system_prompt(kind: str, model: str = "", direction: str = "") -> str:
+def enhance_system_prompt(kind: str, model: str = "", direction: str = "", *, adult_story: bool = False) -> str:
     if kind == "audio_script":
-        return audio_script_system(direction)
+        return audio_script_system(direction, adult_story)
     guide = ENHANCE_GUIDES.get(kind)
     if guide is None:
         raise ValueError(f"unknown prompt kind {kind!r}")
@@ -1436,6 +1441,16 @@ _STORY_RULES = """Rules:
 - No real people, no defamatory or hateful content, no instructions for harm.
 - If the premise sexualises a minor or childlike traits, reply with exactly REFUSED_MINOR. If you won't write it for any other reason, reply with exactly DECLINED: never a partial, safer or different story."""
 
+_FOLLOW_PREMISE = ("- Romance and adult themes between adults follow the premise; never add them when the premise "
+                   "doesn't ask for them.")
+# Added after _FOLLOW_PREMISE for the adult writer (adult mode, no child in
+# the story). Without it the writer read a list of limits only and toned
+# adult stories down (the storyboard planner has always been told).
+_ADULT_STORY_RULE = (
+    "- Sexual content between consenting adults is allowed here. When the premise asks for it, write it as openly "
+    "and in as much detail as it asks: don't soften, censor or only hint at it, don't skip the scene or cut away "
+    "from it, and add no warning or moral.")
+
 _STORY_RULES_CLEAN = """Rules:
 - This app is for a general audience: the story stays non-sexual and non-explicit (no nudity, sexual acts or sexual language). If the premise asks for sexual, nude or explicit content, don't write it: reply with exactly DECLINED.
 - Never write anything suggestive involving a minor, childlike traits, school settings or ages under 18.
@@ -1466,12 +1481,17 @@ def _tag_list(clean: bool) -> str:
     return ", ".join(f"[{t}]" for t in sorted(tags))
 
 
-def story_system() -> str:
-    """The writer's instructions: the clean ones on a clean deployment."""
+def _with_adult_rule(text: str) -> str:
+    return text.replace(_FOLLOW_PREMISE, f"{_FOLLOW_PREMISE}\n{_ADULT_STORY_RULE}")
+
+
+def story_system(adult: bool = False) -> str:
+    """The writer's instructions: the clean ones on a clean deployment.
+    `adult`: with _ADULT_STORY_RULE (never on a clean deployment)."""
     from ..services import content_mode
 
     clean = not content_mode.features()
-    base = STORY_SYSTEM_CLEAN if clean else STORY_SYSTEM
+    base = STORY_SYSTEM_CLEAN if clean else _with_adult_rule(STORY_SYSTEM) if adult else STORY_SYSTEM
     return base.replace("{tags}", _tag_list(clean))
 
 
@@ -1595,6 +1615,11 @@ AUDIO_SCRIPT_ACTIONS: dict[str, str] = {
     "slower": "Slow the pace: rewrite the text to read slower, with shorter sentences and more natural pause tags "
               "([short pause], [long pause]) between them. Add no new content: the same events, details, lines "
               "and cues.",
+    # Offered in adult mode only, never for a story with a child in it
+    # (sound_studio.adult_rewrite_blocked).
+    "adult": "Make it more adult: write the romantic and sexual moments between the adult characters more openly and "
+             "in more detail, and let a scene that only hints or cuts away play out. Everyone stays an adult and "
+             "willing; keep the plot, the characters and the order of events.",
 }
 # The longest rewrite kept of one Enhance call on a script (a chapter can be
 # lengthened).
@@ -1606,14 +1631,17 @@ _AUDIO_SCRIPT_GUIDE = (
     "Reply with the edited script lines only: no preamble, no notes, no markdown.\n\n" + _STORY_MARKUP)
 
 
-def audio_script_system(direction: str = "") -> str:
+def audio_script_system(direction: str = "", adult: bool = False) -> str:
     """The Enhance instructions for an audio story script: the guide, the
     action (`direction`), and the story rules (the clean ones on a clean
-    deployment)."""
+    deployment; `adult`: with _ADULT_STORY_RULE)."""
     from ..services import content_mode
 
     clean = not content_mode.features()
-    rules = (_STORY_RULES_CLEAN if clean else _STORY_RULES).replace("the premise", "the text").replace(
+    base = _STORY_RULES_CLEAN if clean else _with_adult_rule(_STORY_RULES) if adult else _STORY_RULES
+    if adult and direction.startswith("adult:"):  # the user asks for more than the text has
+        base = base.replace("; never add them when the premise doesn't ask for them.", ".")
+    rules = base.replace("the premise", "the text").replace(
         "write it", "rewrite it").replace("story.", "text.")
     guide = _AUDIO_SCRIPT_GUIDE.replace("{tags}", _tag_list(clean))
     return "\n\n".join(x for x in (guide, (direction or "").strip(), rules) if x)

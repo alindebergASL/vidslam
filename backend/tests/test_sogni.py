@@ -287,7 +287,7 @@ def test_seedance_first_frame_is_a_loose_reference(client, live_sogni):
     ({"status": "failed", "error": {"message": "GPU fell over"}}, "failed", "GPU fell over"),
     ({"status": "cancelled"}, "failed", "cancelled"),
     ({"status": "waiting_for_user", "waitingReason": "safety_review_required"}, "failed",
-     "waiting for: safety_review_required"),
+     "Sogni held this for a safety review, so nothing was made."),
     ({"status": "waiting_for_user", "waitingReason": "cost_approval_required", "awaitingCostApproval": True},
      "failed", "cost approval"),
 ])

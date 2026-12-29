@@ -1,0 +1,189 @@
+"""In adult mode the story writer is told adult content between adults is
+allowed (it toned such stories down), and a "More adult" rewrite is offered.
+Neither for a story with a child in it, nor on a clean deployment; the
+checks on what is written are the same as for any story."""
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+import respx
+
+from .test_models_catalog import OR
+from .test_sound_scripts import _new, _story, _written
+from .test_sound_story_round8 import _adult_mode
+
+RULE = "Sexual content between consenting adults is allowed here"
+ROMANCE = "Two married adults, both 35, spend a romantic night in a cabin."
+
+
+@pytest.fixture()
+def told(monkeypatch):
+    """The mock writer's calls: (which, whether it was told)."""
+    from app.providers.mock_chat import MockChatProvider
+
+    seen: list[tuple[str, bool]] = []
+    for name in ("story_outline", "story_chapter", "enhance_prompt"):
+        real = getattr(MockChatProvider, name)
+
+        def call(self, *a, _real=real, _name=name, **kw):  # noqa: ANN001, ANN002, ANN003
+            seen.append((_name, bool(getattr(self, "adult_story", False))))
+            return _real(self, *a, **kw)
+
+        monkeypatch.setattr(MockChatProvider, name, call)
+    return seen
+
+
+def _rewrite(c, s: dict, scope: str = "story", **kw):  # noqa: ANN001, ANN202
+    return c.post(f"/api/sound/stories/{s['id']}/enhance",
+                  json={"action": "adult", "scope": scope, "script_version": s["script_version"], **kw})
+
+
+def test_the_rule_is_added_and_the_limits_stay(client, monkeypatch):
+    from app.providers.openrouter_chat import _STORY_RULES, audio_script_system, story_system
+
+    _adult_mode(monkeypatch)
+    plain, adult = story_system(), story_system(True)
+    assert RULE in adult and RULE not in plain
+    # Nothing else changes: every limit is still there, word for word.
+    assert [ln for ln in adult.splitlines() if RULE not in ln] == plain.splitlines()
+    more = audio_script_system("adult: Make it more adult", True)
+    for limit in ("is an adult (18 or older)", "Never write sexual or suggestive content involving a minor",
+                  "REFUSED_MINOR", "No real people"):
+        assert limit in _STORY_RULES and limit in adult and limit in more
+    assert "never add them" not in more and "never add them" in audio_script_system("tighten: x", True)
+    _adult_mode(monkeypatch, features=False)
+    assert RULE not in story_system(True) and RULE not in audio_script_system("adult: x", True)
+    assert "general audience" in story_system(True)
+
+
+def test_the_real_request_carries_it(client, monkeypatch):
+    from app.providers.openrouter_chat import OpenRouterChatProvider
+
+    from .test_models_catalog import _real
+
+    _real(monkeypatch)
+    _adult_mode(monkeypatch)
+    with respx.mock:
+        route = respx.post(f"{OR}/chat/completions").mock(return_value=httpx.Response(200, json={
+            "choices": [{"message": {"content": "{}"}}], "usage": {"cost": 0.002}}))
+        for on in (True, False):
+            chat = OpenRouterChatProvider(model="vendor/plain-chat", json_mode=False)
+            chat.adult_story = on
+            chat.story_outline(premise="A night.", title="", minutes=10, style="romance", sfx_density="low",
+                               chapters=2)
+            chat.enhance_prompt("A night.", "audio_script", direction="tighten: Tighten it.")
+            for call in list(route.calls)[-2:]:
+                assert (RULE in json.loads(call.request.content)["messages"][0]["content"]) is on
+
+
+def test_only_adult_mode_and_only_without_a_child(auth_client, monkeypatch, told):
+    _adult_mode(monkeypatch)
+    s = _written(auth_client, premise=ROMANCE, target_minutes=5)
+    assert told and all(on for _, on in told)
+    assert s["writer"]["model"] and s["writer"]["child"] is False
+    told.clear()
+    kids = _written(auth_client, premise="Ellie, 7, and her grandfather watch the stars.", target_minutes=5)
+    assert told and not any(on for _, on in told)
+    assert kids["writer"]["child"] is True
+    told.clear()
+    _adult_mode(monkeypatch, mode=False)
+    _written(auth_client, premise=ROMANCE, target_minutes=5)
+    assert told and not any(on for _, on in told)
+
+
+def test_more_adult_is_offered_and_run_in_adult_mode(auth_client, monkeypatch, told):
+    _adult_mode(monkeypatch)
+    assert auth_client.get("/api/sound/config").json()["adult_mode"] is True
+    s = _written(auth_client, premise=ROMANCE, target_minutes=5)
+    told.clear()
+    assert _rewrite(auth_client, s).status_code == 202
+    got = _story(auth_client, s["id"])
+    assert got["enhance"]["status"] == "ready" and got["script_text"] == s["script_text"]  # a proposal
+    assert told and all(t == ("enhance_prompt", True) for t in told)
+
+
+@pytest.mark.parametrize("features, mode, says", [(True, False, "Turn on Adult mode"),
+                                                  (False, True, "general-audience")])
+def test_more_adult_is_refused_with_adult_mode_off(auth_client, monkeypatch, told, features, mode, says):
+    _adult_mode(monkeypatch, features=features, mode=mode)
+    s = _written(auth_client, target_minutes=5)
+    told.clear()
+    r = _rewrite(auth_client, s)
+    assert r.status_code == 422 and says in r.json()["detail"] and not told
+    assert auth_client.get("/api/sound/config").json()["adult_mode"] is False
+
+
+def test_more_adult_is_never_done_with_a_child_in_the_story(auth_client, monkeypatch, told):
+    _adult_mode(monkeypatch)
+    script = ("@cast MARA [left]: adult keeper\n@cast TOM [right]: adult, her husband\n"
+              "# One\nMARA: Good night, love.\nTOM: Good night.\n# Two\nTOM: Our daughter Ellie is 7 years old.\n")
+    s = _new(auth_client, premise=ROMANCE, script_text=script)
+    # The whole story counts, not only the part that is rewritten.
+    one = script.index("# One")
+    two = script.index("# Two")
+    for kw in ({}, {"scope": "selection", "start": one, "end": two, "text": script[one:two]}):
+        r = _rewrite(auth_client, s, **kw)
+        assert r.status_code == 422 and "mentions a child" in r.json()["detail"], r.text
+    assert not told
+
+
+def test_the_job_asks_again_before_it_pays(client, monkeypatch, told):
+    from app.services import sound_studio
+    from app.services.safety import UnsafeScriptError
+
+    _adult_mode(monkeypatch, mode=False)  # switched off after the job was queued
+    with pytest.raises(UnsafeScriptError, match="Turn on Adult mode"):
+        sound_studio.enhance_text("MARA: Good night.", "adult")
+    _adult_mode(monkeypatch)
+    with pytest.raises(UnsafeScriptError, match="mentions a child"):
+        sound_studio.enhance_text("MARA: Good night.", "adult", story_text="MARA: Our daughter Ellie is 7 years old.")
+    assert not told
+
+
+@pytest.mark.parametrize("summary", ["In the morning their 8-year-old son comes home.", "Tim, 9, comes home."])
+def test_a_child_only_in_the_chapter_plan_counts(auth_client, monkeypatch, told, summary):
+    """Every chapter call is sent the whole plan (host review of PR 117)."""
+    from app.providers.mock_chat import MockChatProvider
+
+    _adult_mode(monkeypatch)
+    real = MockChatProvider.story_outline
+
+    def outline(self, **kw):  # noqa: ANN001, ANN003, ANN202
+        plan = json.loads(real(self, **kw))
+        plan["chapters"][-1]["summary"] = summary
+        return json.dumps(plan)
+
+    monkeypatch.setattr(MockChatProvider, "story_outline", outline)
+    s = _written(auth_client, premise=ROMANCE, target_minutes=12)
+    chapters = [on for name, on in told if name == "story_chapter"]
+    assert len(chapters) >= 2 and not any(chapters)  # from the first chapter on
+    assert s["writer"]["child"] is True
+
+
+@pytest.mark.parametrize("line", ["# Their 8-year-old son comes home", "# Tim, 9",
+                                  "// their daughter is 7 years old", "// Ellie (7) wakes up",
+                                  "[sfx: an 8-year-old boy laughing | 3s]"])
+def test_a_child_in_a_part_no_voice_reads_counts(auth_client, monkeypatch, told, line):
+    from app.services import sound_studio
+
+    _adult_mode(monkeypatch)
+    script = f"@cast MARA [left]: adult keeper\n# One\nMARA: Good night, love.\n{line}\nMARA: Sleep well.\n"
+    s = _new(auth_client, premise=ROMANCE, script_text=script)
+    r = _rewrite(auth_client, s)
+    assert r.status_code == 422 and "mentions a child" in r.json()["detail"], r.text
+    # Any other rewrite goes ahead, without the rule.
+    sound_studio.enhance_text("MARA: Good night, love.", "tighten", story_text=script)
+    assert told == [("enhance_prompt", False)]
+
+
+def test_ordinary_headings_cues_and_plans_are_not_a_child():
+    from app.services import sound_studio, story_script
+
+    script = ("@cast MARA [left]: adult, 35, a keeper\n# Chapter 12: The Cabin\n"
+              "[sfx: soft rain on the window | 6s | under]\nMARA [whispers]: Come here. (pause 5)\n"
+              "@bed ambience \"a crackling fire\"\n// room 12, their 10th anniversary\nMARA: Good night.\n")
+    doc = story_script.parse(script, max_minutes=0)
+    other = sound_studio.unvoiced_text(script, doc) + "\nChapter 7\nAt 7 they open the wine. Two years later."
+    assert "Chapter 12" in other and not sound_studio.has_child(doc, title="The Cabin", premise=ROMANCE, other=other)

@@ -1879,7 +1879,7 @@ export type SoundStyle =
   | "adventure"
   | "podcast";
 export type SfxDensity = "none" | "low" | "medium" | "high";
-export type StoryEnhanceAction = "tighten" | "lengthen" | "asmr" | "sfx" | "sleep" | "reduce_sfx" | "slower";
+export type StoryEnhanceAction = "tighten" | "lengthen" | "asmr" | "sfx" | "sleep" | "reduce_sfx" | "slower" | "adult";
 export type StoryEnhanceScope = "selection" | "chapter" | "story";
 
 /** A rain or fire bed under an ASMR or sleep story with no @bed cue ("": none). */
@@ -1938,7 +1938,16 @@ export type SoundStorySummary = {
   task: string | null;
   /** In the list of stories: the furthest finished thing past the script. */
   made?: "" | "audio" | "video";
-  writer: { chapters_done: number; chapters: number; has_outline: boolean; finished: boolean };
+  writer: {
+    chapters_done: number;
+    chapters: number;
+    has_outline: boolean;
+    finished: boolean;
+    /** The model that wrote the newest chapter ("" for a story from before this was shown). */
+    model?: string;
+    /** The general writer wrote it, because the story mentions a child. */
+    child?: boolean;
+  };
   /** Whether the writer's Resume applies (a part-written story). */
   can_resume: boolean;
   /** The voices and sounds (a clips run): progress, and whether its Resume applies. */
@@ -1961,6 +1970,8 @@ export type SoundConfig = {
   max_minutes: number;
   styles: string[];
   enhance_sync_max: number;
+  /** Adult mode is on: the "More adult" rewrite is offered. */
+  adult_mode?: boolean;
   minutes_per_chapter: number;
   voices?: {
     default: { provider: string; model: string };
