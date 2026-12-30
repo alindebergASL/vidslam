@@ -3,6 +3,13 @@
 
 export type GroupBy = "day" | "who" | "folder";
 export type TileSize = "large" | "small";
+export type SortBy = "newest" | "oldest" | "name";
+
+export const SORTS: { id: SortBy; label: string }[] = [
+  { id: "newest", label: "Newest first" },
+  { id: "oldest", label: "Oldest first" },
+  { id: "name", label: "Name A–Z" },
+];
 
 export const GROUPS: { id: GroupBy; label: string }[] = [
   { id: "day", label: "By day" },
@@ -97,19 +104,35 @@ export function byName<T>(
   );
 }
 
-/** A choice kept on this device (the tile size, the grouping). */
+/** `sections` with keys that differ: the same heading can come twice (what was
+ *  just made stands before the oldest results). */
+export function ownKeys<T extends { key: string }>(sections: T[]): T[] {
+  const times = new Map<string, number>();
+  return sections.map((s) => {
+    const n = times.get(s.key) || 0;
+    times.set(s.key, n + 1);
+    return n ? { ...s, key: `${s.key}-${n}` } : s;
+  });
+}
+
+/** A choice kept on this device (the tile size, the grouping, the order). */
 export function remembered<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  const v = recall(key) as T | null;
+  return v && allowed.includes(v) ? v : fallback;
+}
+
+/** What `remember` kept, as it is. `tab`: only for this tab, until it is closed. */
+export function recall(key: string, tab = false): string | null {
   try {
-    const v = window.localStorage.getItem(key) as T | null;
-    return v && allowed.includes(v) ? v : fallback;
+    return (tab ? window.sessionStorage : window.localStorage).getItem(key);
   } catch {
-    return fallback;
+    return null;
   }
 }
 
-export function remember(key: string, value: string): void {
+export function remember(key: string, value: string, tab = false): void {
   try {
-    window.localStorage.setItem(key, value);
+    (tab ? window.sessionStorage : window.localStorage).setItem(key, value);
   } catch {
     // Private browsing: the choice lasts for this visit.
   }

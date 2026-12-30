@@ -3,11 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { api, errorText, type StudioFolder, type StudioFolders } from "@/lib/api";
+import type { StudioPlace } from "@/lib/studioPlace";
 import { Dialog } from "./Dialog";
 import { useToast } from "./Toaster";
-
-/** What the page shows: everything, results nobody has sorted yet, the bin, or one folder. */
-export type StudioPlace = "all" | "unsorted" | "bin" | number;
 
 /** The folders with their counts. `changed` is anything that changes when a count may have. */
 export function useStudioFolders(changed: string) {
@@ -31,14 +29,18 @@ export function FolderBar({
   place,
   onOpen,
   onChanged,
+  onEmptied,
 }: {
   data: StudioFolders;
   place: StudioPlace;
   onOpen: (place: StudioPlace) => void;
   /** After a folder was made, renamed or deleted. */
   onChanged: () => Promise<void> | void;
+  /** After the bin was emptied, or a part of it. */
+  onEmptied: () => Promise<void> | void;
 }) {
   const toast = useToast();
+  const [emptying, setEmptying] = useState(false);
   const [naming, setNaming] = useState<StudioFolder | "new" | null>(null);
   const open = data.folders.find((f) => f.id === place) || null;
   const chip = (key: string, target: StudioPlace, name: string, count: number, title: string) => (
@@ -65,6 +67,22 @@ export function FolderBar({
       toast.error(errorText(e, "Couldn't delete the folder"));
     }
   };
+  const empty = async () => {
+    const what = data.binned === 1 ? "the 1 result" : `all ${data.binned} results`;
+    if (!window.confirm(`Delete ${what} in the bin for good? This can't be undone.`)) return;
+    setEmptying(true);
+    try {
+      const { deleted, in_use } = await api.emptyStudioBin();
+      const gone = `Deleted ${deleted === 1 ? "1 result" : `${deleted} results`} for good`;
+      if (in_use > 0)
+        toast.info(`${gone}. ${in_use === 1 ? "1 is" : `${in_use} are`} used in a storyboard or a story, so ${in_use === 1 ? "it stays" : "they stay"}.`, { duration: 8000 });
+      else toast.success(gone);
+    } catch (e) {
+      toast.error(errorText(e, "Couldn't empty the bin"));
+    }
+    await onEmptied();
+    setEmptying(false);
+  };
   return (
     <div className="mb-3 flex flex-wrap items-center gap-2" role="group" aria-label="Folders">
       <div className="flex min-w-0 max-w-full items-center gap-2 overflow-x-auto pb-1">
@@ -75,13 +93,21 @@ export function FolderBar({
           + New folder
         </button>
         {(data.binned > 0 || place === "bin") &&
-          chip("bin", "bin", "Bin", data.binned, `Put aside; deleted ${data.bin_days} days after it went in`)}
+          chip("bin", "bin", "Bin", data.binned, `What you deleted or put aside, for ${data.bin_days} days`)}
       </div>
       {place === "bin" && (
-        <p className="text-xs text-ink-300">
-          What is here is deleted {data.bin_days} days after it went in. Until then you can put it back. Star it, name it,
-          keep it with someone or move it to a folder, and it leaves the bin too.
-        </p>
+        <>
+          <p className="text-xs text-ink-300">
+            What is here is deleted for good {data.bin_days} days after it went in. Until then you can put it back. Star it,
+            name it, keep it with someone or move it to a folder, and it leaves the bin too. What already had a star or a name
+            waits until you delete it here.
+          </p>
+          {data.binned > 0 && (
+            <button type="button" className="btn-ghost text-xs hover:text-accent" onClick={empty} disabled={emptying}>
+              {emptying ? "Emptying…" : "Empty bin"}
+            </button>
+          )}
+        </>
       )}
       {open && (
         <div className="flex gap-2">

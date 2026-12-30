@@ -286,3 +286,74 @@ def test_migration_0017_adds_both_and_goes_back(tmp_path, monkeypatch):
     with dbmod.engine.begin() as conn:
         assert not {"name", "binned_at"} & {c["name"] for c in inspect(conn).get_columns("asset_generation_jobs")}
         assert conn.execute(text("SELECT count(*) FROM asset_generation_jobs")).scalar() == 1
+
+
+def test_delete_puts_a_starred_or_named_result_in_the_bin_as_it_is(auth_client):
+    aid = _avatar(auth_client)
+    star, named, a = (_picture(auth_client, aid)["id"] for _ in range(3))
+    auth_client.patch(f"{JOBS}/{star}", json={"favorite": True})
+    auth_client.patch(f"{JOBS}/{named}", json={"name": "Final"})
+
+    def delete(ids, **more):
+        return auth_client.post(f"{JOBS}/bulk-bin", json={"ids": ids, "binned": True, "chosen": True, **more})
+
+    assert delete([star, named, a]).json() == {"changed": [star, named, a], "missing": []}
+    assert _ids(auth_client) == []
+    assert _purge() == 1  # `a`: the star and the name have no last day
+    assert _bin(auth_client, [star, named], binned=False)["changed"] == [star, named]
+    assert auth_client.get(f"{JOBS}/{star}").json()["favorite"] is True
+    assert auth_client.get(f"{JOBS}/{named}").json()["name"] == "Final"
+    # It isn't for "Keep this one", nor for putting back.
+    assert delete([star], keep=named).status_code == 422
+    assert auth_client.post(f"{JOBS}/bulk-bin", json={"ids": [a], "binned": False, "chosen": True}).status_code == 422
+
+
+def test_what_is_still_being_made_is_not_put_in_by_delete(auth_client):
+    from app.db import SessionLocal
+    from app.models import AssetGenerationJob as Job
+
+    with SessionLocal() as db:
+        row = Job(owner_kind="none", owner_id=0, prompt="x", status="polling")
+        db.add(row)
+        db.commit()
+        running = row.id
+    r = auth_client.post(f"{JOBS}/bulk-bin", json={"ids": [running], "binned": True, "chosen": True})
+    assert r.json() == {"changed": [], "missing": [running]}
+
+
+def test_emptying_the_bin_by_hand(auth_client, monkeypatch):
+    from app.api import studio
+    from app.db import SessionLocal
+    from app.models import VideoProject, VideoShot
+
+    aid = _avatar(auth_client)
+    pictures = [_picture(auth_client, aid) for _ in range(6)]
+    star, used, out, *plain = (p["id"] for p in pictures)
+    auth_client.patch(f"{JOBS}/{star}", json={"favorite": True})
+    r = auth_client.post(f"{JOBS}/bulk-bin", json={"ids": [star, used, *plain], "binned": True, "chosen": True})
+    assert len(r.json()["changed"]) == 5
+    with SessionLocal() as db:
+        db.add(VideoProject(id=900, title="Film"))
+        db.add(VideoShot(project_id=900, prompt="a lake", first_frame_job_id=used))
+        db.commit()
+    monkeypatch.setattr(studio, "_PURGE_BATCH", 2)
+    monkeypatch.setattr(studio, "_PURGE_MOST", 2)
+    empty = lambda: auth_client.post("/api/studio/bin/empty").json()  # noqa: E731
+    assert empty() == {"deleted": 2, "in_use": 1, "more": True}
+    assert empty()["deleted"] == 2
+    assert empty() == {"deleted": 0, "in_use": 1, "more": False}
+    assert _ids(auth_client, binned=True) == [used] and _ids(auth_client) == [out]
+    assert [Path(p["result_path"]).exists() for p in pictures] == [False, True, True, False, False, False]
+
+
+def test_emptying_the_bin_leaves_what_goes_in_meanwhile(auth_client):
+    aid = _avatar(auth_client)
+    a, b = (_picture(auth_client, aid)["id"] for _ in range(2))
+    _bin(auth_client, [a, b])
+    _set_binned([b], datetime.utcnow() + timedelta(minutes=5))
+    assert auth_client.post("/api/studio/bin/empty").json()["deleted"] == 1
+    assert _ids(auth_client, binned=True) == [b]
+
+
+def test_emptying_the_bin_needs_a_sign_in(client):
+    assert client.post("/api/studio/bin/empty").status_code == 401

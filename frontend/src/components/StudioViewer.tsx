@@ -730,7 +730,7 @@ export function StudioViewer({
             items={downloadAsItems(item, (as) => downloadItem(item, toast, as))}
           />
           <button onClick={() => actions.onDelete(item)} className={clsx(act, "hover:text-accent")}>
-            Delete
+            {job?.binned_at ? "Delete for good" : "Delete"}
           </button>
         </div>
       </div>
