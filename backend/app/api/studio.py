@@ -20,6 +20,7 @@ from ..schemas.api import (
     ImageOpEstimateOut,
     ImageOpModelOut,
     StudioAssigned,
+    StudioBinOut,
     StudioBulkAssign,
     StudioBulkAssignOut,
     StudioBulkBin,
@@ -812,17 +813,27 @@ def _delete_batches(db: Session, following: Callable[[], list[models.AssetGenera
     return gone, True
 
 
-@router.post("/bin/empty", response_model=StudioEmptyBinOut)
-def empty_bin(until: Optional[datetime] = None, db: Session = Depends(get_db)) -> StudioEmptyBinOut:
-    """Delete everything in the bin now, the starred and named included. What
-    a storyboard shot starts from or a story shows stays. What goes in while
-    this runs stays too: a big bin takes several requests, and `until` from
-    the first answer goes with the others."""
+@router.get("/bin", response_model=StudioBinOut)
+def bin_now(db: Session = Depends(get_db)) -> StudioBinOut:
     now = datetime.utcnow()
-    if until is not None:
-        now = min(now, until.astimezone(timezone.utc).replace(tzinfo=None) if until.tzinfo else until)
-    deleted, more = _delete_batches(db, lambda: studio_bin.put_in_by(db, now, _PURGE_BATCH))
-    return StudioEmptyBinOut(deleted=deleted, in_use=len(studio_bin.in_use(db)), more=more, until=now)
+    Job = models.AssetGenerationJob
+    inside = {i for (i,) in db.query(Job.id).filter(Job.status != STUDIO_DELETED, Job.binned_at <= now)}
+    used = inside & set(studio_bin.in_use(db))
+    return StudioBinOut(count=len(inside), in_use=len(used),
+                        picked=len(inside & set(studio_bin.picked(db)) - used), until=now)
+
+
+@router.post("/bin/empty", response_model=StudioEmptyBinOut)
+def empty_bin(until: datetime, db: Session = Depends(get_db)) -> StudioEmptyBinOut:
+    """Delete what went in the bin up to `until` (from `bin_now`, which the
+    question to the owner was about), the starred and named included. What a
+    storyboard shot starts from or a story shows stays; so does what goes in
+    later. A big bin takes several requests, all with the same `until`."""
+    if until.tzinfo:
+        until = until.astimezone(timezone.utc).replace(tzinfo=None)
+    until = min(until, datetime.utcnow())
+    deleted, more = _delete_batches(db, lambda: studio_bin.put_in_by(db, until, _PURGE_BATCH))
+    return StudioEmptyBinOut(deleted=deleted, in_use=len(studio_bin.in_use(db)), more=more)
 
 
 @router.post("/jobs/bulk-assign", response_model=StudioBulkAssignOut)

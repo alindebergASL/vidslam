@@ -693,11 +693,18 @@ class StudioBulkBinOut(BaseModel):
     missing: list[int]  # deleted, still being made, starred or named (unless `chosen`), or there already
 
 
+class StudioBinOut(BaseModel):
+    """What emptying the bin now would mean, to ask before it."""
+    count: int  # what is in it
+    in_use: int  # of those, stay: a storyboard shot starts from it or a story shows it
+    picked: int  # of those that would go, have a star or a name
+    until: datetime  # now: what goes in later isn't in these numbers
+
+
 class StudioEmptyBinOut(BaseModel):
     deleted: int
-    in_use: int  # stay: a storyboard shot starts from it or a story shows it
-    more: bool  # there are more to delete: ask again, with `until`
-    until: datetime  # what went in later stays
+    in_use: int
+    more: bool  # there are more to delete: ask again
 
 
 class StudioMoved(BaseModel):

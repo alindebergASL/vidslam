@@ -321,6 +321,12 @@ def test_what_is_still_being_made_is_not_put_in_by_delete(auth_client):
     assert r.json() == {"changed": [], "missing": [running]}
 
 
+def _empty(client, until=None) -> dict:
+    r = client.post("/api/studio/bin/empty", params={"until": until or client.get("/api/studio/bin").json()["until"]})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 def test_emptying_the_bin_by_hand(auth_client, monkeypatch):
     from app.api import studio
     from app.db import SessionLocal
@@ -340,9 +346,7 @@ def test_emptying_the_bin_by_hand(auth_client, monkeypatch):
     monkeypatch.setattr(studio, "_PURGE_MOST", 2)
 
     def empty() -> dict:
-        r = auth_client.post("/api/studio/bin/empty").json()
-        r.pop("until")
-        return r
+        return _empty(auth_client)
 
     assert empty() == {"deleted": 2, "in_use": 1, "more": True}
     assert empty()["deleted"] == 2
@@ -356,7 +360,7 @@ def test_emptying_the_bin_leaves_what_goes_in_meanwhile(auth_client):
     a, b = (_picture(auth_client, aid)["id"] for _ in range(2))
     _bin(auth_client, [a, b])
     _set_binned([b], datetime.utcnow() + timedelta(minutes=5))
-    assert auth_client.post("/api/studio/bin/empty").json()["deleted"] == 1
+    assert _empty(auth_client)["deleted"] == 1
     assert _ids(auth_client, binned=True) == [b]
 
 
@@ -368,16 +372,36 @@ def test_a_big_bin_is_emptied_up_to_when_it_was_asked(auth_client, monkeypatch):
     aid = _avatar(auth_client)
     a, b, late = (_picture(auth_client, aid)["id"] for _ in range(3))
     _bin(auth_client, [a, b])
-    first = auth_client.post("/api/studio/bin/empty").json()
-    assert (first["deleted"], first["more"]) == (1, True)
-    _bin(auth_client, [late])  # Delete on another device, before the next request
-    again = lambda until: auth_client.post("/api/studio/bin/empty", params={"until": until}).json()  # noqa: E731
-    second = again(first["until"])
-    assert (second["deleted"], second["until"]) == (1, first["until"])
-    assert again(first["until"] + "Z")["deleted"] == 0
+    now = auth_client.get("/api/studio/bin").json()
+    assert (now["count"], now["in_use"], now["picked"]) == (2, 0, 0)
+    _bin(auth_client, [late])  # Delete on another device, while the question is open
+    assert _empty(auth_client, now["until"]) == {"deleted": 1, "in_use": 0, "more": True}
+    assert _empty(auth_client, now["until"])["deleted"] == 1
+    assert _empty(auth_client, now["until"] + "Z")["deleted"] == 0
     assert _ids(auth_client, binned=True) == [late]
-    # A time to come doesn't reach further than now.
-    assert again("2999-01-01T00:00:00")["until"] < "2999"
+    # A time to come doesn't reach further than now, and there is always one.
+    _set_binned([late], datetime.utcnow() + timedelta(minutes=5))
+    assert _empty(auth_client, "2999-01-01T00:00:00")["deleted"] == 0
+    assert auth_client.post("/api/studio/bin/empty").status_code == 422
+
+
+def test_what_the_question_about_the_bin_says(auth_client):
+    from app.db import SessionLocal
+    from app.models import VideoProject, VideoShot
+
+    aid = _avatar(auth_client)
+    star, named, used, plain, _out = (_picture(auth_client, aid)["id"] for _ in range(5))
+    auth_client.patch(f"{JOBS}/{star}", json={"favorite": True})
+    auth_client.patch(f"{JOBS}/{named}", json={"name": "Final"})
+    auth_client.patch(f"{JOBS}/{used}", json={"name": "First frame"})
+    auth_client.post(f"{JOBS}/bulk-bin", json={"ids": [star, named, used, plain], "binned": True, "chosen": True})
+    with SessionLocal() as db:
+        db.add(VideoProject(id=900, title="Film"))
+        db.add(VideoShot(project_id=900, prompt="a lake", first_frame_job_id=used))
+        db.commit()
+    now = auth_client.get("/api/studio/bin").json()
+    assert (now["count"], now["in_use"], now["picked"]) == (4, 1, 2)  # the used one stays, name or not
+    assert _empty(auth_client, now["until"]) == {"deleted": 3, "in_use": 1, "more": False}
 
 
 def test_the_days_run_from_when_the_star_or_name_came_off(auth_client):
@@ -394,4 +418,5 @@ def test_the_days_run_from_when_the_star_or_name_came_off(auth_client):
 
 
 def test_emptying_the_bin_needs_a_sign_in(client):
-    assert client.post("/api/studio/bin/empty").status_code == 401
+    assert client.get("/api/studio/bin").status_code == 401
+    assert client.post("/api/studio/bin/empty", params={"until": "2026-01-01T00:00:00"}).status_code == 401

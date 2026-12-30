@@ -3037,16 +3037,16 @@ export const api = {
       });
       return r.changed;
     }),
-  /** Delete everything in the bin for good, but for what a storyboard or a story uses (`in_use`). */
-  emptyStudioBin: async () => {
+  /** What is in the bin now: `in_use` stay (a storyboard or a story uses them), `picked` of the others have a star or a name. */
+  studioBin: () => req<{ count: number; in_use: number; picked: number; until: string }>("/api/studio/bin"),
+  /** Delete for good what went in the bin up to `until` (from `studioBin`), but for what a storyboard or a story uses. */
+  emptyStudioBin: async (until: string) => {
     let deleted = 0;
-    let until = ""; // from the first answer: what goes in while this runs stays
     for (;;) {
-      const r = await req<{ deleted: number; in_use: number; more: boolean; until: string }>(
-        `/api/studio/bin/empty${until && `?until=${encodeURIComponent(until)}`}`,
+      const r = await req<{ deleted: number; in_use: number; more: boolean }>(
+        `/api/studio/bin/empty?until=${encodeURIComponent(until)}`,
         { method: "POST" }
       );
-      until ||= r.until;
       deleted += r.deleted;
       if (!r.more) return { deleted, in_use: r.in_use };
     }

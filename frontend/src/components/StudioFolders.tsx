@@ -68,15 +68,24 @@ export function FolderBar({
     }
   };
   const empty = async () => {
-    const what = data.binned === 1 ? "the 1 result" : `all ${data.binned} results`;
-    if (!window.confirm(`Delete ${what} in the bin for good? This can't be undone.`)) return;
+    const stay = (n: number) =>
+      n > 0 ? ` ${n === 1 ? "1 is" : `${n} are`} used in a storyboard or a story, so ${n === 1 ? "it stays" : "they stay"}.` : "";
     setEmptying(true);
     try {
-      const { deleted, in_use } = await api.emptyStudioBin();
-      const gone = `Deleted ${deleted === 1 ? "1 result" : `${deleted} results`} for good`;
-      if (in_use > 0)
-        toast.info(`${gone}. ${in_use === 1 ? "1 is" : `${in_use} are`} used in a storyboard or a story, so ${in_use === 1 ? "it stays" : "they stay"}.`, { duration: 8000 });
-      else toast.success(gone);
+      // Asked about what is in it now, not when the page counted; what another device puts in later stays.
+      const now = await api.studioBin();
+      const n = now.count - now.in_use;
+      if (n > 0) {
+        const has = `${now.picked === 1 ? "has" : "have"} a star or a name.`;
+        const kept = now.picked === 0 ? "" : n === 1 ? ` It ${has}` : ` ${now.picked} of them ${has}`;
+        const ask = `Delete ${n === 1 ? "1 result" : `${n} results`} in the bin for good?${kept}${stay(now.in_use)} This can't be undone.`;
+        if (!window.confirm(ask)) {
+          setEmptying(false);
+          return;
+        }
+        const { deleted, in_use } = await api.emptyStudioBin(now.until);
+        toast.success(`Deleted ${deleted === 1 ? "1 result" : `${deleted} results`} for good.${stay(in_use)}`, { duration: 8000 });
+      } else toast.info(now.count > 0 ? `Nothing to delete.${stay(now.in_use)}` : "The bin is empty");
     } catch (e) {
       toast.error(errorText(e, "Couldn't empty the bin"));
     }

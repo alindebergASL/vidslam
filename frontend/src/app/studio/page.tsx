@@ -425,23 +425,29 @@ function Studio() {
     madeHere.current = Array.from(new Set([...ids, ...madeHere.current])).slice(0, TOP_MAX);
   };
   const newestThen = useRef<number | null>(null); // the newest one when it was opened
+  // The filters or the order changed and that list isn't here yet: whichever load comes first starts it.
+  const listOwed = useRef(true);
   const inOrder = (after: number | undefined): StudioJobsQuery =>
     sortRef.current === "newest"
       ? { before_id: after }
       : { sort: sortRef.current, after_id: after, top: madeHere.current.join() };
   const listing = useRef<Promise<void>>(Promise.resolve());
   const loadJobs = (fresh = false) => (listing.current = listJobs(fresh));
-  const listJobs = async (fresh: boolean) => {
+  const listJobs = async (changed: boolean) => {
     const seq = ++listSeq.current;
-    if (fresh) madeHere.current = [];
+    if (changed) {
+      madeHere.current = [];
+      listOwed.current = true;
+    }
+    const fresh = listOwed.current;
     if (sortRef.current !== "newest") {
-      const opening = fresh || newestThen.current === null;
-      const recent = api.listStudioJobs({ ...queryRef.current, limit: opening ? 1 : TOP_MAX });
+      const recent = api.listStudioJobs({ ...queryRef.current, limit: fresh ? 1 : TOP_MAX });
       recent.catch(() => undefined); // awaited below, unless the list fails first
-      if (!opening) {
+      if (!fresh) {
         const ids = (await recent).map((j) => j.id);
         if (seq !== listSeq.current) return;
-        onTop(ids.filter((id) => id > newestThen.current!));
+        const then = newestThen.current;
+        if (then !== null) onTop(ids.filter((id) => id > then));
       }
       // As many as are loaded, in as many requests as that takes.
       const want = fresh ? PAGE_SIZE : Math.max(PAGE_SIZE, jobsRef.current.length);
@@ -454,11 +460,12 @@ function Studio() {
         listed.push(...page.map(newest));
         left = page.length === limit;
       }
-      if (opening) {
+      if (fresh) {
         const [first] = await recent;
         if (seq !== listSeq.current) return;
         newestThen.current = first?.id ?? 0;
       }
+      listOwed.current = false;
       lastListed.current = listed.length > 0 ? listed[listed.length - 1].id : null;
       setJobs(listed);
       setHasMore(left);
@@ -480,6 +487,7 @@ function Studio() {
     const kept = rows.filter((j, n) => n < PAGE_SIZE || (until !== null && j.id >= until));
     more = more || kept.length < rows.length;
     rows = kept;
+    listOwed.current = false;
     lastListed.current = rows.length > 0 ? rows[rows.length - 1].id : null;
     setJobs(rows);
     setHasMore(more);
@@ -490,8 +498,10 @@ function Studio() {
     const last = lastListed.current;
     if (last === null) return;
     setLoadingMore(true);
-    const seq = listSeq.current;
     try {
+      // What is shown is still the list before: "more" of that isn't what was asked for.
+      if (listOwed.current) return await loadJobs();
+      const seq = listSeq.current;
       const page = (await api.listStudioJobs({ ...queryRef.current, ...inOrder(last), limit: PAGE_SIZE })).map(newest);
       if (seq !== listSeq.current) return;
       if (page.length > 0) lastListed.current = page[page.length - 1].id;
@@ -1327,6 +1337,11 @@ function Studio() {
         : `"${t.label}" from the cast (projects that use it lose this picture)`;
     const running = t.job && isRunning ? ` ${chargeNote(t.job)}` : "";
     if (!window.confirm(`Delete ${what}? This can't be undone.${running}`)) return;
+    if (t.job && isRunning) {
+      // It may have finished while that was asked: then it goes in the bin like any other.
+      const res = await bin([t.job.id], true, { chosen: true, quiet: true, before: onDeleted });
+      if (!res || res.moved.length > 0) return;
+    }
     try {
       if (t.kind === "job" && t.jobId) {
         await api.deleteStudioJob(t.jobId);
@@ -1692,6 +1707,19 @@ function Studio() {
           <OldGuesses onTakeOff={(ids) => keepWith(ids, NOBODY, null)} />
         )}
 
+        {showResults && !folders && (
+          // Still loading, or it couldn't: a remembered folder has a way out.
+          <div className="mb-3 pb-1" role="group" aria-label="Folders">
+            <button
+              type="button"
+              onClick={() => setPlace("all")}
+              aria-pressed={place === "all"}
+              className={clsx("chip text-xs", place === "all" && "chip-active")}
+            >
+              Everything
+            </button>
+          </div>
+        )}
         {showResults && folders && (
           <FolderBar
             data={folders}
@@ -1889,7 +1917,8 @@ function Studio() {
               if (!t) return;
               const i = viewItems.findIndex((x) => x.key === item.key);
               const neighbour = viewItems[i + 1] || viewItems[i - 1];
-              deleteTile(t, () => setViewKey(neighbour ? neighbour.key : null));
+              // Not when it was closed, or moved on from, before the answer.
+              deleteTile(t, () => setViewKey((cur) => (cur !== item.key ? cur : neighbour ? neighbour.key : null)));
             },
             onToggleRef: toggleRef,
             isRef: (id) => selectedRefs.includes(id),
@@ -2059,7 +2088,8 @@ function Studio() {
         selectedRefs={selectedRefs}
         selectedAssets={selectedAssets}
         load={load}
-        folder={folders?.folders.find((f) => f.id === folderId) || null}
+        // Its name may not be loaded yet; new work goes there all the same.
+        folder={folderId === null ? null : { id: folderId, name: folders?.folders.find((f) => f.id === folderId)?.name ?? "the open folder" }}
         onCreated={(j) => addCreated(batchPlaceholders(j))}
         onSheetCreated={(res, avatarId) => {
           addCreated(res.jobs);
@@ -2667,7 +2697,7 @@ function PromptBar({
   selectedAssets: Asset[];
   load: PromptLoad | null;
   /** The open folder: new work goes in it. */
-  folder: StudioFolder | null;
+  folder: Pick<StudioFolder, "id" | "name"> | null;
   onCreated: (j: StudioJob) => void;
   onSheetCreated: (res: { batch_ids: number[]; jobs: StudioJob[] }, avatarId: number) => void;
   onAddRefs: (assetIds: number[]) => void;
