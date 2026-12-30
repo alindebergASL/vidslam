@@ -426,7 +426,7 @@ def list_jobs(
     if before_id is not None:
         query = query.filter(Job.id < before_id)
     first = _id_list(top, "top") if top else []
-    if len(first) >= limit:  # a page of only these has no last one to go on from
+    if after_id is None and len(first) >= limit:  # a page of only these has no last one to go on from
         raise HTTPException(422, "top must have fewer ids than limit")
     rows = [] if after_id is not None or not first else (
         query.filter(Job.id.in_(first)).order_by(Job.id.desc()).limit(limit).all())

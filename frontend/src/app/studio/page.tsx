@@ -612,7 +612,16 @@ function Studio() {
   // A link to one result (also one followed while this page is open): open it.
   useEffect(() => {
     if (linked > 0) {
-      setView("all");
+      // As when the page opens with one: from everything, and the place that is remembered stays.
+      kept.current = { here: JSON.stringify(START), q: "" };
+      setView(START.view);
+      setCastKind(START.castKind);
+      setFavorites(START.favorites);
+      setOwnerFilter(START.owner);
+      setPlace(START.place);
+      setSearch("");
+      setQ("");
+      setSort("newest");
       api
         .getStudioJob(linked)
         .then(async (j) => {
@@ -971,18 +980,21 @@ function Studio() {
       byDay(jobTiles, (t) => t.job?.created_at, new Date(today)).map((g) => ({ key: `day-${g.day}`, title: g.day, items: g.items }))
     );
   }, [jobTiles, groupBy, sort, avatars, ingredients, folders, today]);
-  // One with a name of its own stands in front of the versions it was made with.
+  // One with a name of its own stands in front of the versions it was made with (by name, where its name goes).
   const sections = useMemo(
     () =>
       grouped.map((g) => ({
         ...g,
-        items: namedFirst(
-          g.items,
-          (t) => stackKey(t.job && { ...t.job, name: "" }, t.job ? jobFor(t.job) : ""),
-          (t) => Boolean(t.job?.name)
-        ),
+        items:
+          sort === "name"
+            ? g.items
+            : namedFirst(
+                g.items,
+                (t) => stackKey(t.job && { ...t.job, name: "" }, t.job ? jobFor(t.job) : ""),
+                (t) => Boolean(t.job?.name)
+              ),
       })),
-    [grouped]
+    [grouped, sort]
   );
   // The viewer steps through the results in the order they are shown.
   const viewItems = useMemo(

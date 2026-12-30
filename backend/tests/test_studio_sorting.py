@@ -62,7 +62,8 @@ def test_what_was_just_made_comes_first_when_it_belongs_there(auth_client):
     a, b, c, d = _make([{"prompt": "a"}, {"prompt": "b"}, {"prompt": "c"}, {"prompt": "d", "output_kind": "video_clip"}])
     assert _ids(auth_client, sort="oldest", top=f"{b},{c}") == [c, b, a, d]
     assert _ids(auth_client, sort="oldest", top=f"{b},{c}", limit=3) == [c, b, a]
-    # Not again on a later page.
+    # Not again on a later page, however short that one is.
+    assert _ids(auth_client, sort="oldest", top=f"{b},{c}", after_id=a, limit=1) == [d]
     assert _ids(auth_client, sort="oldest", top=f"{b},{c}", after_id=a) == [d]
     # Only what the filters let through.
     assert _ids(auth_client, sort="oldest", top=str(d), output_kind="image") == [a, b, c]
