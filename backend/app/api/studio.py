@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal, Optional
 
@@ -333,14 +333,16 @@ def _id_list(text: str, what: str) -> list[int]:
 def _in_order(db: Session, query, sort: str, after_id: Optional[int]):
     """`query` in the order asked for, from the one after `after_id` (which
     may have been deleted since: its row stays). By name: what a tile says,
-    its name or else its words; the ones with neither last. Those that say
-    the same stay together, newest first."""
+    its name or else its words or an uploaded video's file name; the ones
+    with none of these last. Those that say the same stay together, newest
+    first."""
     Job = models.AssetGenerationJob
     if sort == "newest":
         return (query if after_id is None else query.filter(Job.id < after_id)).order_by(Job.id.desc())
     if sort == "oldest":
         return (query if after_id is None else query.filter(Job.id > after_id)).order_by(Job.id)
-    says = func.lower(func.trim(case((Job.name != "", Job.name), else_=Job.prompt)))
+    says = func.lower(func.trim(case((Job.name != "", Job.name), (Job.prompt != "", Job.prompt),
+                                     else_=func.coalesce(Job.options_json["upload"].as_string(), ""))))
     silent = case((says == "", 1), else_=0)
     if after_id is not None:
         last = db.query(silent, says).filter(Job.id == after_id).first()
@@ -424,6 +426,8 @@ def list_jobs(
     if before_id is not None:
         query = query.filter(Job.id < before_id)
     first = _id_list(top, "top") if top else []
+    if len(first) >= limit:  # a page of only these has no last one to go on from
+        raise HTTPException(422, "top must have fewer ids than limit")
     rows = [] if after_id is not None or not first else (
         query.filter(Job.id.in_(first)).order_by(Job.id.desc()).limit(limit).all())
     if first:
@@ -788,7 +792,7 @@ def purge_bin(db: Session, now: Optional[datetime] = None) -> int:
     shows stays while it does, and its days only run after that; so does
     one that has a star or a name. As with Delete, something that was made
     from a deleted picture can't be run again."""
-    studio_bin.restart(db, studio_bin.in_use(db), now)
+    studio_bin.restart(db, sorted({*studio_bin.in_use(db), *studio_bin.picked(db)}), now)
     db.commit()
     return _delete_batches(db, lambda: studio_bin.due(db, now, _PURGE_BATCH))[0]
 
@@ -809,13 +813,16 @@ def _delete_batches(db: Session, following: Callable[[], list[models.AssetGenera
 
 
 @router.post("/bin/empty", response_model=StudioEmptyBinOut)
-def empty_bin(db: Session = Depends(get_db)) -> StudioEmptyBinOut:
+def empty_bin(until: Optional[datetime] = None, db: Session = Depends(get_db)) -> StudioEmptyBinOut:
     """Delete everything in the bin now, the starred and named included. What
     a storyboard shot starts from or a story shows stays. What goes in while
-    this runs stays too."""
+    this runs stays too: a big bin takes several requests, and `until` from
+    the first answer goes with the others."""
     now = datetime.utcnow()
+    if until is not None:
+        now = min(now, until.astimezone(timezone.utc).replace(tzinfo=None) if until.tzinfo else until)
     deleted, more = _delete_batches(db, lambda: studio_bin.put_in_by(db, now, _PURGE_BATCH))
-    return StudioEmptyBinOut(deleted=deleted, in_use=len(studio_bin.in_use(db)), more=more)
+    return StudioEmptyBinOut(deleted=deleted, in_use=len(studio_bin.in_use(db)), more=more, until=now)
 
 
 @router.post("/jobs/bulk-assign", response_model=StudioBulkAssignOut)

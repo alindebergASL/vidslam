@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Iterable, Optional
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -51,6 +52,13 @@ def in_use(db: Session) -> list[int]:
     binned = {i for (i,) in db.query(Job.id).filter(Job.binned_at.is_not(None), Job.status != STUDIO_DELETED)}
     shots = {i for (i,) in db.query(Shot.first_frame_job_id).filter(Shot.first_frame_job_id.is_not(None))}
     return sorted(binned & (shots | _story_pictures(db)))
+
+
+def picked(db: Session) -> list[int]:
+    """What is in the bin with a star or a name."""
+    Job = models.AssetGenerationJob
+    return [i for (i,) in db.query(Job.id).filter(Job.binned_at.is_not(None), Job.status != STUDIO_DELETED,
+                                                  or_(Job.favorite.is_(True), Job.name != "")).order_by(Job.id)]
 
 
 def _free(db: Session, limit: int, *which) -> list[models.AssetGenerationJob]:

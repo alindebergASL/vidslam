@@ -338,7 +338,12 @@ def test_emptying_the_bin_by_hand(auth_client, monkeypatch):
         db.commit()
     monkeypatch.setattr(studio, "_PURGE_BATCH", 2)
     monkeypatch.setattr(studio, "_PURGE_MOST", 2)
-    empty = lambda: auth_client.post("/api/studio/bin/empty").json()  # noqa: E731
+
+    def empty() -> dict:
+        r = auth_client.post("/api/studio/bin/empty").json()
+        r.pop("until")
+        return r
+
     assert empty() == {"deleted": 2, "in_use": 1, "more": True}
     assert empty()["deleted"] == 2
     assert empty() == {"deleted": 0, "in_use": 1, "more": False}
@@ -353,6 +358,39 @@ def test_emptying_the_bin_leaves_what_goes_in_meanwhile(auth_client):
     _set_binned([b], datetime.utcnow() + timedelta(minutes=5))
     assert auth_client.post("/api/studio/bin/empty").json()["deleted"] == 1
     assert _ids(auth_client, binned=True) == [b]
+
+
+def test_a_big_bin_is_emptied_up_to_when_it_was_asked(auth_client, monkeypatch):
+    from app.api import studio
+
+    monkeypatch.setattr(studio, "_PURGE_BATCH", 1)
+    monkeypatch.setattr(studio, "_PURGE_MOST", 1)
+    aid = _avatar(auth_client)
+    a, b, late = (_picture(auth_client, aid)["id"] for _ in range(3))
+    _bin(auth_client, [a, b])
+    first = auth_client.post("/api/studio/bin/empty").json()
+    assert (first["deleted"], first["more"]) == (1, True)
+    _bin(auth_client, [late])  # Delete on another device, before the next request
+    again = lambda until: auth_client.post("/api/studio/bin/empty", params={"until": until}).json()  # noqa: E731
+    second = again(first["until"])
+    assert (second["deleted"], second["until"]) == (1, first["until"])
+    assert again(first["until"] + "Z")["deleted"] == 0
+    assert _ids(auth_client, binned=True) == [late]
+    # A time to come doesn't reach further than now.
+    assert again("2999-01-01T00:00:00")["until"] < "2999"
+
+
+def test_the_days_run_from_when_the_star_or_name_came_off(auth_client):
+    aid = _avatar(auth_client)
+    star, named = (_picture(auth_client, aid)["id"] for _ in range(2))
+    auth_client.patch(f"{JOBS}/{star}", json={"favorite": True})
+    auth_client.patch(f"{JOBS}/{named}", json={"name": "Final"})
+    auth_client.post(f"{JOBS}/bulk-bin", json={"ids": [star, named], "binned": True, "chosen": True})
+    assert _purge(40) == 0
+    auth_client.patch(f"{JOBS}/{star}", json={"favorite": False})
+    auth_client.patch(f"{JOBS}/{named}", json={"name": ""})
+    assert _purge(41) == _purge(69) == 0  # not the night after
+    assert _purge(71) == 2
 
 
 def test_emptying_the_bin_needs_a_sign_in(client):

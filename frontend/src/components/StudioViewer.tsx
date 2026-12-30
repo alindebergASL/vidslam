@@ -80,6 +80,9 @@ export function mayBeTransparent(item: { job?: StudioJob; asset?: Asset }): bool
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), video[controls], [tabindex]:not([tabindex="-1"])';
 
+/** Where the messages are shown, on top of the viewer. */
+const toastBox = () => document.querySelector<HTMLElement>("[data-toasts]");
+
 /** The file name (without extension) and the extension a download gets;
  *  "" = take it from the file's type once fetched. */
 export function downloadName(item: ViewerItem): { base: string; ext: string } {
@@ -214,7 +217,7 @@ export function StudioViewer({
   }, [item, onClose]);
 
   // Keyboard: Escape closes, arrows step (unless a control has them), Tab
-  // stays inside; the page behind doesn't scroll; focus returns on close.
+  // stays inside (and in the messages on top: Delete's Undo is there); the page behind doesn't scroll; focus returns on close.
   const navRef = useRef({ prev, next, onClose, onNavigate });
   navRef.current = { prev, next, onClose, onNavigate };
   useEffect(() => {
@@ -243,17 +246,17 @@ export function StudioViewer({
       }
       const box = boxRef.current;
       if (e.key !== "Tab" || !box) return;
-      const list = Array.from(box.querySelectorAll<HTMLElement>(FOCUSABLE));
-      if (list.length === 0) return;
-      const first = list[0];
-      const last = list[list.length - 1];
-      if (e.shiftKey && (document.activeElement === first || !box.contains(document.activeElement))) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && (document.activeElement === last || !box.contains(document.activeElement))) {
-        e.preventDefault();
-        first.focus();
-      }
+      const lists = [box, toastBox()]
+        .map((el) => Array.from(el?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []))
+        .filter((l) => l.length > 0);
+      if (lists.length === 0) return;
+      const step = e.shiftKey ? -1 : 1;
+      const at = lists.findIndex((l) => l.includes(document.activeElement as HTMLElement));
+      // At the end of one, on to the other (or around); in between the browser does it.
+      if (at >= 0 && document.activeElement !== lists[at].at(e.shiftKey ? 0 : -1)) return;
+      const to = at < 0 ? (e.shiftKey ? lists.length - 1 : 0) : (at + step + lists.length) % lists.length;
+      e.preventDefault();
+      lists[to].at(e.shiftKey ? -1 : 0)!.focus();
     };
     window.addEventListener("keydown", onKey);
     return () => {
@@ -271,7 +274,8 @@ export function StudioViewer({
   // saved, Delete): keep focus inside the viewer.
   useEffect(() => {
     const box = boxRef.current;
-    if (box && !box.contains(document.activeElement)) closeRef.current?.focus();
+    const at = document.activeElement;
+    if (box && !box.contains(at) && !toastBox()?.contains(at)) closeRef.current?.focus();
   });
 
   // Clips start playing; where sound isn't allowed without a tap (iPhone),

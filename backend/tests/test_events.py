@@ -136,7 +136,10 @@ def test_studio_events(auth_client):
         "owner_kind": "avatar", "owner_id": aid, "prompt": "a portrait", "variations": 2})
     assert r.status_code == 202
     evs = _events(kind="studio_job")
-    assert [(e.status, e.title, e.url) for e in evs] == [("completed", "Studio: picture ready", "/studio")] * 2
+    # Its link opens that picture: Studio itself opens where it was left, maybe on something else.
+    assert [(e.status, e.title, e.url) for e in evs] == [
+        ("completed", "Studio: picture ready", f"/studio?job={e.entity_id}") for e in evs]
+    assert len(evs) == 2
     assert {e.entity_id for e in evs} == set(r.json()["batch_ids"])
 
 

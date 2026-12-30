@@ -70,6 +70,13 @@ def test_what_was_just_made_comes_first_when_it_belongs_there(auth_client):
     assert _ids(auth_client, sort="name", top=f"{b},{c}") == [b, a, d]
 
 
-@pytest.mark.parametrize("bad", [{"sort": "price"}, {"top": "a"}, {"top": ",".join(map(str, range(201)))}])
+def test_an_uploaded_video_is_under_its_file_name(auth_client):
+    z, up, none = _make([{"prompt": "Zebra"}, {"prompt": "", "operation": "upload_video", "options_json": {"upload": "beach.mov"}},
+                         {"prompt": "", "options_json": {"other": 1}}])
+    assert _pages(auth_client, 1, sort="name") == [up, z, none]
+
+
+@pytest.mark.parametrize("bad", [{"sort": "price"}, {"top": "a"}, {"top": ",".join(map(str, range(201)))},
+                                 {"top": "1,2", "limit": 2}])
 def test_bad_questions_are_refused(auth_client, bad):
     assert auth_client.get(JOBS, params=bad).status_code == 422

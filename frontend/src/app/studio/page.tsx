@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
 import { Dropzone } from "@/components/Dropzone";
@@ -194,10 +194,6 @@ const LIST_MAX = 200;
 /** How many of the results made in this visit stay on top when the order isn't newest first. */
 const TOP_MAX = 20;
 
-/** The result a link opens (?job=12), 0 = none. */
-function linkedJob(): number {
-  return Number(new URLSearchParams(window.location.search).get("job")) || 0;
-}
 
 export default function StudioPage() {
   return (
@@ -226,9 +222,11 @@ type Tile = {
 
 function Studio() {
   const router = useRouter();
-  // Back where they were last time on this device; a link to one result starts from everything.
+  // The result a link opens (?job=12, from Cast or a notification), 0 = none.
+  const linked = Number(useSearchParams()?.get("job")) || 0;
+  // Back where they were last time on this device; a link starts from everything, newest first.
   // (AuthGate shows this page in the browser only, so the first render can read it.)
-  const [spot] = useState(() => (linkedJob() ? START : readSpot(recall("studio.place"))));
+  const [spot] = useState(() => (linked ? START : readSpot(recall("studio.place"))));
   const [view, setView] = useState<StudioView>(spot.view);
   const [castKind, setCastKind] = useState<CastKind>(spot.castKind);
   const showResults = view !== "cast";
@@ -248,7 +246,7 @@ function Studio() {
   // "Use in project…": the finished clip being placed in a shot.
   const [placing, setPlacing] = useState<StudioJob | null>(null);
   // Library: search, chips, owner filter and paging.
-  const [search, setSearch] = useState(() => (linkedJob() ? "" : recall("studio.search", true) || ""));
+  const [search, setSearch] = useState(() => (linked ? "" : recall("studio.search", true) || ""));
   const [q, setQ] = useState(() => search.trim());
   const [favorites, setFavorites] = useState(spot.favorites);
   const [ownerFilter, setOwnerFilter] = useState(spot.owner);
@@ -261,20 +259,21 @@ function Studio() {
   // How the results are laid out; kept on this device.
   const [tileSize, setTileSize] = useState<TileSize>("large");
   const [groupBy, setGroupBy] = useState<GroupBy>("day");
-  const [sort, setSort] = useState<SortBy>(() => remembered<SortBy>("studio.sort", SORTS.map((s) => s.id), "newest"));
+  const [sort, setSort] = useState<SortBy>(() =>
+    linked ? "newest" : remembered<SortBy>("studio.sort", SORTS.map((s) => s.id), "newest")
+  );
   useEffect(() => {
     setTileSize(remembered<TileSize>("studio.tiles", ["large", "small"], "large"));
     setGroupBy(remembered<GroupBy>("studio.group", GROUPS.map((g) => g.id), "day"));
   }, []);
-  const settled = useRef(false);
+  // Only what changed since it was opened: a link leaves the place as it was.
+  const here = JSON.stringify({ view, castKind, favorites, owner: ownerFilter, place });
+  const kept = useRef({ here, q });
   useEffect(() => {
-    // Not until something changes: opening a link leaves the place as it was.
-    if (settled.current) {
-      remember("studio.place", JSON.stringify({ view, castKind, favorites, owner: ownerFilter, place }));
-      remember("studio.search", q, true);
-    }
-    settled.current = true;
-  }, [view, castKind, favorites, ownerFilter, place, q]);
+    if (here !== kept.current.here) remember("studio.place", here);
+    if (q !== kept.current.q) remember("studio.search", q, true);
+    kept.current = { here, q };
+  }, [here, q]);
   // The header's height, for what sticks below it (the select bar).
   const headRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -418,17 +417,32 @@ function Studio() {
   // original opened from "from #12", or a ?job= link) is older than the
   // loaded pages and would skip the rest.
   const lastListed = useRef<number | null>(null);
-  // In another order what was made in this visit would land far down, or on a
-  // page that isn't loaded: it stays on top until the filters or the order change.
+  // In another order what is new since the list was opened (made here, or a
+  // join the server started) would land far down, or on a page that isn't
+  // loaded: it stays on top until the filters or the order change.
   const madeHere = useRef<number[]>([]);
+  const onTop = (ids: number[]) => {
+    madeHere.current = Array.from(new Set([...ids, ...madeHere.current])).slice(0, TOP_MAX);
+  };
+  const newestThen = useRef<number | null>(null); // the newest one when it was opened
   const inOrder = (after: number | undefined): StudioJobsQuery =>
     sortRef.current === "newest"
       ? { before_id: after }
       : { sort: sortRef.current, after_id: after, top: madeHere.current.join() };
-  const loadJobs = async (fresh = false) => {
+  const listing = useRef<Promise<void>>(Promise.resolve());
+  const loadJobs = (fresh = false) => (listing.current = listJobs(fresh));
+  const listJobs = async (fresh: boolean) => {
     const seq = ++listSeq.current;
     if (fresh) madeHere.current = [];
     if (sortRef.current !== "newest") {
+      const opening = fresh || newestThen.current === null;
+      const recent = api.listStudioJobs({ ...queryRef.current, limit: opening ? 1 : TOP_MAX });
+      recent.catch(() => undefined); // awaited below, unless the list fails first
+      if (!opening) {
+        const ids = (await recent).map((j) => j.id);
+        if (seq !== listSeq.current) return;
+        onTop(ids.filter((id) => id > newestThen.current!));
+      }
       // As many as are loaded, in as many requests as that takes.
       const want = fresh ? PAGE_SIZE : Math.max(PAGE_SIZE, jobsRef.current.length);
       const listed: StudioJob[] = [];
@@ -439,6 +453,11 @@ function Studio() {
         if (seq !== listSeq.current) return;
         listed.push(...page.map(newest));
         left = page.length === limit;
+      }
+      if (opening) {
+        const [first] = await recent;
+        if (seq !== listSeq.current) return;
+        newestThen.current = first?.id ?? 0;
       }
       lastListed.current = listed.length > 0 ? listed[listed.length - 1].id : null;
       setJobs(listed);
@@ -578,7 +597,7 @@ function Studio() {
   };
 
   useEffect(() => {
-    const listed = reload();
+    reload();
     api
       .imageModels()
       .then((ms) => setImageModels(ms.map(withKnownPrice)))
@@ -588,13 +607,16 @@ function Studio() {
       })
       .finally(() => setImageModelsLoaded(true));
     api.videoModels().then((ms) => setVideoModels(ms.map(withKnownPrice))).catch(() => setVideoModels([]));
-    // Cast → "Open in Studio" lands here with ?job=<id>: open that result.
-    const linked = linkedJob();
+  }, []);
+
+  // A link to one result (also one followed while this page is open): open it.
+  useEffect(() => {
     if (linked > 0) {
+      setView("all");
       api
         .getStudioJob(linked)
         .then(async (j) => {
-          await listed.catch(() => undefined); // the first list would replace it
+          await listing.current.catch(() => undefined); // the list would replace it
           setJobs((cur) => (cur.some((x) => x.id === j.id) ? cur : [j, ...cur]));
           if (!TERMINAL.includes(j.status)) setPendingJobIds((cur) => Array.from(new Set([...cur, j.id])));
           // A finished one opens in the viewer; a running one is the newest tile at the top.
@@ -602,7 +624,7 @@ function Studio() {
         })
         .catch(() => toast.info("That result was deleted"));
     }
-  }, []);
+  }, [linked]);
 
   // Debounce the search box.
   useEffect(() => {
@@ -682,7 +704,7 @@ function Studio() {
           ? "It isn't shown here: this is the bin. It's under Everything."
           : "It isn't shown here: Unsorted is for work that is for nobody yet. It's under Everything."
       );
-    madeHere.current = [...ids, ...madeHere.current].slice(0, TOP_MAX);
+    onTop(ids);
     setJobs((prev) => [...here, ...prev.filter((p) => !ids.includes(p.id))]);
     setPendingJobIds((prev) => Array.from(new Set([...prev, ...ids])));
   };
@@ -1081,12 +1103,12 @@ function Studio() {
   // they are put aside for. `chosen`: Delete was pressed on these themselves.
   // `before` runs before they leave the page (the viewer moves on while the
   // one it shows still exists). `quiet`: say nothing when none moved. Answers
-  // which ones moved, null = it failed.
+  // which ones moved and what stopped it halfway (`failed`), null = it failed.
   const bin = async (
     ids: number[],
     binned: boolean,
     { before, quiet, ...how }: { keep?: number; chosen?: boolean; before?: () => void; quiet?: boolean } = {}
-  ): Promise<number[] | null> => {
+  ): Promise<{ moved: number[]; failed: unknown } | null> => {
     try {
       const { moved, failed } = await api.bulkBinStudioJobs(ids, binned, how);
       if (moved.length > 0) before?.();
@@ -1103,7 +1125,7 @@ function Studio() {
       if (failed) toast.error(errorText(failed, "Some couldn't be moved"), { action });
       else if (moved.length === 0) quiet || toast.info("Nothing was moved");
       else toast.success(binned ? `Put ${what} in the bin` : `Put ${what} back`, { action });
-      return moved;
+      return { moved, failed };
     } catch (e) {
       toast.error(errorText(e, binned ? "Couldn't put them in the bin" : "Couldn't put them back"));
       return null;
@@ -1123,7 +1145,8 @@ function Studio() {
     }
   };
   const unbin = async (ids: number[], binned: boolean) => {
-    await bin(ids, binned);
+    // Undo of "Put back" also puts the starred and named ones in again.
+    await bin(ids, binned, { chosen: binned || undefined });
     await Promise.all([loadJobs(), refreshFolders()]).catch(() => undefined);
   };
   const unbinRef = useRef(unbin);
@@ -1243,9 +1266,13 @@ function Studio() {
       let ids = inBin;
       if (rest.length > 0) {
         // One that finished in the meantime goes in the bin like the others.
-        const moved = await bin(rest, true, { chosen: true, quiet: n > 0 });
-        if (moved === null) return;
-        ids = [...inBin, ...running.filter((id) => !moved.includes(id))];
+        const res = await bin(rest, true, { chosen: true, quiet: n > 0 });
+        // Halfway: the rest stay selected, to try again.
+        if (!res || res.failed) return;
+        const left = running.filter((id) => !res.moved.includes(id));
+        ids = [...inBin, ...left];
+        // Some were deleted elsewhere: their tiles go too.
+        if (res.moved.length + left.length < rest.length) await loadJobs().catch(() => undefined);
       }
       if (ids.length === 0) {
         setChecked([]);
@@ -1277,8 +1304,8 @@ function Studio() {
       // double click would delete that too.
       if (deleting.current) return;
       deleting.current = true;
-      const moved = await bin([t.job.id], true, { chosen: true, before: onDeleted });
-      if (!moved?.length) await loadJobs().catch(() => undefined); // e.g. deleted elsewhere
+      const res = await bin([t.job.id], true, { chosen: true, before: onDeleted });
+      if (!res?.moved.length) await loadJobs().catch(() => undefined); // e.g. deleted elsewhere
       setTimeout(() => (deleting.current = false), 600);
       return;
     }

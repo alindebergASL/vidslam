@@ -696,7 +696,8 @@ class StudioBulkBinOut(BaseModel):
 class StudioEmptyBinOut(BaseModel):
     deleted: int
     in_use: int  # stay: a storyboard shot starts from it or a story shows it
-    more: bool  # there are more to delete: ask again
+    more: bool  # there are more to delete: ask again, with `until`
+    until: datetime  # what went in later stays
 
 
 class StudioMoved(BaseModel):
