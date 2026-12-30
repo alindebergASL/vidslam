@@ -676,17 +676,35 @@ class StudioBulkMove(StudioBulkIds):
 class StudioBulkBin(StudioBulkIds):
     binned: bool  # false = put back
     keep: Optional[int] = None  # the version kept when the others go in: never one of `ids`
+    # Delete was pressed on these themselves: the starred and named go in too.
+    chosen: bool = False
 
     @model_validator(mode="after")
     def _kept(self) -> "StudioBulkBin":
         if self.keep is not None and (not self.binned or self.keep in self.ids):
             raise ValueError("keep is the one that doesn't go in the bin")
+        if self.chosen and (not self.binned or self.keep is not None):
+            raise ValueError("chosen is for what goes in the bin on its own")
         return self
 
 
 class StudioBulkBinOut(BaseModel):
     changed: list[int]  # what this request moved, for Undo
-    missing: list[int]  # deleted, still being made, starred, named, or there already
+    missing: list[int]  # deleted, still being made, starred or named (unless `chosen`), or there already
+
+
+class StudioBinOut(BaseModel):
+    """What emptying the bin now would mean, to ask before it."""
+    count: int  # what is in it
+    in_use: int  # of those, stay: a storyboard shot starts from it or a story shows it
+    picked: int  # of those that would go, have a star or a name
+    until: datetime  # now: what goes in later isn't in these numbers
+
+
+class StudioEmptyBinOut(BaseModel):
+    deleted: int
+    in_use: int
+    more: bool  # there are more to delete: ask again
 
 
 class StudioMoved(BaseModel):

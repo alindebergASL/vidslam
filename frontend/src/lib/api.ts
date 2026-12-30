@@ -777,7 +777,15 @@ export type StudioJobsQuery = {
   limit?: number;
   /** Only jobs with a smaller id (the next page). */
   before_id?: number;
+  /** Default newest. By name: a result's name, or else its words. */
+  sort?: StudioSort;
+  /** The last result of the page before, in the same order. */
+  after_id?: number;
+  /** Comma-separated ids (max 200) to list before the others, on the first page. */
+  top?: string;
 };
+
+export type StudioSort = "newest" | "oldest" | "name";
 
 export type StudioBulkSaveResult = {
   saved: Asset[];
@@ -3019,15 +3027,30 @@ export const api = {
       return r.moved;
     }),
   /** Put finished results in the bin, or (false) back. Answers the ids it changed. As bulkMoveStudioJobs.
-   *  `keep`: the version they are put aside for; nothing moves when it was deleted. */
-  bulkBinStudioJobs: (ids: number[], binned: boolean, keep?: number) =>
+   *  `keep`: the version they are put aside for; nothing moves when it was deleted. `chosen`: Delete was
+   *  pressed on these themselves, so the starred and named ones go in too. */
+  bulkBinStudioJobs: (ids: number[], binned: boolean, { keep, chosen }: { keep?: number; chosen?: boolean } = {}) =>
     inParts(ids, async (part) => {
       const r = await req<{ changed: number[] }>("/api/studio/jobs/bulk-bin", {
         method: "POST",
-        body: JSON.stringify({ ids: part, binned, keep }),
+        body: JSON.stringify({ ids: part, binned, keep, chosen }),
       });
       return r.changed;
     }),
+  /** What is in the bin now: `in_use` stay (a storyboard or a story uses them), `picked` of the others have a star or a name. */
+  studioBin: () => req<{ count: number; in_use: number; picked: number; until: string }>("/api/studio/bin"),
+  /** Delete for good what went in the bin up to `until` (from `studioBin`), but for what a storyboard or a story uses. */
+  emptyStudioBin: async (until: string) => {
+    let deleted = 0;
+    for (;;) {
+      const r = await req<{ deleted: number; in_use: number; more: boolean }>(
+        `/api/studio/bin/empty?until=${encodeURIComponent(until)}`,
+        { method: "POST" }
+      );
+      deleted += r.deleted;
+      if (!r.more) return { deleted, in_use: r.in_use };
+    }
+  },
   /** Keep results with a character or scene ("none", 0 = with nobody): only a label. As bulkMoveStudioJobs. */
   bulkAssignStudioJobs: (ids: number[], to: { kind: StudioOwnerKind; id: number }) =>
     inParts(ids, async (part) => {

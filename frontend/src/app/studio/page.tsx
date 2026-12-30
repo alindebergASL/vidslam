@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import clsx from "clsx";
 import { AuthGate } from "@/components/AuthGate";
 import { Dropzone } from "@/components/Dropzone";
@@ -35,7 +35,7 @@ import {
   ownerName,
   parseOwner,
 } from "@/components/StudioOwner";
-import { FolderBar, MoveDialog, useStudioFolders, type StudioPlace } from "@/components/StudioFolders";
+import { FolderBar, MoveDialog, useStudioFolders } from "@/components/StudioFolders";
 import { changeModels, ChangePictureDialog } from "@/components/ChangePicture";
 import { NameDialog } from "@/components/StudioName";
 import { ContinueClipDialog, clipPriceText, soundPriced } from "@/components/ContinueClipDialog";
@@ -80,13 +80,18 @@ import {
   byName,
   GROUPS,
   namedFirst,
+  ownKeys,
+  recall,
   remember,
   remembered,
+  SORTS,
   stackKey,
   stacks,
   type GroupBy,
+  type SortBy,
   type TileSize,
 } from "@/lib/studioLayout";
+import { readSpot, START, type CastKind, type StudioPlace, type StudioView } from "@/lib/studioPlace";
 import { usePoll } from "@/lib/usePoll";
 import { useActivity, useEvents } from "@/components/NotificationsProvider";
 
@@ -169,17 +174,13 @@ function forWhom(job: StudioJob, avatars: Avatar[], ingredients: Ingredient[]): 
 }
 
 /** What the page lists: Studio results (all, or one kind; filtered on the server), or the pictures in Cast. */
-type View = "all" | "images" | "clips" | "failed" | "cast";
-
-const VIEWS: { id: View; label: string }[] = [
+const VIEWS: { id: StudioView; label: string }[] = [
   { id: "all", label: "All" },
   { id: "images", label: "Images" },
   { id: "clips", label: "Clips" },
   { id: "failed", label: "Failed" },
   { id: "cast", label: "Cast pictures" },
 ];
-
-type CastKind = "all" | "characters" | "scenes" | "uploads";
 
 const CAST_KINDS: { id: CastKind; label: string }[] = [
   { id: "all", label: "Everyone" },
@@ -190,6 +191,9 @@ const CAST_KINDS: { id: CastKind; label: string }[] = [
 
 const PAGE_SIZE = 50;
 const LIST_MAX = 200;
+/** How many of the results made in this visit stay on top when the order isn't newest first. */
+const TOP_MAX = 20;
+
 
 export default function StudioPage() {
   return (
@@ -218,8 +222,13 @@ type Tile = {
 
 function Studio() {
   const router = useRouter();
-  const [view, setView] = useState<View>("all");
-  const [castKind, setCastKind] = useState<CastKind>("all");
+  // The result a link opens (?job=12, from Cast or a notification), 0 = none.
+  const linked = Number(useSearchParams()?.get("job")) || 0;
+  // Back where they were last time on this device; a link starts from everything, newest first.
+  // (AuthGate shows this page in the browser only, so the first render can read it.)
+  const [spot] = useState(() => (linked ? START : readSpot(recall("studio.place"))));
+  const [view, setView] = useState<StudioView>(spot.view);
+  const [castKind, setCastKind] = useState<CastKind>(spot.castKind);
   const showResults = view !== "cast";
   const [avatars, setAvatars] = useState<Avatar[]>([]);
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
@@ -237,12 +246,12 @@ function Studio() {
   // "Use in project…": the finished clip being placed in a shot.
   const [placing, setPlacing] = useState<StudioJob | null>(null);
   // Library: search, chips, owner filter and paging.
-  const [search, setSearch] = useState("");
-  const [q, setQ] = useState("");
-  const [favorites, setFavorites] = useState(false);
-  const [ownerFilter, setOwnerFilter] = useState("");
+  const [search, setSearch] = useState(() => (linked ? "" : recall("studio.search", true) || ""));
+  const [q, setQ] = useState(() => search.trim());
+  const [favorites, setFavorites] = useState(spot.favorites);
+  const [ownerFilter, setOwnerFilter] = useState(spot.owner);
   // The open folder: new work goes in it.
-  const [place, setPlace] = useState<StudioPlace>("all");
+  const [place, setPlace] = useState<StudioPlace>(spot.place);
   const folderId = typeof place === "number" ? place : null;
   const [moving, setMoving] = useState<number[] | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -250,10 +259,21 @@ function Studio() {
   // How the results are laid out; kept on this device.
   const [tileSize, setTileSize] = useState<TileSize>("large");
   const [groupBy, setGroupBy] = useState<GroupBy>("day");
+  const [sort, setSort] = useState<SortBy>(() =>
+    linked ? "newest" : remembered<SortBy>("studio.sort", SORTS.map((s) => s.id), "newest")
+  );
   useEffect(() => {
     setTileSize(remembered<TileSize>("studio.tiles", ["large", "small"], "large"));
     setGroupBy(remembered<GroupBy>("studio.group", GROUPS.map((g) => g.id), "day"));
   }, []);
+  // Only what changed since it was opened: a link leaves the place as it was.
+  const here = JSON.stringify({ view, castKind, favorites, owner: ownerFilter, place });
+  const kept = useRef({ here, q });
+  useEffect(() => {
+    if (here !== kept.current.here) remember("studio.place", here);
+    if (q !== kept.current.q) remember("studio.search", q, true);
+    kept.current = { here, q };
+  }, [here, q]);
   // The header's height, for what sticks below it (the select bar).
   const headRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -356,6 +376,8 @@ function Studio() {
   const filtersActive = Object.keys(query).length > 0;
   const queryRef = useRef(query);
   queryRef.current = query;
+  const sortRef = useRef(sort);
+  sortRef.current = sort;
   // Only the newest list request may write the list (typing fires several).
   const listSeq = useRef(0);
 
@@ -366,6 +388,11 @@ function Studio() {
   useEffect(() => {
     if (folders && folderId !== null && !folders.folders.some((f) => f.id === folderId)) setPlace("all");
   }, [folders, folderId]);
+  // Who the filter is for was deleted from Cast (elsewhere, or since the last visit).
+  const [castLoaded, setCastLoaded] = useState(false);
+  useEffect(() => {
+    if (castLoaded && ownerFilter && ownerFilter !== NOBODY && ownerName(ownerFilter, avatars, ingredients) === null) setOwnerFilter("");
+  }, [castLoaded, ownerFilter, avatars, ingredients]);
 
   const jobsRef = useRef(jobs);
   jobsRef.current = jobs;
@@ -385,15 +412,69 @@ function Studio() {
   // fresh: the first page (new filters). Otherwise (a reload after an
   // action) as many as are loaded, so "Load more" pages don't disappear
   // under the viewer or the user's scroll position.
-  // "Load more" pages on from the oldest result the list itself loaded. A
-  // job fetched on its own (an original opened from "from #12", or a
-  // ?job= link) is older than the loaded pages and would skip the rest.
-  const oldestListed = useRef<number | null>(null);
-  const loadJobs = async (fresh = false) => {
+  // "Load more" pages on from the last result the list itself loaded (the
+  // oldest, when the newest come first). A job fetched on its own (an
+  // original opened from "from #12", or a ?job= link) is older than the
+  // loaded pages and would skip the rest.
+  const lastListed = useRef<number | null>(null);
+  // In another order what is new since the list was opened (made here, or a
+  // join the server started) would land far down, or on a page that isn't
+  // loaded: it stays on top until the filters or the order change.
+  const madeHere = useRef<number[]>([]);
+  const onTop = (ids: number[]) => {
+    madeHere.current = Array.from(new Set([...ids, ...madeHere.current])).slice(0, TOP_MAX);
+  };
+  const newestThen = useRef<number | null>(null); // the newest one when it was opened
+  // The filters or the order changed and that list isn't here yet: whichever load comes first starts it.
+  const listOwed = useRef(true);
+  const inOrder = (after: number | undefined): StudioJobsQuery =>
+    sortRef.current === "newest"
+      ? { before_id: after }
+      : { sort: sortRef.current, after_id: after, top: madeHere.current.join() };
+  const listing = useRef<Promise<void>>(Promise.resolve());
+  const loadJobs = (fresh = false) => (listing.current = listJobs(fresh));
+  const listJobs = async (changed: boolean) => {
     const seq = ++listSeq.current;
+    if (changed) {
+      madeHere.current = [];
+      listOwed.current = true;
+    }
+    const fresh = listOwed.current;
+    if (sortRef.current !== "newest") {
+      const recent = api.listStudioJobs({ ...queryRef.current, limit: fresh ? 1 : TOP_MAX });
+      recent.catch(() => undefined); // awaited below, unless the list fails first
+      if (!fresh) {
+        const ids = (await recent).map((j) => j.id);
+        if (seq !== listSeq.current) return;
+        const then = newestThen.current;
+        if (then !== null) onTop(ids.filter((id) => id > then));
+      }
+      // As many as are loaded, in as many requests as that takes.
+      const want = fresh ? PAGE_SIZE : Math.max(PAGE_SIZE, jobsRef.current.length);
+      const listed: StudioJob[] = [];
+      let left = true;
+      while (left && listed.length < want) {
+        const limit = Math.min(LIST_MAX, want - listed.length);
+        const page = await api.listStudioJobs({ ...queryRef.current, ...inOrder(listed[listed.length - 1]?.id), limit });
+        if (seq !== listSeq.current) return;
+        listed.push(...page.map(newest));
+        left = page.length === limit;
+      }
+      if (fresh) {
+        const [first] = await recent;
+        if (seq !== listSeq.current) return;
+        newestThen.current = first?.id ?? 0;
+      }
+      listOwed.current = false;
+      lastListed.current = listed.length > 0 ? listed[listed.length - 1].id : null;
+      setJobs(listed);
+      setHasMore(left);
+      trackRunning(listed);
+      return;
+    }
     // Down to the oldest one loaded before (at least one page), so a reload
     // never makes the list longer than what was added on top.
-    const until = fresh ? null : oldestListed.current;
+    const until = fresh ? null : lastListed.current;
     const limit = until === null ? PAGE_SIZE : Math.min(LIST_MAX, Math.max(PAGE_SIZE, jobsRef.current.length + 10));
     let rows: StudioJob[] = [];
     let more = true;
@@ -406,21 +487,24 @@ function Studio() {
     const kept = rows.filter((j, n) => n < PAGE_SIZE || (until !== null && j.id >= until));
     more = more || kept.length < rows.length;
     rows = kept;
-    oldestListed.current = rows.length > 0 ? rows[rows.length - 1].id : null;
+    listOwed.current = false;
+    lastListed.current = rows.length > 0 ? rows[rows.length - 1].id : null;
     setJobs(rows);
     setHasMore(more);
     trackRunning(rows);
   };
 
   const loadMore = async () => {
-    const before_id = oldestListed.current;
-    if (before_id === null) return;
+    const last = lastListed.current;
+    if (last === null) return;
     setLoadingMore(true);
-    const seq = listSeq.current;
     try {
-      const page = (await api.listStudioJobs({ ...queryRef.current, limit: PAGE_SIZE, before_id })).map(newest);
+      // What is shown is still the list before: "more" of that isn't what was asked for.
+      if (listOwed.current) return await loadJobs();
+      const seq = listSeq.current;
+      const page = (await api.listStudioJobs({ ...queryRef.current, ...inOrder(last), limit: PAGE_SIZE })).map(newest);
       if (seq !== listSeq.current) return;
-      if (page.length > 0) oldestListed.current = Math.min(before_id, ...page.map((j) => j.id));
+      if (page.length > 0) lastListed.current = page[page.length - 1].id;
       setJobs((cur) => [...cur, ...page.filter((p) => !cur.some((c) => c.id === p.id))]);
       setHasMore(page.length === PAGE_SIZE);
       trackRunning(page);
@@ -519,10 +603,11 @@ function Studio() {
     ]);
     setAvatars(av);
     setIngredients(ing);
+    setCastLoaded(true);
   };
 
   useEffect(() => {
-    const listed = reload();
+    reload();
     api
       .imageModels()
       .then((ms) => setImageModels(ms.map(withKnownPrice)))
@@ -532,13 +617,25 @@ function Studio() {
       })
       .finally(() => setImageModelsLoaded(true));
     api.videoModels().then((ms) => setVideoModels(ms.map(withKnownPrice))).catch(() => setVideoModels([]));
-    // Cast → "Open in Studio" lands here with ?job=<id>: open that result.
-    const linked = Number(new URLSearchParams(window.location.search).get("job"));
+  }, []);
+
+  // A link to one result (also one followed while this page is open): open it.
+  useEffect(() => {
     if (linked > 0) {
+      // As when the page opens with one: from everything, and the place that is remembered stays.
+      kept.current = { here: JSON.stringify(START), q: "" };
+      setView(START.view);
+      setCastKind(START.castKind);
+      setFavorites(START.favorites);
+      setOwnerFilter(START.owner);
+      setPlace(START.place);
+      setSearch("");
+      setQ("");
+      setSort("newest");
       api
         .getStudioJob(linked)
         .then(async (j) => {
-          await listed.catch(() => undefined); // the first list would replace it
+          await listing.current.catch(() => undefined); // the list would replace it
           setJobs((cur) => (cur.some((x) => x.id === j.id) ? cur : [j, ...cur]));
           if (!TERMINAL.includes(j.status)) setPendingJobIds((cur) => Array.from(new Set([...cur, j.id])));
           // A finished one opens in the viewer; a running one is the newest tile at the top.
@@ -546,7 +643,7 @@ function Studio() {
         })
         .catch(() => toast.info("That result was deleted"));
     }
-  }, []);
+  }, [linked]);
 
   // Debounce the search box.
   useEffect(() => {
@@ -563,7 +660,7 @@ function Studio() {
     }
     setChecked([]);
     loadJobs(true).catch((e: any) => toast.error(errorText(e, "Couldn't load results")));
-  }, [query]);
+  }, [query, sort]);
 
   // Check every in-flight job in one request every few seconds while any
   // is running, paused while the tab is hidden (and once more on coming
@@ -626,6 +723,7 @@ function Studio() {
           ? "It isn't shown here: this is the bin. It's under Everything."
           : "It isn't shown here: Unsorted is for work that is for nobody yet. It's under Everything."
       );
+    onTop(ids);
     setJobs((prev) => [...here, ...prev.filter((p) => !ids.includes(p.id))]);
     setPendingJobIds((prev) => Array.from(new Set([...prev, ...ids])));
   };
@@ -885,21 +983,28 @@ function Studio() {
         },
         "Not in a folder"
       ).map((g) => ({ key: `folder-${g.key}`, title: g.name, items: g.items }));
+    // By name, neighbours were made on any day.
+    if (sort === "name") return jobTiles.length > 0 ? [{ key: "name", title: "By name", items: jobTiles }] : [];
     // `today` (this device's date): after midnight "Today" is another day.
-    return byDay(jobTiles, (t) => t.job?.created_at, new Date(today)).map((g) => ({ key: `day-${g.day}`, title: g.day, items: g.items }));
-  }, [jobTiles, groupBy, avatars, ingredients, folders, today]);
-  // One with a name of its own stands in front of the versions it was made with.
+    return ownKeys(
+      byDay(jobTiles, (t) => t.job?.created_at, new Date(today)).map((g) => ({ key: `day-${g.day}`, title: g.day, items: g.items }))
+    );
+  }, [jobTiles, groupBy, sort, avatars, ingredients, folders, today]);
+  // One with a name of its own stands in front of the versions it was made with (by name, where its name goes).
   const sections = useMemo(
     () =>
       grouped.map((g) => ({
         ...g,
-        items: namedFirst(
-          g.items,
-          (t) => stackKey(t.job && { ...t.job, name: "" }, t.job ? jobFor(t.job) : ""),
-          (t) => Boolean(t.job?.name)
-        ),
+        items:
+          sort === "name"
+            ? g.items
+            : namedFirst(
+                g.items,
+                (t) => stackKey(t.job && { ...t.job, name: "" }, t.job ? jobFor(t.job) : ""),
+                (t) => Boolean(t.job?.name)
+              ),
       })),
-    [grouped]
+    [grouped, sort]
   );
   // The viewer steps through the results in the order they are shown.
   const viewItems = useMemo(
@@ -1016,11 +1121,19 @@ function Studio() {
       ? cur.filter((j) => j.id !== now.id)
       : cur.map((j) => (j.id === now.id ? { ...j, ...now } : j));
 
-  // The bin: put aside, hidden, and deleted for good after a while. `keep`:
-  // the version they are put aside for. Answers whether it went through.
-  const bin = async (ids: number[], binned: boolean, keep?: number): Promise<boolean> => {
+  // The bin: hidden, and deleted for good after a while. `keep`: the version
+  // they are put aside for. `chosen`: Delete was pressed on these themselves.
+  // `before` runs before they leave the page (the viewer moves on while the
+  // one it shows still exists). `quiet`: say nothing when none moved. Answers
+  // which ones moved and what stopped it halfway (`failed`), null = it failed.
+  const bin = async (
+    ids: number[],
+    binned: boolean,
+    { before, quiet, ...how }: { keep?: number; chosen?: boolean; before?: () => void; quiet?: boolean } = {}
+  ): Promise<{ moved: number[]; failed: unknown } | null> => {
     try {
-      const { moved, failed } = await api.bulkBinStudioJobs(ids, binned, keep);
+      const { moved, failed } = await api.bulkBinStudioJobs(ids, binned, how);
+      if (moved.length > 0) before?.();
       setJobs((cur) =>
         binned && place === "bin"
           ? cur
@@ -1032,12 +1145,12 @@ function Studio() {
       const what = moved.length === 1 ? "1 result" : `${moved.length} results`;
       const action = moved.length > 0 ? { label: "Undo", onClick: () => unbinRef.current(moved, !binned) } : undefined;
       if (failed) toast.error(errorText(failed, "Some couldn't be moved"), { action });
-      else if (moved.length === 0) toast.info("Nothing was moved");
+      else if (moved.length === 0) quiet || toast.info("Nothing was moved");
       else toast.success(binned ? `Put ${what} in the bin` : `Put ${what} back`, { action });
-      return true;
+      return { moved, failed };
     } catch (e) {
       toast.error(errorText(e, binned ? "Couldn't put them in the bin" : "Couldn't put them back"));
-      return false;
+      return null;
     }
   };
   // One at a time, and not right after one: closing the stack moves the next
@@ -1047,14 +1160,15 @@ function Studio() {
     if (keeping.current) return;
     keeping.current = true;
     try {
-      if (await bin(others, true, kept)) close();
+      if (await bin(others, true, { keep: kept })) close();
       else await loadJobs().catch(() => undefined); // e.g. the list was old
     } finally {
       setTimeout(() => (keeping.current = false), 600);
     }
   };
   const unbin = async (ids: number[], binned: boolean) => {
-    await bin(ids, binned);
+    // Undo of "Put back" also puts the starred and named ones in again.
+    await bin(ids, binned, { chosen: binned || undefined });
     await Promise.all([loadJobs(), refreshFolders()]).catch(() => undefined);
   };
   const unbinRef = useRef(unbin);
@@ -1153,11 +1267,39 @@ function Studio() {
   const undoKeepRef = useRef(undoKeep);
   undoKeepRef.current = undoKeep;
 
+  // Delete puts a result in the bin. For good, and only after a question: what
+  // is in the bin already, and what is still being made (it can't go in).
   const bulkDelete = async () => {
-    const ids = [...checked];
-    if (!window.confirm(`Delete ${ids.length === 1 ? "1 result" : `${ids.length} results`}? This can't be undone.`)) return;
+    const isBinned = (id: number) => Boolean(jobs.find((j) => j.id === id)?.binned_at);
+    const inBin = checked.filter(isBinned);
+    const rest = checked.filter((id) => !isBinned(id));
+    const running = runningIds(checkedJobs).filter((id) => rest.includes(id));
+    const n = running.length;
+    const ask = [
+      inBin.length > 0 && `Delete ${inBin.length === 1 ? "1 result" : `${inBin.length} results`} for good? This can't be undone.`,
+      n > 0 &&
+        `${n === 1 ? "1 of these is" : `${n} of these are`} still being made, so Delete stops waiting and can't be undone. ` +
+          `The provider may still finish and charge for ${n === 1 ? "it" : "them"}.`,
+      n > 0 && rest.length > n && "The others go in the bin.",
+    ].filter(Boolean);
+    if (ask.length > 0 && !window.confirm(ask.join(" "))) return;
     setBulkBusy(true);
     try {
+      let ids = inBin;
+      if (rest.length > 0) {
+        // One that finished in the meantime goes in the bin like the others.
+        const res = await bin(rest, true, { chosen: true, quiet: n > 0 });
+        // Halfway: the rest stay selected, to try again.
+        if (!res || res.failed) return;
+        const left = running.filter((id) => !res.moved.includes(id));
+        ids = [...inBin, ...left];
+        // Some were deleted elsewhere: their tiles go too.
+        if (res.moved.length + left.length < rest.length) await loadJobs().catch(() => undefined);
+      }
+      if (ids.length === 0) {
+        setChecked([]);
+        return;
+      }
       const res = await api.bulkDeleteStudioJobs(ids);
       const gone = [...res.deleted, ...res.missing];
       setJobs((cur) => cur.filter((j) => !gone.includes(j.id)));
@@ -1176,13 +1318,30 @@ function Studio() {
   // never removes the other.
   // onDeleted runs as soon as the delete succeeds, before the reload (the
   // viewer moves to the next result while this one still exists).
+  const deleting = useRef(false);
   const deleteTile = async (t: Tile, onDeleted?: () => void) => {
+    const isRunning = Boolean(t.job && !TERMINAL.includes(t.job.status));
+    if (t.job && !t.job.binned_at && !isRunning) {
+      // Nothing is asked, and the viewer shows the next one right away: a
+      // double click would delete that too.
+      if (deleting.current) return;
+      deleting.current = true;
+      const res = await bin([t.job.id], true, { chosen: true, before: onDeleted });
+      if (!res?.moved.length) await loadJobs().catch(() => undefined); // e.g. deleted elsewhere
+      setTimeout(() => (deleting.current = false), 600);
+      return;
+    }
     const what =
       t.kind === "job"
-        ? "this Studio result"
+        ? `this Studio result${t.job?.binned_at ? " for good" : ""}`
         : `"${t.label}" from the cast (projects that use it lose this picture)`;
-    const running = t.job && !TERMINAL.includes(t.job.status) ? ` ${chargeNote(t.job)}` : "";
+    const running = t.job && isRunning ? ` ${chargeNote(t.job)}` : "";
     if (!window.confirm(`Delete ${what}? This can't be undone.${running}`)) return;
+    if (t.job && isRunning) {
+      // It may have finished while that was asked: then it goes in the bin like any other.
+      const res = await bin([t.job.id], true, { chosen: true, quiet: true, before: onDeleted });
+      if (!res || res.moved.length > 0) return;
+    }
     try {
       if (t.kind === "job" && t.jobId) {
         await api.deleteStudioJob(t.jobId);
@@ -1462,13 +1621,30 @@ function Studio() {
                 setGroupBy(g);
                 remember("studio.group", g);
               }}
-              className="chip text-xs bg-ink-800"
+              className="chip text-xs bg-ink-800 max-sm:w-28"
               aria-label="Group the results"
               title="Which headings the results go under"
             >
               {GROUPS.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.label}
+                </option>
+              ))}
+            </select>
+            <select
+              value={sort}
+              onChange={(e) => {
+                const s = e.target.value as SortBy;
+                setSort(s);
+                remember("studio.sort", s);
+              }}
+              className="chip text-xs bg-ink-800"
+              aria-label="Order of the results"
+              title="Which results come first"
+            >
+              {SORTS.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label}
                 </option>
               ))}
             </select>
@@ -1484,6 +1660,12 @@ function Studio() {
             >
               Small tiles
             </button>
+            {(q || favorites || ownerFilter) && (
+              // They can come from the last visit: one press shows everything here again.
+              <button onClick={clearFilters} className="chip text-xs">
+                Clear filters
+              </button>
+            )}
             <div className="flex flex-wrap gap-2 max-sm:order-2! sm:ml-auto">
               {lastSheet && sheetReady && (
                 <button
@@ -1525,8 +1707,30 @@ function Studio() {
           <OldGuesses onTakeOff={(ids) => keepWith(ids, NOBODY, null)} />
         )}
 
+        {showResults && !folders && (
+          // Still loading, or it couldn't: a remembered folder has a way out.
+          <div className="mb-3 pb-1" role="group" aria-label="Folders">
+            <button
+              type="button"
+              onClick={() => setPlace("all")}
+              aria-pressed={place === "all"}
+              className={clsx("chip text-xs", place === "all" && "chip-active")}
+            >
+              Everything
+            </button>
+          </div>
+        )}
         {showResults && folders && (
-          <FolderBar data={folders} place={place} onOpen={setPlace} onChanged={refreshFolders} />
+          <FolderBar
+            data={folders}
+            place={place}
+            onOpen={setPlace}
+            onChanged={refreshFolders}
+            onEmptied={async () => {
+              setChecked([]);
+              await Promise.all([loadJobs(), refreshFolders()]).catch(() => undefined);
+            }}
+          />
         )}
 
         {selectMode && showResults && (
@@ -1617,7 +1821,7 @@ function Studio() {
               disabled={bulkBusy || checked.length === 0}
               onClick={bulkDelete}
             >
-              Delete
+              {place === "bin" ? "Delete for good" : "Delete"}
             </button>
             <button className="chip text-xs" onClick={leaveSelect} aria-label="Leave select mode">
               ✕
@@ -1668,7 +1872,7 @@ function Studio() {
                           setChecked((cur) => (all ? cur.filter((id) => !ids.includes(id)) : Array.from(new Set([...cur, ...ids]))))
                         }
                       >
-                        {groupBy === "day" ? (all ? "Unselect day" : "Select day") : all ? "Unselect these" : "Select these"}
+                        {groupBy === "day" && sort !== "name" ? (all ? "Unselect day" : "Select day") : all ? "Unselect these" : "Select these"}
                       </button>
                     )}
                   </div>
@@ -1713,7 +1917,8 @@ function Studio() {
               if (!t) return;
               const i = viewItems.findIndex((x) => x.key === item.key);
               const neighbour = viewItems[i + 1] || viewItems[i - 1];
-              deleteTile(t, () => setViewKey(neighbour ? neighbour.key : null));
+              // Not when it was closed, or moved on from, before the answer.
+              deleteTile(t, () => setViewKey((cur) => (cur !== item.key ? cur : neighbour ? neighbour.key : null)));
             },
             onToggleRef: toggleRef,
             isRef: (id) => selectedRefs.includes(id),
@@ -1836,6 +2041,8 @@ function Studio() {
           onDone={(j) => {
             setNaming(null);
             setJobs((cur) => changed(cur, j));
+            // It moves to its new place, and "Load more" goes on from the right one.
+            if (sort === "name") loadJobs().catch(() => undefined);
             toast.success(!j.name ? "Name taken off" : naming.binned_at ? "Named, and out of the bin" : "Named");
           }}
         />
@@ -1881,7 +2088,8 @@ function Studio() {
         selectedRefs={selectedRefs}
         selectedAssets={selectedAssets}
         load={load}
-        folder={folders?.folders.find((f) => f.id === folderId) || null}
+        // Its name may not be loaded yet; new work goes there all the same.
+        folder={folderId === null ? null : { id: folderId, name: folders?.folders.find((f) => f.id === folderId)?.name ?? "the open folder" }}
         onCreated={(j) => addCreated(batchPlaceholders(j))}
         onSheetCreated={(res, avatarId) => {
           addCreated(res.jobs);
@@ -2169,7 +2377,7 @@ function TileCard({
       menu.push({ label: job.name ? "Rename…" : "Name…", onSelect: onName, title: "Give it a name you can search for" });
     menu.push({ label: "Move to a folder…", onSelect: onMove, title: "Folders are only for finding things" });
     if (viewable) menu.push(...downloadMenu);
-    menu.push({ label: "Delete", onSelect: onDelete, danger: true, title: "Delete this Studio result" });
+    menu.push({ label: "Delete", onSelect: onDelete, danger: true, title: running ? "Stop waiting for it and delete it" : "Put it in the bin; you can get it back from there" });
   } else if (tile.kind === "asset" && tile.assetId) {
     if (tile.selectable) {
       menu.push({ label: selected ? "Stop using as reference" : "Use as reference", onSelect: onSelect });
@@ -2489,7 +2697,7 @@ function PromptBar({
   selectedAssets: Asset[];
   load: PromptLoad | null;
   /** The open folder: new work goes in it. */
-  folder: StudioFolder | null;
+  folder: Pick<StudioFolder, "id" | "name"> | null;
   onCreated: (j: StudioJob) => void;
   onSheetCreated: (res: { batch_ids: number[]; jobs: StudioJob[] }, avatarId: number) => void;
   onAddRefs: (assetIds: number[]) => void;

@@ -174,7 +174,8 @@ def studio_event(db: Session, job: models.AssetGenerationJob, status: str, *, er
     detail = _clip(job.label or job.prompt or "", 160)
     if error:
         detail = f"{detail} — {plain_error(error, 300)}" if detail else plain_error(error, 300)
-    emit(db, "studio_job", "studio_job", job.id, status, title, detail=detail, url="/studio")
+    emit(db, "studio_job", "studio_job", job.id, status, title, detail=detail,
+         url=f"/studio?job={job.id}")
 
 
 def training_url(cm: models.CustomModel) -> str:
@@ -354,7 +355,8 @@ def active(db: Session, *, studio_limit: int = 5) -> dict:
         what = "job" if studio_count == 1 else "jobs"
         items.append({
             "kind": "studio_job", "entity_type": "studio_job", "entity_id": newest[0].id if newest else 0,
-            "project_id": None, "title": f"Studio: {studio_count} {what} running", "url": "/studio",
+            "project_id": None, "title": f"Studio: {studio_count} {what} running",
+            "url": f"/studio?job={newest[0].id}" if newest else "/studio",
             "stage": _STUDIO_STAGE.get(newest[0].status, "") if newest else "", "status": "running",
             "started_at": _iso(newest[-1].created_at) if newest else None,
         })

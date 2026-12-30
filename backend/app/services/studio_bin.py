@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Iterable, Optional
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -53,15 +54,34 @@ def in_use(db: Session) -> list[int]:
     return sorted(binned & (shots | _story_pictures(db)))
 
 
-def due(db: Session, now: Optional[datetime], limit: int) -> list[models.AssetGenerationJob]:
-    """The next ones whose days are over, held until the transaction ends.
-    One that someone is changing right now is left for the next time."""
+def picked(db: Session) -> list[int]:
+    """What is in the bin with a star or a name."""
+    Job = models.AssetGenerationJob
+    return [i for (i,) in db.query(Job.id).filter(Job.binned_at.is_not(None), Job.status != STUDIO_DELETED,
+                                                  or_(Job.favorite.is_(True), Job.name != "")).order_by(Job.id)]
+
+
+def _free(db: Session, limit: int, *which) -> list[models.AssetGenerationJob]:
+    """The next ones in the bin that nothing uses, held until the transaction
+    ends. One that someone is changing right now is left for the next time."""
     Job, Shot = models.AssetGenerationJob, models.VideoShot
     used = db.query(Shot.first_frame_job_id).filter(Shot.first_frame_job_id.is_not(None))
     return (db.query(Job)
-            .filter(Job.status != STUDIO_DELETED, Job.binned_at < (now or datetime.utcnow()) - timedelta(days=BIN_DAYS),
-                    Job.favorite.is_(False), Job.name == "", Job.id.not_in(used), Job.id.not_in(_story_pictures(db)))
+            .filter(Job.status != STUDIO_DELETED, Job.id.not_in(used), Job.id.not_in(_story_pictures(db)), *which)
             .order_by(Job.id).limit(limit).with_for_update(skip_locked=True).populate_existing().all())
+
+
+def due(db: Session, now: Optional[datetime], limit: int) -> list[models.AssetGenerationJob]:
+    """The next ones whose days are over. One with a star or a name has no
+    last day: only its owner deletes it."""
+    Job = models.AssetGenerationJob
+    return _free(db, limit, Job.binned_at < (now or datetime.utcnow()) - timedelta(days=BIN_DAYS),
+                 Job.favorite.is_(False), Job.name == "")
+
+
+def put_in_by(db: Session, until: datetime, limit: int) -> list[models.AssetGenerationJob]:
+    """The next ones that went in at `until` or before, to empty the bin by hand."""
+    return _free(db, limit, models.AssetGenerationJob.binned_at <= until)
 
 
 def restart(db: Session, ids: list[int], now: Optional[datetime] = None) -> None:

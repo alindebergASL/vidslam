@@ -286,3 +286,137 @@ def test_migration_0017_adds_both_and_goes_back(tmp_path, monkeypatch):
     with dbmod.engine.begin() as conn:
         assert not {"name", "binned_at"} & {c["name"] for c in inspect(conn).get_columns("asset_generation_jobs")}
         assert conn.execute(text("SELECT count(*) FROM asset_generation_jobs")).scalar() == 1
+
+
+def test_delete_puts_a_starred_or_named_result_in_the_bin_as_it_is(auth_client):
+    aid = _avatar(auth_client)
+    star, named, a = (_picture(auth_client, aid)["id"] for _ in range(3))
+    auth_client.patch(f"{JOBS}/{star}", json={"favorite": True})
+    auth_client.patch(f"{JOBS}/{named}", json={"name": "Final"})
+
+    def delete(ids, **more):
+        return auth_client.post(f"{JOBS}/bulk-bin", json={"ids": ids, "binned": True, "chosen": True, **more})
+
+    assert delete([star, named, a]).json() == {"changed": [star, named, a], "missing": []}
+    assert _ids(auth_client) == []
+    assert _purge() == 1  # `a`: the star and the name have no last day
+    assert _bin(auth_client, [star, named], binned=False)["changed"] == [star, named]
+    assert auth_client.get(f"{JOBS}/{star}").json()["favorite"] is True
+    assert auth_client.get(f"{JOBS}/{named}").json()["name"] == "Final"
+    # It isn't for "Keep this one", nor for putting back.
+    assert delete([star], keep=named).status_code == 422
+    assert auth_client.post(f"{JOBS}/bulk-bin", json={"ids": [a], "binned": False, "chosen": True}).status_code == 422
+
+
+def test_what_is_still_being_made_is_not_put_in_by_delete(auth_client):
+    from app.db import SessionLocal
+    from app.models import AssetGenerationJob as Job
+
+    with SessionLocal() as db:
+        row = Job(owner_kind="none", owner_id=0, prompt="x", status="polling")
+        db.add(row)
+        db.commit()
+        running = row.id
+    r = auth_client.post(f"{JOBS}/bulk-bin", json={"ids": [running], "binned": True, "chosen": True})
+    assert r.json() == {"changed": [], "missing": [running]}
+
+
+def _empty(client, until=None) -> dict:
+    r = client.post("/api/studio/bin/empty", params={"until": until or client.get("/api/studio/bin").json()["until"]})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_emptying_the_bin_by_hand(auth_client, monkeypatch):
+    from app.api import studio
+    from app.db import SessionLocal
+    from app.models import VideoProject, VideoShot
+
+    aid = _avatar(auth_client)
+    pictures = [_picture(auth_client, aid) for _ in range(6)]
+    star, used, out, *plain = (p["id"] for p in pictures)
+    auth_client.patch(f"{JOBS}/{star}", json={"favorite": True})
+    r = auth_client.post(f"{JOBS}/bulk-bin", json={"ids": [star, used, *plain], "binned": True, "chosen": True})
+    assert len(r.json()["changed"]) == 5
+    with SessionLocal() as db:
+        db.add(VideoProject(id=900, title="Film"))
+        db.add(VideoShot(project_id=900, prompt="a lake", first_frame_job_id=used))
+        db.commit()
+    monkeypatch.setattr(studio, "_PURGE_BATCH", 2)
+    monkeypatch.setattr(studio, "_PURGE_MOST", 2)
+
+    def empty() -> dict:
+        return _empty(auth_client)
+
+    assert empty() == {"deleted": 2, "in_use": 1, "more": True}
+    assert empty()["deleted"] == 2
+    assert empty() == {"deleted": 0, "in_use": 1, "more": False}
+    assert _ids(auth_client, binned=True) == [used] and _ids(auth_client) == [out]
+    assert [Path(p["result_path"]).exists() for p in pictures] == [False, True, True, False, False, False]
+
+
+def test_emptying_the_bin_leaves_what_goes_in_meanwhile(auth_client):
+    aid = _avatar(auth_client)
+    a, b = (_picture(auth_client, aid)["id"] for _ in range(2))
+    _bin(auth_client, [a, b])
+    _set_binned([b], datetime.utcnow() + timedelta(minutes=5))
+    assert _empty(auth_client)["deleted"] == 1
+    assert _ids(auth_client, binned=True) == [b]
+
+
+def test_a_big_bin_is_emptied_up_to_when_it_was_asked(auth_client, monkeypatch):
+    from app.api import studio
+
+    monkeypatch.setattr(studio, "_PURGE_BATCH", 1)
+    monkeypatch.setattr(studio, "_PURGE_MOST", 1)
+    aid = _avatar(auth_client)
+    a, b, late = (_picture(auth_client, aid)["id"] for _ in range(3))
+    _bin(auth_client, [a, b])
+    now = auth_client.get("/api/studio/bin").json()
+    assert (now["count"], now["in_use"], now["picked"]) == (2, 0, 0)
+    _bin(auth_client, [late])  # Delete on another device, while the question is open
+    assert _empty(auth_client, now["until"]) == {"deleted": 1, "in_use": 0, "more": True}
+    assert _empty(auth_client, now["until"])["deleted"] == 1
+    assert _empty(auth_client, now["until"] + "Z")["deleted"] == 0
+    assert _ids(auth_client, binned=True) == [late]
+    # A time to come doesn't reach further than now, and there is always one.
+    _set_binned([late], datetime.utcnow() + timedelta(minutes=5))
+    assert _empty(auth_client, "2999-01-01T00:00:00")["deleted"] == 0
+    assert auth_client.post("/api/studio/bin/empty").status_code == 422
+
+
+def test_what_the_question_about_the_bin_says(auth_client):
+    from app.db import SessionLocal
+    from app.models import VideoProject, VideoShot
+
+    aid = _avatar(auth_client)
+    star, named, used, plain, _out = (_picture(auth_client, aid)["id"] for _ in range(5))
+    auth_client.patch(f"{JOBS}/{star}", json={"favorite": True})
+    auth_client.patch(f"{JOBS}/{named}", json={"name": "Final"})
+    auth_client.patch(f"{JOBS}/{used}", json={"name": "First frame"})
+    auth_client.post(f"{JOBS}/bulk-bin", json={"ids": [star, named, used, plain], "binned": True, "chosen": True})
+    with SessionLocal() as db:
+        db.add(VideoProject(id=900, title="Film"))
+        db.add(VideoShot(project_id=900, prompt="a lake", first_frame_job_id=used))
+        db.commit()
+    now = auth_client.get("/api/studio/bin").json()
+    assert (now["count"], now["in_use"], now["picked"]) == (4, 1, 2)  # the used one stays, name or not
+    assert _empty(auth_client, now["until"]) == {"deleted": 3, "in_use": 1, "more": False}
+
+
+def test_the_days_run_from_when_the_star_or_name_came_off(auth_client):
+    aid = _avatar(auth_client)
+    star, named = (_picture(auth_client, aid)["id"] for _ in range(2))
+    auth_client.patch(f"{JOBS}/{star}", json={"favorite": True})
+    auth_client.patch(f"{JOBS}/{named}", json={"name": "Final"})
+    auth_client.post(f"{JOBS}/bulk-bin", json={"ids": [star, named], "binned": True, "chosen": True})
+    assert _purge(40) == 0
+    auth_client.patch(f"{JOBS}/{star}", json={"favorite": False})
+    auth_client.patch(f"{JOBS}/{named}", json={"name": ""})
+    assert _purge(41) == _purge(69) == 0  # not the night after
+    assert _purge(71) == 2
+
+
+def test_emptying_the_bin_needs_a_sign_in(client):
+    assert client.get("/api/studio/bin").status_code == 401
+    assert client.post("/api/studio/bin/empty", params={"until": "2026-01-01T00:00:00"}).status_code == 401

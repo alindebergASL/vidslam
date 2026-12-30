@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Callable, Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile
-from sqlalchemy import case, func, or_, update
+from sqlalchemy import and_, case, false, func, or_, update
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -20,6 +20,7 @@ from ..schemas.api import (
     ImageOpEstimateOut,
     ImageOpModelOut,
     StudioAssigned,
+    StudioBinOut,
     StudioBulkAssign,
     StudioBulkAssignOut,
     StudioBulkBin,
@@ -35,6 +36,7 @@ from ..schemas.api import (
     StudioChangeRequest,
     StudioContinueInfo,
     StudioContinueRequest,
+    StudioEmptyBinOut,
     StudioFolderIn,
     StudioFolderOut,
     StudioFoldersOut,
@@ -313,6 +315,45 @@ def _live_job(db: Session, job_id: int) -> Optional[models.AssetGenerationJob]:
 _TERMINAL = ("completed", "saved", "failed", STUDIO_DELETED)
 
 
+def _id_list(text: str, what: str) -> list[int]:
+    """The numbers in "3,1,2", each once."""
+    wanted: list[int] = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if not (part.isascii() and part.isdecimal()):
+            raise HTTPException(422, f"{what} must be comma-separated numbers")
+        wanted.append(int(part))
+    wanted = list(dict.fromkeys(wanted))
+    if len(wanted) > 200:
+        raise HTTPException(422, f"at most 200 {what}")
+    return wanted
+
+
+def _in_order(db: Session, query, sort: str, after_id: Optional[int]):
+    """`query` in the order asked for, from the one after `after_id` (which
+    may have been deleted since: its row stays). By name: what a tile says,
+    its name or else its words or an uploaded video's file name; the ones
+    with none of these last. Those that say the same stay together, newest
+    first."""
+    Job = models.AssetGenerationJob
+    if sort == "newest":
+        return (query if after_id is None else query.filter(Job.id < after_id)).order_by(Job.id.desc())
+    if sort == "oldest":
+        return (query if after_id is None else query.filter(Job.id > after_id)).order_by(Job.id)
+    says = func.lower(func.trim(case((Job.name != "", Job.name), (Job.prompt != "", Job.prompt),
+                                     else_=func.coalesce(Job.options_json["upload"].as_string(), ""))))
+    silent = case((says == "", 1), else_=0)
+    if after_id is not None:
+        last = db.query(silent, says).filter(Job.id == after_id).first()
+        if last is None:
+            return query.filter(false())
+        query = query.filter(or_(silent > last[0], and_(silent == last[0], or_(
+            says > last[1], and_(says == last[1], Job.id < after_id)))))
+    return query.order_by(silent, says, Job.id.desc())
+
+
 @router.get("/jobs", response_model=list[StudioJobOut])
 def list_jobs(
     q: Optional[str] = None,
@@ -328,28 +369,24 @@ def list_jobs(
     binned: bool = False,
     limit: int = Query(50, ge=1, le=200),
     before_id: Optional[int] = None,
+    sort: Literal["newest", "oldest", "name"] = "newest",
+    after_id: Optional[int] = None,
+    top: Optional[str] = Query(None, description="comma-separated job ids (max 200) to list before the others"),
     ids: Optional[str] = Query(None, description="comma-separated job ids (max 200); ignores other filters"),
     db: Session = Depends(get_db),
 ) -> list[StudioJobOut]:
-    """Newest first (by id). Every filter is optional and they combine;
-    `before_id` pages back from the last id the caller has. `ids` fetches
-    just those jobs (the page's batched poll), whatever the other filters.
-    What is in the bin is only listed with `binned`, and then alone."""
+    """Newest first (by id), or in the order `sort` says. Every filter is
+    optional and they combine; `before_id` pages back from the last id the
+    caller has. In any order, `after_id` is the last result the caller has
+    and brings the ones after it. `top`: those of them that match come first,
+    newest first, on the first page only (what was just made, say). `ids`
+    fetches just those jobs (the page's batched poll), whatever the other
+    filters. What is in the bin is only listed with `binned`, and then alone."""
     Job = models.AssetGenerationJob
     # `unsorted`: kept with nobody and in no folder (_unsorted). `for_kind`
     # and `for_id`: kept with them, or saved as one of their Cast pictures.
     if ids is not None:
-        wanted: list[int] = []
-        for part in ids.split(","):
-            part = part.strip()
-            if not part:
-                continue
-            if not (part.isascii() and part.isdecimal()):
-                raise HTTPException(422, "ids must be comma-separated numbers")
-            wanted.append(int(part))
-        wanted = list(dict.fromkeys(wanted))
-        if len(wanted) > 200:
-            raise HTTPException(422, "at most 200 ids")
+        wanted = _id_list(ids, "ids")
         if not wanted:
             return []
         rows = (db.query(Job).filter(Job.id.in_(wanted), Job.status != STUDIO_DELETED)
@@ -389,7 +426,16 @@ def list_jobs(
         query = query.filter(Job.status.notin_(_TERMINAL))
     if before_id is not None:
         query = query.filter(Job.id < before_id)
-    return _with_costs(db, query.order_by(Job.id.desc()).limit(limit).all())
+    first = _id_list(top, "top") if top else []
+    if after_id is None and len(first) >= limit:  # a page of only these has no last one to go on from
+        raise HTTPException(422, "top must have fewer ids than limit")
+    rows = [] if after_id is not None or not first else (
+        query.filter(Job.id.in_(first)).order_by(Job.id.desc()).limit(limit).all())
+    if first:
+        query = query.filter(Job.id.not_in(first))
+    if len(rows) < limit:
+        rows += _in_order(db, query, sort, after_id).limit(limit - len(rows)).all()
+    return _with_costs(db, rows)
 
 
 @router.get("/jobs/{job_id}", response_model=StudioJobOut)
@@ -715,7 +761,8 @@ def bulk_bin(body: StudioBulkBin, db: Session = Depends(get_db)) -> StudioBulkBi
     """Put finished results in the bin, or take them out. Nothing is deleted
     until purge_bin does, BIN_DAYS later; a project that uses one keeps
     working. One still being made can't go in, nor one that is starred or
-    has a name: its owner picked it out. `keep`: the version these are put
+    has a name: its owner picked it out. With `chosen` (Delete was pressed on
+    these themselves) those go in as well. `keep`: the version these are put
     aside for. It is out of the bin afterwards, and nothing moves when it
     was deleted, so that one is always left."""
     Job = models.AssetGenerationJob
@@ -725,8 +772,9 @@ def bulk_bin(body: StudioBulkBin, db: Session = Depends(get_db)) -> StudioBulkBi
             raise HTTPException(409, "The one to keep was deleted, so nothing was put in the bin")
         studio_bin.take_out(db, [body.keep])
     which = [Job.id.in_(body.ids), Job.status.in_(("completed", "saved", "failed"))]
-    which += ([Job.binned_at.is_(None), Job.favorite.is_(False), Job.name == ""] if body.binned
-              else [Job.binned_at.is_not(None)])
+    which += [Job.binned_at.is_(None) if body.binned else Job.binned_at.is_not(None)]
+    if body.binned and not body.chosen:
+        which += [Job.favorite.is_(False), Job.name == ""]
     changed = set(db.execute(
         update(Job).where(*which).values(binned_at=datetime.utcnow() if body.binned else None,
                                          updated_at=Job.updated_at)
@@ -745,18 +793,47 @@ def purge_bin(db: Session, now: Optional[datetime] = None) -> int:
     shows stays while it does, and its days only run after that; so does
     one that has a star or a name. As with Delete, something that was made
     from a deleted picture can't be run again."""
-    studio_bin.restart(db, studio_bin.in_use(db), now)
+    studio_bin.restart(db, sorted({*studio_bin.in_use(db), *studio_bin.picked(db)}), now)
     db.commit()
+    return _delete_batches(db, lambda: studio_bin.due(db, now, _PURGE_BATCH))[0]
+
+
+def _delete_batches(db: Session, following: Callable[[], list[models.AssetGenerationJob]]) -> tuple[int, bool]:
+    """Delete what `following` answers, batch after batch: how many, and
+    whether it stopped at _PURGE_MOST with more to come."""
     gone = 0
     while gone < _PURGE_MOST:
-        batch = studio_bin.due(db, now, _PURGE_BATCH)
+        batch = following()
         files = [f for j in batch for f in _tombstone(db, j)]
         db.commit()
         _remove_files(db, files)
         gone += len(batch)
         if len(batch) < _PURGE_BATCH:
-            break
-    return gone
+            return gone, False
+    return gone, True
+
+
+@router.get("/bin", response_model=StudioBinOut)
+def bin_now(db: Session = Depends(get_db)) -> StudioBinOut:
+    now = datetime.utcnow()
+    Job = models.AssetGenerationJob
+    inside = {i for (i,) in db.query(Job.id).filter(Job.status != STUDIO_DELETED, Job.binned_at <= now)}
+    used = inside & set(studio_bin.in_use(db))
+    return StudioBinOut(count=len(inside), in_use=len(used),
+                        picked=len(inside & set(studio_bin.picked(db)) - used), until=now)
+
+
+@router.post("/bin/empty", response_model=StudioEmptyBinOut)
+def empty_bin(until: datetime, db: Session = Depends(get_db)) -> StudioEmptyBinOut:
+    """Delete what went in the bin up to `until` (from `bin_now`, which the
+    question to the owner was about), the starred and named included. What a
+    storyboard shot starts from or a story shows stays; so does what goes in
+    later. A big bin takes several requests, all with the same `until`."""
+    if until.tzinfo:
+        until = until.astimezone(timezone.utc).replace(tzinfo=None)
+    until = min(until, datetime.utcnow())
+    deleted, more = _delete_batches(db, lambda: studio_bin.put_in_by(db, until, _PURGE_BATCH))
+    return StudioEmptyBinOut(deleted=deleted, in_use=len(studio_bin.in_use(db)), more=more)
 
 
 @router.post("/jobs/bulk-assign", response_model=StudioBulkAssignOut)

@@ -57,4 +57,23 @@ assert.deepEqual(byName([], group, "rest"), []);
 // Two characters with the same name keep a heading each.
 assert.deepEqual(byName(["m1", "n1", "m2"], group, "-").map((g) => [g.key, g.items]), [["m", ["m1", "m2"]], ["n", ["n1"]]]);
 
+// What was just made stands before the oldest results: its day can come twice, and each heading has its own key.
+const { ownKeys } = await import("../src/lib/studioLayout.ts");
+assert.deepEqual(ownKeys([{ key: "day-Today" }, { key: "day-Mon" }, { key: "day-Today" }, { key: "day-Today" }]).map((s) => s.key),
+  ["day-Today", "day-Mon", "day-Today-1", "day-Today-2"]);
+
+// Where someone was: kept as it is; anything that isn't right is the start's, on its own.
+const { readSpot, START } = await import("../src/lib/studioPlace.ts");
+const spot = { view: "clips", castKind: "scenes", favorites: true, owner: "avatar:3", place: 7 };
+assert.deepEqual(readSpot(JSON.stringify(spot)), spot);
+assert.equal(readSpot(JSON.stringify({ ...spot, owner: "none:0" })).owner, "none:0");
+assert.equal(readSpot(JSON.stringify({ ...spot, place: "unsorted" })).place, "unsorted");
+assert.deepEqual(readSpot(JSON.stringify({ ...spot, place: "bin" })), { ...spot, place: "all" });
+for (const raw of [null, "", "{", "null", "3", "[]", '"clips"']) assert.deepEqual(readSpot(raw), START);
+for (const bad of [{ view: "x" }, { castKind: 1 }, { favorites: "yes" }, { owner: "avatar:0" }, { owner: "avatar:3; x" },
+  { place: -1 }, { place: 1.5 }, { place: "7" }, { place: null }]) {
+  const [k] = Object.keys(bad);
+  assert.deepEqual(readSpot(JSON.stringify({ ...spot, ...bad })), { ...spot, [k]: START[k] });
+}
+
 console.log("studio layout: ok");

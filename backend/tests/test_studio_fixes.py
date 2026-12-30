@@ -119,7 +119,7 @@ def test_finished_clip_stores_real_size_and_length(auth_client):
     assert job["result_duration_seconds"] == pytest.approx(5.0, abs=0.2)
     clip_events = [e for e in _events("studio_job") if e.entity_id == job["id"]]
     assert [e.status for e in clip_events] == ["completed"]
-    assert clip_events[0].url == "/studio"
+    assert clip_events[0].url == f"/studio?job={job['id']}"
 
 
 def test_missing_reference_ids_are_listed(auth_client):
