@@ -10,7 +10,11 @@ set -uo pipefail
 
 FONT_DIR=/usr/share/fonts/truetype/dejavu
 MIRRORS=/etc/apt/apt-mirrors.txt  # nearest first
-RELEASE=ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz
+# One build, so that a fallback today is the one tested before. Month-end
+# builds are kept for long, daily ones for about two weeks: when this one is
+# gone, take a newer month-end one, its sum from that release's checksums.sha256.
+BUILD=autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz
+BUILD_SHA256=3bd3f0fbc19de29dc1ab395ca8539cd4f202d6a95be6a7ff7a8e2ddb966f92da
 have_all() {
   command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null && [ -f "$FONT_DIR/DejaVuSans-Bold.ttf" ]
 }
@@ -50,7 +54,8 @@ fetch() {  # url dest
 tmp=$(mktemp -d)
 if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
   echo "installing a prebuilt ffmpeg release"
-  fetch "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$RELEASE" "$tmp/ffmpeg.tar.xz" || exit 1
+  fetch "https://github.com/BtbN/FFmpeg-Builds/releases/download/$BUILD" "$tmp/ffmpeg.tar.xz" || exit 1
+  echo "$BUILD_SHA256  $tmp/ffmpeg.tar.xz" | sha256sum -c - || exit 1
   tar -xJf "$tmp/ffmpeg.tar.xz" -C "$tmp" || exit 1
   sudo install -m 0755 "$tmp"/ffmpeg-*/bin/ffmpeg "$tmp"/ffmpeg-*/bin/ffprobe /usr/local/bin/
 fi

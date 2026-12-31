@@ -1268,7 +1268,8 @@ function Studio() {
   undoKeepRef.current = undoKeep;
 
   // What is in the bin, or still being made. One that finished just before is
-  // in the bin instead, and that is said, with Undo. Answers how many are gone.
+  // in the bin instead, and that is said, with Undo. Answers how many are gone
+  // (one deleted elsewhere is, too).
   // `before` as for `bin`.
   const deleteForGood = async (ids: number[], before?: () => void): Promise<number> => {
     const { deleted, missing, binned } = await api.bulkDeleteStudioJobs(ids);
@@ -1281,7 +1282,7 @@ function Studio() {
         `${binned.length} had ${place === "bin" ? "been put back" : "just finished"}, so ${binned.length === 1 ? "it's" : "they're"} in the bin${place === "bin" ? " again" : ""}`,
         { action: { label: "Undo", onClick: () => unbinRef.current(binned, false) } }
       );
-    return deleted.length;
+    return deleted.length + missing.length;
   };
 
   // Delete puts a result in the bin. For good, and only after a question: what
