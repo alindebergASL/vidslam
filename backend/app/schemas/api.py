@@ -573,7 +573,8 @@ class StudioJobOut(BaseModel):
     # "remove_background" | "upscale", made from a Studio picture
     # (source_job_id) or a Cast picture (source_asset_id), or
     # "extract_frame", a frame of a Studio clip (source_job_id) or of an
-    # uploaded video (no source: the video isn't kept); options holds
+    # uploaded video (no source: the video isn't kept), or "upload_image", a
+    # photo from the owner's device (options {"upload": its name}); options holds
     # e.g. {"factor": 2} or {"at": "last", "seconds": 4.95}. A clip can be
     # "join_clips": finished Studio clips played back to back (no single
     # source; options {"job_ids": [...], "transition", "crossfade",

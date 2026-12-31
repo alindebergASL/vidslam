@@ -605,9 +605,10 @@ export type StudioJob = {
    *  ("extract_frame": a frame saved from a clip or an uploaded video;
    *  "join_clips": finished clips played back to back, see options.job_ids;
    *  "upload_video": a video uploaded from this device, kept as a clip;
+   *  "upload_image": a photo from this device, kept as a picture;
    *  "edit": "Change this", a new version of a picture made from the picture
    *  and a sentence, its prompt). */
-  operation?: "" | ImageOp | "extract_frame" | "join_clips" | "upload_video" | "edit";
+  operation?: "" | ImageOp | "extract_frame" | "join_clips" | "upload_video" | "upload_image" | "edit";
   /** The Studio picture (or, for a saved frame, the clip) an operation ran on ("from #12"). */
   source_job_id?: number | null;
   /** The Cast/ingredient picture an operation ran on. */
@@ -1841,12 +1842,13 @@ export const FRAME_VIDEO_MAX_MB = 50;
  *  form; answers the new Studio job. */
 const inFolder = (id?: number | null): Record<string, string> => (id ? { folder_id: String(id) } : {});
 
-async function postVideo(
+async function postFile(
   path: string,
   file: File,
   owner: { kind: StudioOwnerKind; id: number },
   fields: Record<string, string>,
   fallback: string,
+  what: "video" | "photo" = "video",
 ): Promise<StudioJob> {
   const fd = new FormData();
   fd.append("file", file);
@@ -1859,7 +1861,7 @@ async function postVideo(
     // A proxy in front of the API may refuse a large upload with its own
     // HTML page: never show that, say what went wrong instead. Its limit
     // may be lower than the API's, so no size is named.
-    let detail = r.status === 413 ? "This video is too large for the server to accept. Pick a shorter or smaller one." : fallback;
+    let detail = r.status === 413 ? `This ${what} is too large for the server to accept. Pick a ${what === "video" ? "shorter or " : ""}smaller one.` : fallback;
     try {
       const parsed = JSON.parse(text);
       if (parsed?.detail) detail = typeof parsed.detail === "string" ? parsed.detail : JSON.stringify(parsed.detail);
@@ -3184,11 +3186,14 @@ export const api = {
   /** A new finished Studio clip: a video from this device (the picture safety
    *  check looks at frames across it first). */
   uploadVideo: (file: File, owner: { kind: StudioOwnerKind; id: number }, folderId?: number | null) =>
-    postVideo("/api/studio/upload-video", file, owner, inFolder(folderId), "Couldn't upload the video. Please try again."),
+    postFile("/api/studio/upload-video", file, owner, inFolder(folderId), "Couldn't upload the video. Please try again."),
+  /** A new Studio picture: a photo from this device (the picture safety check looks at it first). */
+  uploadPhoto: (file: File, owner: { kind: StudioOwnerKind; id: number }, folderId?: number | null) =>
+    postFile("/api/studio/upload-photo", file, owner, inFolder(folderId), "Couldn't add the photo. Please try again.", "photo"),
   /** A new Studio picture: a frame of a video from this device (the video isn't kept;
    *  the picture safety check looks at the frame first). */
   frameFromVideo: (file: File, owner: { kind: StudioOwnerKind; id: number }, at: FrameAt, folderId?: number | null) =>
-    postVideo(
+    postFile(
       "/api/studio/frame-from-video",
       file,
       owner,

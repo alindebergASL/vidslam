@@ -936,6 +936,8 @@ def retry_job(job_id: int, response: Response, body: Optional[StudioRetryRequest
         return _beside(db, _frame_from_clip(db, src.source_job_id, video_ops.at_of(src), response), src)
     if src.operation == "upload_video":
         raise HTTPException(409, "An uploaded video can't be made again; upload it again")
+    if src.operation == "upload_image":
+        raise HTTPException(409, "An uploaded photo can't be made again; upload it again")
     if src.operation == "join_clips":
         # Joins the same clips again, the same way (free, no model).
         from ..services import video_ops
@@ -1542,6 +1544,38 @@ def _drop_continue_frame(db: Session, frame_id: int) -> None:
 
 
 # ---------- a video uploaded as a clip ----------
+
+
+@router.post("/upload-photo", response_model=StudioJobOut, status_code=201,
+             # Its own, lighter limit: a day's photos come in one go, each one cheap call.
+             dependencies=[Depends(rate_limit("photos", scale=4))])
+def upload_photo(
+    file: UploadFile = File(...),
+    owner_kind: Literal["avatar", "ingredient", "none"] = Form("none"),
+    owner_id: int = Form(0),
+    folder_id: Optional[int] = Form(None),
+    db: Session = Depends(get_db),
+) -> StudioJobOut:
+    """Keep a photo from this device as a finished Studio picture, for
+    nobody unless an owner is named. The picture safety check looks at it
+    before anything is stored (a vision call costing a fraction of a cent:
+    refused past the budget's hard stop, before anything is read), and it
+    is refused when that can't run (see services/photo_uploads.py)."""
+    from ..services import photo_uploads, video_ops
+
+    budget_guard()
+    if not owner_exists(db, owner_kind, owner_id):
+        raise HTTPException(404, "owner not found")
+    _check_folder(db, folder_id)
+    try:
+        job = photo_uploads.photo_from_upload(
+            db, owner_kind=owner_kind, owner_id=owner_id, file=file.file, filename=file.filename or "",
+            content_type=file.content_type or "", folder_id=folder_id)
+    except video_ops.OpError as e:
+        raise HTTPException(e.status, e.message) from e
+    out = _with_costs(db, [job])[0]
+    out.batch_ids = [job.id]
+    return out
 
 
 @router.post("/upload-video", response_model=StudioJobOut, status_code=201,

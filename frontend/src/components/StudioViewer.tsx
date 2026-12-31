@@ -15,7 +15,7 @@ import { clockText, frameSeconds } from "@/components/FrameFromVideo";
 /** Operations made here without a model and without one original picture
  *  (a saved frame, joined clips, an uploaded video): no Compare, no "Try
  *  another model". */
-const NO_ORIGINAL: string[] = ["extract_frame", "join_clips", "upload_video"];
+const NO_ORIGINAL: string[] = ["extract_frame", "join_clips", "upload_video", "upload_image"];
 
 /** One thing the viewer can show: a Studio result or a cast picture. */
 export type ViewerItem = {
@@ -357,6 +357,8 @@ export function StudioViewer({
         `Uploaded video${job.options?.upload ? ` (${job.options.upload})` : ""}` +
           `${job.options?.has_audio === false ? " · no sound" : ""} · free`
       );
+    } else if (job.operation === "upload_image") {
+      details.push(`Uploaded photo${job.options?.upload ? ` (${job.options.upload})` : ""} · free`);
     } else if (job.provider_model) details.push(job.provider_model);
     // Sound was turned off for this generated clip.
     if (isVideo && !job.operation && job.audio === false) details.push("no sound");
@@ -364,7 +366,9 @@ export function StudioViewer({
     const ranOn = ranOnText(job);
     if (ranOn) details.push(ranOn);
     if (job.result_width && job.result_height) {
-      details.push(`${job.result_width}×${job.result_height} (${nearestAspect(job.result_width, job.result_height)})`);
+      // A photo has whatever shape it has (4:3, 3:2), not one of ours.
+      const shape = job.operation === "upload_image" ? "" : ` (${nearestAspect(job.result_width, job.result_height)})`;
+      details.push(`${job.result_width}×${job.result_height}${shape}`);
     } else if (job.aspect_ratio) {
       details.push(isVideo ? `${job.aspect_ratio} (requested)` : job.aspect_ratio);
     } else {
@@ -394,7 +398,7 @@ export function StudioViewer({
           {idx + 1} / {items.length}
         </span>
         <h2 id={titleId} className="text-sm font-medium truncate flex-1 min-w-0">
-          {job?.label ? `${job.label} · ` : ""}
+          {job?.label && job.label !== item.label ? `${job.label} · ` : ""}
           {item.label}
         </h2>
         {url && (

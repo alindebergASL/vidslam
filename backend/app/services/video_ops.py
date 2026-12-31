@@ -114,6 +114,16 @@ VIDEO_CHECK_UNAVAILABLE = ("The safety check couldn't look at this video, so it 
                            "(OpenRouter must be on and have a key in Settings → API keys).")
 VIDEO_CHECK_DECLINED = ("This video was refused: the safety check model declined to judge it, which counts as "
                         "a no.")
+PHOTO_MINOR_REFUSED = ("This photo was refused: the safety check thinks it shows someone under 18. Photos in "
+                       "Studio can't show anyone under 18.")
+PHOTO_CHECK_UNAVAILABLE = ("The safety check couldn't look at this photo, so it wasn't added. Try again later "
+                           "(OpenRouter must be on and have a key in Settings → API keys).")
+PHOTO_CHECK_DECLINED = ("This photo was refused: the safety check model declined to judge it, which counts as "
+                        "a no.")
+# What a check's messages speak of: (refused, couldn't run, declined).
+CHECK_MESSAGES = {"frame": (MINOR_REFUSED, CHECK_UNAVAILABLE, CHECK_DECLINED),
+                  "video": (VIDEO_MINOR_REFUSED, VIDEO_CHECK_UNAVAILABLE, VIDEO_CHECK_DECLINED),
+                  "photo": (PHOTO_MINOR_REFUSED, PHOTO_CHECK_UNAVAILABLE, PHOTO_CHECK_DECLINED)}
 NOT_A_VIDEO = "That file isn't a video this app can read (MP4, MOV, WebM, MKV or AVI)."
 # A file that reads as a video but couldn't be prepared (its decoding
 # failed or was cut off): not called "not a video".
@@ -296,7 +306,7 @@ def check_clip_used_whole(db: Session, src: models.AssetGenerationJob, seconds: 
             frame = Path(tmp) / f"frame{i}.png"
             frame.write_bytes(data)
             frames.append((frame, data))
-        check_uploaded_frames(frames, f"clip #{src.id}", video=True)
+        check_uploaded_frames(frames, f"clip #{src.id}", of="video")
 
 
 def grab_for_job(db: Session, job: models.AssetGenerationJob) -> tuple[bytes, float]:
@@ -383,24 +393,24 @@ def check_uploaded_frame(path: Path, data: bytes, label: str) -> None:
     check_uploaded_frames([(path, data)], label)
 
 
-def check_uploaded_frames(frames: list[tuple[Path, bytes]], label: str, *, video: bool = False) -> None:
+def check_uploaded_frames(frames: list[tuple[Path, bytes]], label: str, *, of: str = "frame") -> None:
     """The checks every one of `frames` (a frame's file and its bytes) of an
     uploaded video must pass before anything of it is stored: the picture
     minors check on all of them, then, on a clean deployment, the explicit
     picture check on each. Any frame failing refuses the lot; no answer is
-    a no. `video`: the messages speak of the video (a whole uploaded clip),
-    not of one frame. OpError (422 refused, 503 the check couldn't run)."""
+    a no. `of`: what the messages speak of (CHECK_MESSAGES): one frame, a
+    whole uploaded "video", or a "photo" uploaded as it is
+    (photo_uploads). OpError (422 refused, 503 the check couldn't run)."""
     from . import explicit_check, minor_check
 
-    refused, unavailable, declined = ((VIDEO_MINOR_REFUSED, VIDEO_CHECK_UNAVAILABLE, VIDEO_CHECK_DECLINED)
-                                      if video else (MINOR_REFUSED, CHECK_UNAVAILABLE, CHECK_DECLINED))
+    refused, unavailable, declined = CHECK_MESSAGES[of]
     if not frames:
         raise OpError(503, unavailable)
     digests = [hashlib.sha256(data).hexdigest() for _path, data in frames]
     pictures = [SimpleNamespace(id=i, checksum=digests[i], file_path=str(path),
                                 original_filename=label if len(frames) == 1 else f"{label} (frame {i + 1})")
                 for i, (path, _data) in enumerate(frames)]
-    seen = minor_check.check_pictures("an uploaded video", pictures)
+    seen = minor_check.check_pictures("an uploaded photo" if of == "photo" else "an uploaded video", pictures)
     if seen["verdict"] == "minor":
         raise OpError(422, refused)
     if seen["verdict"] != "ok":
@@ -441,7 +451,10 @@ def check_uploaded_frames(frames: list[tuple[Path, bytes]], label: str, *, video
     for e in errors:
         if e is not None:
             status = 503 if str(e) == explicit_check.PICTURE_UNAVAILABLE else 422
-            raise OpError(status, str(e)) from None
+            text = str(e)
+            if of == "photo":  # the check's own messages speak of a frame
+                text = text.replace("This frame", "This photo").replace("this frame", "this photo")
+            raise OpError(status, text) from None
 
 
 def frame_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: BinaryIO, filename: str,
@@ -1392,7 +1405,7 @@ def _video_from_upload(db: Session, *, owner_kind: str, owner_id: int, file: Bin
             frame.write_bytes(data)
             frames.append((frame, data))
         _answer_in_time(started)
-        check_uploaded_frames(frames, name, video=True)
+        check_uploaded_frames(frames, name, of="video")
         _answer_in_time(started)  # the browser was already told it failed: not kept
         if not owner_exists(db, owner_kind, owner_id):
             raise OpError(404, "owner not found")  # deleted while the video was prepared
