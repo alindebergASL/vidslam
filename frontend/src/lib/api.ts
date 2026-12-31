@@ -3004,13 +3004,16 @@ export const api = {
     req<StudioJob>(`/api/studio/jobs/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   // The bulk endpoints take at most STUDIO_BULK_MAX ids, so bigger
   // selections go in several requests and the answers are merged.
+  // For what is in the bin or still being made: the server puts one that has
+  // finished, or was put back, since the page looked in the bin (`binned`).
   bulkDeleteStudioJobs: async (ids: number[]) => {
-    const out = { deleted: [] as number[], missing: [] as number[] };
+    const out = { deleted: [] as number[], missing: [] as number[], binned: [] as number[] };
     for (const part of chunks(ids, STUDIO_BULK_MAX)) {
-      const r = await req<{ deleted: number[]; missing: number[] }>("/api/studio/jobs/bulk-delete", {
+      const r = await req<{ deleted: number[]; missing: number[]; binned: number[] }>("/api/studio/jobs/bulk-delete", {
         method: "POST",
-        body: JSON.stringify({ ids: part }),
+        body: JSON.stringify({ ids: part, unfinished: true }),
       });
+      out.binned.push(...r.binned);
       out.deleted.push(...r.deleted);
       out.missing.push(...r.missing);
     }
@@ -3146,8 +3149,6 @@ export const api = {
       body: JSON.stringify(body),
     });
   },
-  deleteStudioJob: (id: number) =>
-    req<void>(`/api/studio/jobs/${id}`, { method: "DELETE" }),
   /** A new Studio job: the picture with its background removed, or ×2/×4 larger. */
   runImageOp: (
     op: ImageOp,

@@ -1267,6 +1267,24 @@ function Studio() {
   const undoKeepRef = useRef(undoKeep);
   undoKeepRef.current = undoKeep;
 
+  // What is in the bin, or still being made. One that finished just before is
+  // in the bin instead, and that is said, with Undo. Answers how many are gone
+  // (one deleted elsewhere is, too).
+  // `before` as for `bin`.
+  const deleteForGood = async (ids: number[], before?: () => void): Promise<number> => {
+    const { deleted, missing, binned } = await api.bulkDeleteStudioJobs(ids);
+    before?.();
+    const left = place === "bin" ? [] : binned;
+    setJobs((cur) => cur.filter((j) => ![...deleted, ...missing, ...left].includes(j.id)));
+    setPendingJobIds((cur) => cur.filter((x) => !ids.includes(x)));
+    if (binned.length > 0)
+      toast.info(
+        `${binned.length} had ${place === "bin" ? "been put back" : "just finished"}, so ${binned.length === 1 ? "it's" : "they're"} in the bin${place === "bin" ? " again" : ""}`,
+        { action: { label: "Undo", onClick: () => unbinRef.current(binned, false) } }
+      );
+    return deleted.length + missing.length;
+  };
+
   // Delete puts a result in the bin. For good, and only after a question: what
   // is in the bin already, and what is still being made (it can't go in).
   const bulkDelete = async () => {
@@ -1300,11 +1318,8 @@ function Studio() {
         setChecked([]);
         return;
       }
-      const res = await api.bulkDeleteStudioJobs(ids);
-      const gone = [...res.deleted, ...res.missing];
-      setJobs((cur) => cur.filter((j) => !gone.includes(j.id)));
-      setPendingJobIds((cur) => cur.filter((x) => !gone.includes(x)));
-      toast.success(`Deleted ${res.deleted.length === 1 ? "1 result" : `${res.deleted.length} results`}`);
+      const deleted = await deleteForGood(ids);
+      if (deleted > 0) toast.success(`Deleted ${deleted === 1 ? "1 result" : `${deleted} results`}`);
       setChecked([]);
     } catch (e: any) {
       toast.error(errorText(e, "Delete failed"));
@@ -1337,21 +1352,15 @@ function Studio() {
         : `"${t.label}" from the cast (projects that use it lose this picture)`;
     const running = t.job && isRunning ? ` ${chargeNote(t.job)}` : "";
     if (!window.confirm(`Delete ${what}? This can't be undone.${running}`)) return;
-    if (t.job && isRunning) {
-      // It may have finished while that was asked: then it goes in the bin like any other.
-      const res = await bin([t.job.id], true, { chosen: true, quiet: true, before: onDeleted });
-      if (!res || res.moved.length > 0) return;
-    }
     try {
       if (t.kind === "job" && t.jobId) {
-        await api.deleteStudioJob(t.jobId);
-        setPendingJobIds((cur) => cur.filter((x) => x !== t.jobId));
+        if ((await deleteForGood([t.jobId], onDeleted)) > 0) toast.success("Deleted");
       } else if (t.assetId) {
         await api.deleteAsset(t.assetId);
         setSelectedRefs((cur) => cur.filter((x) => x !== t.assetId));
+        onDeleted?.();
+        toast.success("Deleted");
       }
-      onDeleted?.();
-      toast.success("Deleted");
     } catch (e: any) {
       toast.error(errorText(e, "Delete failed"));
     }

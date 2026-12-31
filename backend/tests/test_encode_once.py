@@ -328,6 +328,19 @@ def test_wrong_colour_tags_fail(made):
         _check(other, [a], frames=48)
 
 
+def test_pictures_tagged_otherwise_than_the_file_fail(made, monkeypatch):
+    """The file says BT.709 and its pictures don't. FFmpeg before 8.1 answers
+    for the pictures in both places, later ones for the file in the first, so
+    the first is told here: only the check of the pictures can find it."""
+    a, _b, tile = made
+    other = tile("f.mp4", [a], "-bsf:v", "h264_metadata=matrix_coefficients=6")
+    monkeypatch.setattr(r, "probe_colour", lambda *args, **kw: vc.BT709)
+    assert vc.picture_colour(a) == vc.BT709
+    assert vc.picture_colour(other) == ("smpte170m", *vc.BT709[1:])
+    with pytest.raises(vc.VideoCheckFailed, match="colour tags.*smpte170m"):
+        _check(other, [a], frames=48)
+
+
 def test_a_piece_that_does_not_decode_fails(made):
     """The copy is faithful, so only decoding shows it."""
     a, b, tile = made

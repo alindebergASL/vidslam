@@ -10,22 +10,36 @@ set -uo pipefail
 
 FONT_DIR=/usr/share/fonts/truetype/dejavu
 MIRRORS=/etc/apt/apt-mirrors.txt  # nearest first
-RELEASE=ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz
+# One build, so that a fallback today is the one tested before. Month-end
+# builds are kept for long, daily ones for about two weeks: when this one is
+# gone, take a newer month-end one, its sum from that release's checksums.sha256.
+BUILD=autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz
+BUILD_SHA256=3bd3f0fbc19de29dc1ab395ca8539cd4f202d6a95be6a7ff7a8e2ddb966f92da
 have_all() {
   command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null && [ -f "$FONT_DIR/DejaVuSans-Bold.ttf" ]
 }
 
+nearby_mirror_out() {
+  if grep -qs "^[^#]*//archive.ubuntu.com" "$MIRRORS"; then
+    sudo sed -i "/azure/d" "$MIRRORS"
+  fi
+}
+
 if ! have_all; then
   APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
-  timeout 240 sudo apt-get $APT update || echo "apt update failed or timed out"
+  for attempt in 1 2 3; do
+    # Without Error-Mode a list that couldn't be fetched is only a warning.
+    timeout 90 sudo apt-get $APT -o APT::Update::Error-Mode=any update && break
+    echo "apt update attempt $attempt failed or timed out"
+    nearby_mirror_out
+    [ "$attempt" = 3 ] || sleep 5
+  done
   for attempt in 1 2 3; do
     timeout 180 sudo apt-get $APT install -y --no-install-recommends ffmpeg fonts-dejavu-core && break
     echo "apt install attempt $attempt failed or timed out"
     sleep 5
     sudo dpkg --configure -a || true  # in case it was stopped halfway through unpacking
-    if grep -qs "^[^#]*//archive.ubuntu.com" "$MIRRORS"; then
-      sudo sed -i "/azure/d" "$MIRRORS"
-    fi
+    nearby_mirror_out
   done
 fi
 
@@ -40,7 +54,8 @@ fetch() {  # url dest
 tmp=$(mktemp -d)
 if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
   echo "installing a prebuilt ffmpeg release"
-  fetch "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$RELEASE" "$tmp/ffmpeg.tar.xz" || exit 1
+  fetch "https://github.com/BtbN/FFmpeg-Builds/releases/download/$BUILD" "$tmp/ffmpeg.tar.xz" || exit 1
+  echo "$BUILD_SHA256  $tmp/ffmpeg.tar.xz" | sha256sum -c - || exit 1
   tar -xJf "$tmp/ffmpeg.tar.xz" -C "$tmp" || exit 1
   sudo install -m 0755 "$tmp"/ffmpeg-*/bin/ffmpeg "$tmp"/ffmpeg-*/bin/ffprobe /usr/local/bin/
 fi
@@ -54,6 +69,8 @@ if [ ! -f "$FONT_DIR/DejaVuSans-Bold.ttf" ]; then
 fi
 rm -rf "$tmp"
 
+# Installed isn't enough: they must run (a half-unpacked one doesn't).
+ffmpeg -hide_banner -version >/dev/null && ffprobe -hide_banner -version >/dev/null || exit 1
 ffmpeg -hide_banner -version | head -1
 ffprobe -hide_banner -version | head -1
 ls "$FONT_DIR"/DejaVuSans.ttf "$FONT_DIR"/DejaVuSans-Bold.ttf
