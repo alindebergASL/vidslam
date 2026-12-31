@@ -25,10 +25,10 @@ from ..schemas.api import (
     StudioBulkAssignOut,
     StudioBulkBin,
     StudioBulkBinOut,
+    StudioBulkDelete,
     StudioBulkDeleteOut,
     StudioBulkFavorite,
     StudioBulkFavoriteOut,
-    StudioBulkIds,
     StudioBulkMove,
     StudioBulkMoveOut,
     StudioBulkSave,
@@ -644,11 +644,21 @@ def cancel_job(job_id: int, db: Session = Depends(get_db)) -> StudioJobOut:
 
 
 @router.post("/jobs/bulk-delete", response_model=StudioBulkDeleteOut)
-def bulk_delete(body: StudioBulkIds, db: Session = Depends(get_db)) -> StudioBulkDeleteOut:
+def bulk_delete(body: StudioBulkDelete, db: Session = Depends(get_db)) -> StudioBulkDeleteOut:
+    """Delete for good. With `unfinished`, only what is still being made (or
+    in the bin already): what has finished in the meantime goes in the bin,
+    decided here so that none can finish in between."""
+    binned: set[int] = set()
+    if body.unfinished:
+        studio_bin.lock_live(db, body.ids)  # PostgreSQL holds the rows from here, SQLite from the update
+        binned = _set_binned(db, True, [models.AssetGenerationJob.id.in_(body.ids)])
+        db.expire_all()  # read as they are now, not as before the wait
     deleted: list[int] = []
     missing: list[int] = []
     files: list[str] = []
     for job_id in body.ids:
+        if job_id in binned:
+            continue
         j = _live_job(db, job_id)
         if j is None:
             missing.append(job_id)
@@ -657,7 +667,7 @@ def bulk_delete(body: StudioBulkIds, db: Session = Depends(get_db)) -> StudioBul
         deleted.append(job_id)
     db.commit()
     _remove_files(db, files)
-    return StudioBulkDeleteOut(deleted=deleted, missing=missing)
+    return StudioBulkDeleteOut(deleted=deleted, missing=missing, binned=[i for i in body.ids if i in binned])
 
 
 # ---------- folders ----------
@@ -756,6 +766,17 @@ def bulk_move(body: StudioBulkMove, db: Session = Depends(get_db)) -> StudioBulk
                              missing=[i for i in body.ids if i not in was])
 
 
+def _set_binned(db: Session, binned: bool, which: list) -> set[int]:
+    """Put the finished ones among `which` in the bin, or take them out (the
+    caller commits). Answers the ones it moved."""
+    Job = models.AssetGenerationJob
+    return set(db.execute(
+        update(Job).where(*which, Job.status.in_(("completed", "saved", "failed")),
+                          Job.binned_at.is_(None) if binned else Job.binned_at.is_not(None))
+        .values(binned_at=datetime.utcnow() if binned else None, updated_at=Job.updated_at)
+        .returning(Job.id), execution_options={"synchronize_session": False}).scalars())
+
+
 @router.post("/jobs/bulk-bin", response_model=StudioBulkBinOut)
 def bulk_bin(body: StudioBulkBin, db: Session = Depends(get_db)) -> StudioBulkBinOut:
     """Put finished results in the bin, or take them out. Nothing is deleted
@@ -771,14 +792,10 @@ def bulk_bin(body: StudioBulkBin, db: Session = Depends(get_db)) -> StudioBulkBi
         if body.keep not in live or live[body.keep].status not in ("completed", "saved"):
             raise HTTPException(409, "The one to keep was deleted, so nothing was put in the bin")
         studio_bin.take_out(db, [body.keep])
-    which = [Job.id.in_(body.ids), Job.status.in_(("completed", "saved", "failed"))]
-    which += [Job.binned_at.is_(None) if body.binned else Job.binned_at.is_not(None)]
+    which = [Job.id.in_(body.ids)]
     if body.binned and not body.chosen:
         which += [Job.favorite.is_(False), Job.name == ""]
-    changed = set(db.execute(
-        update(Job).where(*which).values(binned_at=datetime.utcnow() if body.binned else None,
-                                         updated_at=Job.updated_at)
-        .returning(Job.id), execution_options={"synchronize_session": False}).scalars())
+    changed = _set_binned(db, body.binned, which)
     db.commit()
     return StudioBulkBinOut(changed=[i for i in body.ids if i in changed],
                             missing=[i for i in body.ids if i not in changed])

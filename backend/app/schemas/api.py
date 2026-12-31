@@ -771,9 +771,16 @@ class StudioBulkSave(StudioBulkIds):
     asset_type: Optional[str] = None
 
 
+class StudioBulkDelete(StudioBulkIds):
+    # These were still being made when Delete was asked about: one that has
+    # finished since goes in the bin instead.
+    unfinished: bool = False
+
+
 class StudioBulkDeleteOut(BaseModel):
     deleted: list[int]
     missing: list[int]
+    binned: list[int] = []  # with `unfinished`: had finished, so it's in the bin
 
 
 class StudioBulkFavoriteOut(BaseModel):

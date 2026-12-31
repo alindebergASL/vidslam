@@ -252,7 +252,7 @@ def test_bulk_delete_tombstones_hides_and_reports_missing(auth_client):
     gone = _job(status="deleted")
     r = auth_client.post("/api/studio/jobs/bulk-delete", json={"ids": [a["id"], b["id"], clip, gone, 99999]})
     assert r.status_code == 200, r.text
-    assert r.json() == {"deleted": [a["id"], b["id"], clip], "missing": [gone, 99999]}
+    assert r.json() == {"deleted": [a["id"], b["id"], clip], "missing": [gone, 99999], "binned": []}
     assert _ids(auth_client) == [keep["id"]]
     for jid in (a["id"], b["id"], clip):
         assert auth_client.get(f"/api/studio/jobs/{jid}").status_code == 404

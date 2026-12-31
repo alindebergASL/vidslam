@@ -15,17 +15,27 @@ have_all() {
   command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null && [ -f "$FONT_DIR/DejaVuSans-Bold.ttf" ]
 }
 
+nearby_mirror_out() {
+  if grep -qs "^[^#]*//archive.ubuntu.com" "$MIRRORS"; then
+    sudo sed -i "/azure/d" "$MIRRORS"
+  fi
+}
+
 if ! have_all; then
   APT="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
-  timeout 240 sudo apt-get $APT update || echo "apt update failed or timed out"
+  for attempt in 1 2 3; do
+    # Without Error-Mode a list that couldn't be fetched is only a warning.
+    timeout 90 sudo apt-get $APT -o APT::Update::Error-Mode=any update && break
+    echo "apt update attempt $attempt failed or timed out"
+    nearby_mirror_out
+    [ "$attempt" = 3 ] || sleep 5
+  done
   for attempt in 1 2 3; do
     timeout 180 sudo apt-get $APT install -y --no-install-recommends ffmpeg fonts-dejavu-core && break
     echo "apt install attempt $attempt failed or timed out"
     sleep 5
     sudo dpkg --configure -a || true  # in case it was stopped halfway through unpacking
-    if grep -qs "^[^#]*//archive.ubuntu.com" "$MIRRORS"; then
-      sudo sed -i "/azure/d" "$MIRRORS"
-    fi
+    nearby_mirror_out
   done
 fi
 
@@ -54,6 +64,8 @@ if [ ! -f "$FONT_DIR/DejaVuSans-Bold.ttf" ]; then
 fi
 rm -rf "$tmp"
 
+# Installed isn't enough: they must run (a half-unpacked one doesn't).
+ffmpeg -hide_banner -version >/dev/null && ffprobe -hide_banner -version >/dev/null || exit 1
 ffmpeg -hide_banner -version | head -1
 ffprobe -hide_banner -version | head -1
 ls "$FONT_DIR"/DejaVuSans.ttf "$FONT_DIR"/DejaVuSans-Bold.ttf

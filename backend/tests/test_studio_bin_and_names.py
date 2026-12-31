@@ -321,6 +321,63 @@ def test_what_is_still_being_made_is_not_put_in_by_delete(auth_client):
     assert r.json() == {"changed": [], "missing": [running]}
 
 
+def test_what_finished_just_before_delete_goes_in_the_bin(auth_client):
+    """Delete was asked about something still being made; the server decides
+    what it is when it gets there."""
+    from app.db import SessionLocal
+    from app.models import AssetGenerationJob as Job
+
+    aid = _avatar(auth_client)
+    done = _picture(auth_client, aid)  # finished while the question was open
+    star, old = (_picture(auth_client, aid)["id"] for _ in range(2))
+    auth_client.patch(f"{JOBS}/{star}", json={"favorite": True})
+    _bin(auth_client, [old])
+    with SessionLocal() as db:
+        rows = [Job(owner_kind="none", owner_id=0, prompt="x", status=s) for s in ("pending", "polling")]
+        db.add_all(rows)
+        db.commit()
+        running = [r.id for r in rows]
+
+    def delete(ids, **more):
+        r = auth_client.post(f"{JOBS}/bulk-delete", json={"ids": ids, **more})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    assert delete([done["id"], running[0], star, old, 999999, running[1]], unfinished=True) == {
+        "deleted": [running[0], old, running[1]], "missing": [999999], "binned": [done["id"], star]}
+    assert _ids(auth_client, binned=True) == [star, done["id"]] and Path(done["result_path"]).exists()
+    assert _bin(auth_client, [done["id"]], binned=False)["changed"] == [done["id"]]
+    # Without it, for good, as asked.
+    assert delete([done["id"]]) == {"deleted": [done["id"]], "missing": [], "binned": []}
+
+
+def test_a_result_that_lands_during_the_delete_is_not_lost(auth_client):
+    """The worker commits its result while the delete waits for the row."""
+    import threading
+
+    from app.db import SessionLocal, engine
+    from app.models import AssetGenerationJob as Job
+
+    if engine.dialect.name != "postgresql":
+        pytest.skip("rows are only locked by PostgreSQL")
+    with SessionLocal() as db:
+        row = Job(owner_kind="none", owner_id=0, prompt="x", status="polling")
+        db.add(row)
+        db.commit()
+        jid = row.id
+    said = []
+    with SessionLocal() as worker:
+        worker.query(Job).filter(Job.id == jid).update({"status": "completed"})
+        t = threading.Thread(target=lambda: said.append(
+            auth_client.post(f"{JOBS}/bulk-delete", json={"ids": [jid], "unfinished": True}).json()))
+        t.start()
+        t.join(1)
+        assert t.is_alive()  # it waits
+        worker.commit()
+    t.join(20)
+    assert said == [{"deleted": [], "missing": [], "binned": [jid]}]
+
+
 def _empty(client, until=None) -> dict:
     r = client.post("/api/studio/bin/empty", params={"until": until or client.get("/api/studio/bin").json()["until"]})
     assert r.status_code == 200, r.text
