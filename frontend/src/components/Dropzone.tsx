@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
+import { errorText } from "@/lib/api";
 
 /** Every image picker's `accept`: HEIC/HEIF is the iPhone camera default
  * (the backend converts it to JPEG). Extensions help pickers that don't know
@@ -32,6 +33,8 @@ type Props = {
   onSettled?: (results: DropzoneFileResult[]) => void;
   /** Adds a "Take photo" button (rear camera) on touch devices. */
   capture?: boolean;
+  /** Files picked or dropped before this opened: uploaded at once. */
+  initial?: File[];
 };
 
 export function Dropzone({
@@ -43,23 +46,31 @@ export function Dropzone({
   concurrency = 2,
   onSettled,
   capture = false,
+  initial,
 }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
   const [touch, setTouch] = useState(false);
   useEffect(() => {
-    if (!capture || typeof window === "undefined" || !window.matchMedia) return;
-    setTouch(window.matchMedia("(pointer: coarse)").matches);
-  }, [capture]);
+    setTouch(Boolean(window.matchMedia?.("(pointer: coarse)").matches));
+  }, []);
   const [over, setOver] = useState(false);
   const [progress, setProgress] = useState<
-    { name: string; state: "pending" | "uploading" | "done" | "error"; error?: string }[]
+    { id: number; name: string; state: "pending" | "uploading" | "done" | "error"; error?: string }[]
   >([]);
+  const nextId = useRef(0);
 
   const runBatch = useCallback(
     async (files: File[]) => {
       if (!files.length) return;
-      setProgress(files.map((f) => ({ name: f.name, state: "pending" })));
+      // Beside what an earlier pick is still uploading.
+      const ids = files.map(() => nextId.current++);
+      const mark = (i: number, to: { state: "uploading" | "done" | "error"; error?: string }) =>
+        setProgress((p) => p.map((r) => (r.id === ids[i] ? { ...r, ...to } : r)));
+      setProgress((p) => [
+        ...p.filter((r) => r.state !== "error"),
+        ...files.map((f, i) => ({ id: ids[i], name: f.name, state: "pending" as const })),
+      ]);
 
       const results: DropzoneFileResult[] = new Array(files.length);
       let cursor = 0;
@@ -67,17 +78,15 @@ export function Dropzone({
         while (true) {
           const i = cursor++;
           if (i >= files.length) return;
-          setProgress((p) => p.map((r, idx) => (idx === i ? { ...r, state: "uploading" } : r)));
+          mark(i, { state: "uploading" });
           try {
             await onUpload(files[i]);
             results[i] = { name: files[i].name, ok: true };
-            setProgress((p) => p.map((r, idx) => (idx === i ? { ...r, state: "done" } : r)));
-          } catch (e: any) {
-            const msg = e?.message || "Upload failed";
+            mark(i, { state: "done" });
+          } catch (e) {
+            const msg = errorText(e, "Upload failed");
             results[i] = { name: files[i].name, ok: false, error: msg };
-            setProgress((p) =>
-              p.map((r, idx) => (idx === i ? { ...r, state: "error", error: msg } : r))
-            );
+            mark(i, { state: "error", error: msg });
           }
         }
       });
@@ -86,11 +95,18 @@ export function Dropzone({
       // Clear the per-file list shortly after success so the drawer doesn't
       // accumulate stale rows across batches; keep errors visible.
       setTimeout(() => {
-        setProgress((p) => p.filter((r) => r.state === "error"));
+        setProgress((p) => p.filter((r) => r.state !== "done" || !ids.includes(r.id)));
       }, 1800);
     },
     [concurrency, onUpload, onSettled]
   );
+
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current || !initial?.length) return;
+    started.current = true;
+    runBatch(initial);
+  }, [initial, runBatch]);
 
   const onFiles = (list: FileList | null) => {
     if (!list || disabled) return;
@@ -132,7 +148,7 @@ export function Dropzone({
         )}
       >
         <div className="text-sm">
-          {over ? "Drop files to upload" : "Drag files here or click to browse"}
+          {over ? "Drop files to upload" : touch ? "Tap to choose pictures" : "Drag files here or click to browse"}
         </div>
         {hint && <div className="text-xs text-ink-400 mt-1">{hint}</div>}
         <input
@@ -176,11 +192,11 @@ export function Dropzone({
 
       {progress.length > 0 && (
         <ul className="space-y-1 text-xs">
-          {progress.map((r, i) => (
+          {progress.map((r) => (
             <li
-              key={`${r.name}-${i}`}
+              key={r.id}
               className={clsx(
-                "flex items-center gap-2 rounded-sm px-2 py-1",
+                "flex flex-wrap items-center gap-x-2 rounded-sm px-2 py-1",
                 r.state === "done" && "bg-emerald-500/10 text-emerald-300",
                 r.state === "error" && "bg-red-500/10 text-red-300",
                 (r.state === "uploading" || r.state === "pending") && "bg-ink-800 text-ink-200"
@@ -190,9 +206,7 @@ export function Dropzone({
                 {r.state === "done" ? "✓" : r.state === "error" ? "✕" : r.state === "uploading" ? "…" : "·"}
               </span>
               <span className="truncate flex-1">{r.name}</span>
-              {r.state === "error" && r.error && (
-                <span className="text-xs text-red-300/80 truncate max-w-[40%]">{r.error}</span>
-              )}
+              {r.state === "error" && r.error && <span className="basis-full pl-6 break-words">{r.error}</span>}
             </li>
           ))}
         </ul>

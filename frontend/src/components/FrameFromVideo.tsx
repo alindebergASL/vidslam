@@ -176,7 +176,7 @@ export function FrameFromVideoDialog({
 }
 
 /** Who a picture or clip from this device is for. */
-function OwnerSelect({
+export function OwnerSelect({
   id,
   label,
   avatars,

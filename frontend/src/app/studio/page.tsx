@@ -26,6 +26,7 @@ import {
 import { TileMenu, TileMenuItem } from "@/components/TileMenu";
 import { UseInProjectDialog } from "@/components/UseInProjectDialog";
 import { FrameFromVideoDialog, UploadVideoDialog } from "@/components/FrameFromVideo";
+import { DropPhotos, UploadPhotosDialog } from "@/components/UploadPhotos";
 import {
   NOBODY,
   OwnerOptions,
@@ -728,6 +729,23 @@ function Studio() {
     setPendingJobIds((prev) => Array.from(new Set([...prev, ...ids])));
   };
 
+  // Photos that were uploaded together. The page may have moved on meanwhile
+  // (the window can be closed while they go up), so this is the latest one.
+  const photosAdded = (added: StudioJob[], failed: { name: string; error: string }[], stillOpen: boolean) => {
+    const n = (count: number) => (count === 1 ? "1 photo" : `${count} photos`);
+    if (added.length > 0) {
+      if (view === "clips") setView("all");
+      if (folderId === null || added.every((j) => j.folder_id === folderId))
+        addCreated([...added].sort((a, b) => b.id - a.id));
+      toast.success(`Added ${n(added.length)}`);
+    }
+    // The window lists them while it is open.
+    if (failed.length > 0 && !stillOpen)
+      toast.error(`${n(failed.length)} couldn't be added. ${failed[0].name}: ${failed[0].error}`);
+  };
+  const photosAddedRef = useRef(photosAdded);
+  photosAddedRef.current = photosAdded;
+
   const retry = async (job: StudioJob, model?: string) => {
     try {
       const j = await api.retryStudioJob(job.id, model ? { model } : {});
@@ -786,6 +804,8 @@ function Studio() {
   const [framing, setFraming] = useState(false);
   // A video from this device kept as a clip.
   const [uploadingVideo, setUploadingVideo] = useState(false);
+  // "Upload photos" is open; the files are those dropped on the page to open it.
+  const [uploadingPhotos, setUploadingPhotos] = useState<File[] | null>(null);
   // "Continue this clip": the finished clip the dialog continues.
   const [continuing, setContinuing] = useState<StudioJob | null>(null);
   // Rough price of continuing a clip with its own model, for its menu ("" = unknown):
@@ -809,8 +829,11 @@ function Studio() {
 
   // Rough price of running a job again with this model ("" = unknown).
   const modelOptionsFor = (job: StudioJob): ModelOption[] =>
-    job.operation === "extract_frame" || job.operation === "join_clips" || job.operation === "upload_video"
-      ? [] // a saved frame, joined clips or an uploaded video have no model to pick
+    job.operation === "extract_frame" ||
+    job.operation === "join_clips" ||
+    job.operation === "upload_video" ||
+    job.operation === "upload_image"
+      ? [] // a saved frame, joined clips or an upload have no model to pick
       : job.operation === "edit"
       ? changeModels(imageModels) // "Change this" runs again on a model that takes a picture
       : job.operation
@@ -823,7 +846,12 @@ function Studio() {
           job.audio !== false
         );
   const retryPrice = (job: StudioJob): string => {
-    if (job.operation === "extract_frame" || job.operation === "join_clips" || job.operation === "upload_video")
+    if (
+      job.operation === "extract_frame" ||
+      job.operation === "join_clips" ||
+      job.operation === "upload_video" ||
+      job.operation === "upload_image"
+    )
       return "free";
     const m = modelOptionsFor(job).find((x) => x.id === job.provider_model);
     // With reference pictures a Sogni model runs again on its Sogni editor,
@@ -899,7 +927,11 @@ function Studio() {
         label:
           j.name ||
           j.prompt.slice(0, 60) ||
-          (j.operation === "upload_video" ? j.options?.upload || "Uploaded video" : `${j.output_kind} job`),
+          (j.operation === "upload_video"
+            ? j.options?.upload || "Uploaded video"
+            : j.operation === "upload_image"
+            ? j.options?.upload || "Uploaded photo"
+            : `${j.output_kind} job`),
         sub: `${isImage ? "Image" : "Clip"}${j.audio === false ? " · no sound" : ""} · ${forWhom(j, avatars, ingredients)}`,
         status: j.status,
         jobId: j.id,
@@ -1557,12 +1589,17 @@ function Studio() {
           </div>
           <div className="ml-auto shrink-0">
             <TileMenu
-              text="From a video ▾"
-              label="Add from a video on this device"
+              text="Upload ▾"
+              label="Upload from this device"
               className="btn-ghost text-xs whitespace-nowrap px-3 sm:px-4"
               items={[
                 {
-                  label: "Upload a video…",
+                  label: "Photos…",
+                  onSelect: () => setUploadingPhotos([]),
+                  title: "Add photos from this device (their safety check costs a fraction of a cent each)",
+                },
+                {
+                  label: "A video…",
                   onSelect: () => setUploadingVideo(true),
                   title:
                     "Add a video from this device as a clip you can continue or join (its safety check costs a fraction of a cent)",
@@ -1844,8 +1881,8 @@ function Studio() {
               {place === "bin"
                 ? "The bin is empty."
                 : place === "unsorted"
-                ? "Nothing to sort. New work that is for nobody yet shows up here."
-                : "This folder is empty. What you make while it is open goes in it, or use Move… on something you already have."}
+                ? "Nothing to sort. New work and photos that are for nobody yet show up here."
+                : "This folder is empty. What you make or upload while it is open goes in it, or use Move… on something you already have."}
             </div>
           ) : filtersActive && showResults ? (
             <div className="text-ink-300 text-sm py-12 text-center">
@@ -1986,6 +2023,20 @@ function Studio() {
             addCreated(batchPlaceholders(j));
             toast.success("Saved the frame as a picture");
           }}
+        />
+      )}
+
+      <DropPhotos onDrop={setUploadingPhotos} />
+      {uploadingPhotos && (
+        <UploadPhotosDialog
+          avatars={avatars}
+          ingredients={ingredients}
+          defaultOwner={ownerFilter || undefined}
+          folderId={folderId}
+          folderName={folders?.folders.find((f) => f.id === folderId)?.name}
+          initial={uploadingPhotos}
+          onClose={() => setUploadingPhotos(null)}
+          onAdded={(...a) => photosAddedRef.current(...a)}
         />
       )}
 
@@ -2293,7 +2344,12 @@ function TileCard({
       menu.push({ label: "Cancel…", onSelect: onCancel, title: "Stop waiting for this result" });
     }
     // A frame of an uploaded video can't be grabbed again: the video wasn't kept.
-    if (failed && !(job.operation === "extract_frame" && !job.source_job_id) && job.operation !== "upload_video") {
+    if (
+      failed &&
+      !(job.operation === "extract_frame" && !job.source_job_id) &&
+      job.operation !== "upload_video" &&
+      job.operation !== "upload_image"
+    ) {
       menu.push({
         label: retryPrice ? `Retry · ${retryPrice}` : "Retry",
         onSelect: onRetry,
@@ -2360,7 +2416,8 @@ function TileCard({
       (finished || failed) &&
       job.operation !== "extract_frame" &&
       job.operation !== "join_clips" &&
-      job.operation !== "upload_video"
+      job.operation !== "upload_video" &&
+      job.operation !== "upload_image"
     ) {
       menu.push({
         label: "Try another model…",

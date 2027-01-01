@@ -454,8 +454,8 @@ def _steps(db: Session, job: models.AssetGenerationJob) -> list[_Step]:
         src = db.get(models.AssetGenerationJob, job.source_job_id)
         if src is not None:
             return [src]
-    # The source is gone (its owner was copied from it), or a frame of an
-    # uploaded video (no source): the owner, with no picture.
+    # The source is gone (its owner was copied from it), or it has none (a
+    # frame of an uploaded video, an uploaded photo): the owner, no picture.
     return [_owner_avatar(job)]
 
 
@@ -3668,7 +3668,7 @@ def _run_studio_operation(db: Session, job: models.AssetGenerationJob) -> models
     uploaded video is checked before it is stored, in the API, and so is a
     frame of a clip with pictures of one: video_ops.checked_grab."""
     from ..providers import get_image_op
-    from . import image_ops, picture_change, video_ops
+    from . import image_ops, photo_uploads, picture_change, video_ops
     from . import model_registry as reg
 
     if job.operation == video_ops.OP:
@@ -3682,6 +3682,8 @@ def _run_studio_operation(db: Session, job: models.AssetGenerationJob) -> models
     if job.operation == video_ops.UPLOAD_OP:
         # Finished when it was uploaded; there is nothing to run again.
         raise ValueError("An uploaded video can't be made again; upload it again")
+    if job.operation == photo_uploads.OP:
+        raise ValueError("An uploaded photo can't be made again; upload it again")
     if job.operation == picture_change.OP:
         return _run_picture_change(db, job)
     kind = image_ops.kind_for(job.operation)
