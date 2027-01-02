@@ -32,6 +32,7 @@ FONTS = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 )
 BIG, SMALL = 140, 72  # pixels; the smallest still reads in a list
+LEAST = 24  # for one very long word
 LEADING = 1.14
 MOST_LINES = 3
 # (pixels a line may be wide, its largest letters)
@@ -118,6 +119,9 @@ def _right_to_left(text: str) -> bool:
 
 def _wrap(words: list[str], width, room: float, most: int) -> Optional[list[str]]:  # noqa: ANN001
     """The words in as few lines as fit, as even as they can be."""
+    if width(" ".join(words)) > room * most:
+        return None
+    wide = functools.cache(lambda i, j: width(" ".join(words[i:j])))
     for n in range(1, most + 1):
         best: dict[tuple[int, int], tuple[float, list[str]]] = {(0, 0): (0.0, [])}
         for k in range(1, n + 1):
@@ -125,25 +129,26 @@ def _wrap(words: list[str], width, room: float, most: int) -> Optional[list[str]
                 for i in range(k - 1, j):
                     if (k - 1, i) not in best:
                         continue
-                    line = " ".join(words[i:j])
-                    w = width(line)
+                    w = wide(i, j)
                     if w > room:
                         continue
                     widest = max(best[k - 1, i][0], w)
                     if (k, j) not in best or widest < best[k, j][0]:
-                        best[k, j] = (widest, [*best[k - 1, i][1], line])
+                        best[k, j] = (widest, [*best[k - 1, i][1], " ".join(words[i:j])])
         if (n, len(words)) in best:
             return best[n, len(words)][1]
     return None
 
 
-def _lay_out(text: str, path: str, room: int, big: int) -> tuple[Image.Image, int, bool]:
+def _lay_out(text: str, path: str, room: int, big: int) -> Optional[tuple[Image.Image, int, bool]]:
     """(the letters as a mask, their size, whether the end was cut off): as
-    large as fits in the room."""
+    large as fits in the room. None when a word is too long for it."""
     words, px, cut = text.split(" "), big, False
     # One very long word: everything smaller, rather than without it.
-    widest = max(_font(path, SMALL).getlength(w) for w in words)
-    small = SMALL if widest <= room else max(8, int(SMALL * room / widest) - 1)
+    widest = max(_font(path, SMALL).getlength(w + "…") for w in words)
+    small = SMALL if widest <= room else int(SMALL * room / widest) - 1
+    if small < LEAST:
+        return None
     while True:
         f = _font(path, px)
         lines = _wrap(words, f.getlength, room, MOST_LINES)
@@ -155,7 +160,7 @@ def _lay_out(text: str, path: str, room: int, big: int) -> tuple[Image.Image, in
             words, cut = words[:-1], True
             words[-1] = words[-1].rstrip(".,;:!?…-–—") + "…"
         else:
-            px = small = max(8, px - 4)
+            return None
     step = int(px * LEADING)
     mask = Image.new("L", (room + 2 * px, step * len(lines) + px))
     d = ImageDraw.Draw(mask)
@@ -193,7 +198,10 @@ def _best(img: Image.Image, text: str, path: str, place: str) -> tuple[Image.Ima
     edges, spots = grey.filter(ImageFilter.FIND_EDGES), _bright_spots(grey)
     found = None
     for room, big in SHAPES:
-        mask, px, cut = _lay_out(text, path, room, big)
+        laid = _lay_out(text, path, room, big)
+        if laid is None:
+            continue
+        mask, px, cut = laid
         for x, y in _places(mask.size, place):
             box = (x // k, y // k, max(x // k + 1, (x + mask.width) // k), max(y // k + 1, (y + mask.height) // k))
             tone = ImageStat.Stat(grey.crop(box))
@@ -202,6 +210,8 @@ def _best(img: Image.Image, text: str, path: str, place: str) -> tuple[Image.Ima
                     + 2.0 * ImageStat.Stat(spots.crop(box)).mean[0] + 1.6 * max(0, 124 - px) + 600 * cut)
             if found is None or cost < found[0]:
                 found = (cost, mask, px, (x, y), cut)
+    if found is None:
+        raise CoverError("One of these words is too long for a cover. Try other words.")
     return found[1:]
 
 

@@ -81,6 +81,9 @@ def test_long_names_and_endless_words(tmp_path):
     endless = cov.draw(pic, "Die Donaudampfschifffahrtsgesellschaftskapitänsmützenfabrik")
     assert not endless.cut and endless.box[2] <= 1240, "smaller, and whole"
     assert cov.draw(pic, " ".join(["Woodcutters"] * 10)).cut
+    for words in ("W" * 120, "Hm " + "W" * 117):  # too long at any size: said, not tried for ever
+        with pytest.raises(cov.CoverError, match="too long"):
+            cov.draw(pic, words)
     with pytest.raises(cov.CoverError, match="120"):
         cov.draw(pic, "a" * 121)
     with pytest.raises(cov.CoverError, match="Type"):
