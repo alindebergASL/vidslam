@@ -1,15 +1,16 @@
 from __future__ import annotations
 
+import base64
 import io
 import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from slugify import slugify
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -17,7 +18,7 @@ from sqlalchemy.orm import Session
 from .. import models
 from ..db import get_db
 from ..schemas import ProjectStatusOut, RenderOut, ShotOut
-from ..services import content_mode, provider_gate, provider_keys, render_files
+from ..services import content_mode, provider_gate, provider_keys, render_files, story_cover
 from ..services.preflight import run_preflight
 from ..services.ratelimit import rate_limit
 from ..services.safety import UnsafeScriptError, check_script, validate_script
@@ -96,6 +97,9 @@ def _enqueue_claimed(db: Session, project: models.VideoProject, to: str, busy: s
     db.commit()
     return job_id
 
+# A story's cover can change (put_cover): a browser that kept one asks again.
+_ASK_AGAIN = {"Cache-Control": "no-cache"}
+
 # Public, token-gated router (no auth) for sharing finished renders.
 public_router = APIRouter()
 
@@ -121,7 +125,7 @@ def public_render_thumbnail(token: str, db: Session = Depends(get_db)) -> FileRe
     url = render_files.delivery_url(r.thumbnail_path, "image/jpeg")
     if url:
         return RedirectResponse(url, status_code=302)
-    return FileResponse(r.thumbnail_path, media_type="image/jpeg")
+    return FileResponse(r.thumbnail_path, media_type="image/jpeg", headers=_ASK_AGAIN)
 
 
 @public_router.get("/public-renders/{token}/meta")
@@ -898,4 +902,77 @@ def download_thumbnail(render_id: int, db: Session = Depends(get_db)) -> FileRes
     r = db.get(models.Render, render_id)
     if r is None or not r.thumbnail_path or not Path(r.thumbnail_path).exists():
         raise HTTPException(404, "thumbnail not ready")
-    return FileResponse(r.thumbnail_path, media_type="image/jpeg")
+    return FileResponse(r.thumbnail_path, media_type="image/jpeg", headers=_ASK_AGAIN)
+
+
+# ---------- words on the cover of a story's video ----------
+
+
+class CoverIn(BaseModel):
+    words: str = Field(default="", max_length=400)  # "" = the picture without words
+    place: Literal["auto", "top", "middle", "bottom"] = "auto"
+
+
+def _covered(db: Session, render_id: int, lock: bool = False) -> models.Render:
+    """A finished story video whose cover can have words."""
+    q = db.query(models.Render).filter(models.Render.id == render_id)
+    r = (q.with_for_update().populate_existing() if lock else q).one_or_none()
+    if r is None:
+        raise HTTPException(404, "This video isn't here any more")
+    if r.project is None or r.project.mode != "story_video":
+        raise HTTPException(409, "Only the video of an audio story can have words on its cover")
+    if r.status != "completed" or not r.thumbnail_path or not Path(r.thumbnail_path).is_file():
+        raise HTTPException(409, "This version has no cover picture to put words on")
+    return r
+
+
+def _drawn(r: models.Render, body: CoverIn) -> story_cover.Cover:
+    try:
+        return story_cover.draw(story_cover.bare(Path(r.thumbnail_path)), body.words, body.place)
+    except story_cover.CoverError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+@router.get("/renders/{render_id}/cover")
+def get_cover(render_id: int, db: Session = Depends(get_db)) -> dict:
+    """The words on the cover now ("" = none), and the ones to start with:
+    the story's name without its number."""
+    r = _covered(db, render_id)
+    comp = r.composition_json or {}
+    now = comp.get("cover") or {}
+    return {"words": now.get("words") or "", "place": now.get("place") or "auto",
+            "suggested": story_cover.name_only(comp.get("story_title") or r.project.title or "")}
+
+
+@router.post("/renders/{render_id}/cover/preview", dependencies=[Depends(rate_limit("cover", scale=6))])
+def preview_cover(render_id: int, body: CoverIn, db: Session = Depends(get_db)) -> dict:
+    """How the cover would look; nothing is kept."""
+    c = _drawn(_covered(db, render_id), body)
+    return {"image": "data:image/jpeg;base64," + base64.b64encode(c.jpeg).decode("ascii"), "cut": c.cut}
+
+
+@router.put("/renders/{render_id}/cover", response_model=RenderOut, dependencies=[Depends(rate_limit("cover", scale=6))])
+def put_cover(render_id: int, body: CoverIn, db: Session = Depends(get_db)) -> models.Render:
+    """Put the words on the cover, or ("") bring back the picture without
+    them. The video itself stays as it is."""
+    from ..services import explicit_check
+
+    words = story_cover.tidy(body.words)
+    r = _covered(db, render_id)
+    cover = None
+    if body.words.strip():
+        explicit_check.check_or_422(words)  # a clean deployment: shown on screen
+        cover = _drawn(r, body)
+    db.commit()  # nothing is held while the check and the drawing run
+    r = _covered(db, render_id, lock=True)
+    thumb = Path(r.thumbnail_path)
+    if cover is not None or story_cover.plain_path(thumb).is_file():
+        story_cover.use(thumb, cover.jpeg if cover else None)
+    was = (r.composition_json or {}).get("cover") or {}
+    # "version": the page's address of the picture, so the new one is shown.
+    r.composition_json = {**(r.composition_json or {}), "cover": {
+        "words": words if cover else "", "place": body.place, "version": int(was.get("version") or 0) + 1}}
+    db.commit()
+    render_files.mirror_cover(thumb)
+    db.refresh(r)
+    return r

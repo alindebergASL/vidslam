@@ -435,6 +435,9 @@ export type Render = {
   version_label?: string;
 };
 
+/** Where the words on a story video's cover go. */
+export type CoverPlace = "auto" | "top" | "middle" | "bottom";
+
 /** A render that stopped itself to ask (an Ambient loop that jumps at the
  * join, or whose join couldn't be measured): status "cancelled" with the
  * reason in `error`. A cancel by the person leaves `error` empty. */
@@ -2490,7 +2493,15 @@ export const api = {
   pictureAs: (of: { jobId?: number; assetId?: number }, ext: "jpg" | "png") =>
     `${API_BASE}/api/${of.jobId ? `studio/jobs/${of.jobId}` : `assets/${of.assetId}`}/preview?as=${ext}`,
   renderDownload: (id: number) => `${API_BASE}/api/renders/${id}/download`,
-  renderThumb: (id: number) => `${API_BASE}/api/renders/${id}/thumbnail`,
+  /** `v`: the cover's version (composition_json.cover), so a changed one is shown at once. */
+  renderThumb: (id: number, v?: number) => `${API_BASE}/api/renders/${id}/thumbnail${v ? `?v=${v}` : ""}`,
+  /** The words on a story video's cover now, and the ones to start with. */
+  getCover: (id: number) => req<{ words: string; place: CoverPlace; suggested: string }>(`/api/renders/${id}/cover`),
+  previewCover: (id: number, body: { words: string; place: CoverPlace }) =>
+    req<{ image: string; cut: boolean }>(`/api/renders/${id}/cover/preview`, { method: "POST", body: JSON.stringify(body) }),
+  /** No words: the picture as it was. */
+  saveCover: (id: number, body: { words: string; place: CoverPlace }) =>
+    req<Render>(`/api/renders/${id}/cover`, { method: "PUT", body: JSON.stringify(body) }),
   exportRendersUrl: (projectId: number) =>
     `${API_BASE}/api/projects/${projectId}/renders/export`,
   shotClip: (projectId: number, shotId: number, v?: string) =>

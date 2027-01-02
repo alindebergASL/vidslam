@@ -6,9 +6,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # util-linux: prlimit, which caps the memory of each ffmpeg/ffprobe run over
 # an upload (video_ops._run_raw); named so it stays installed.
+# fonts-crosextra-caladea: the words on a story's cover (story_cover.py),
+# under an open font licence; DejaVu has the letters it lacks.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       ffmpeg fonts-dejavu-core curl util-linux \
+       ffmpeg fonts-dejavu-core fonts-crosextra-caladea curl util-linux \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
