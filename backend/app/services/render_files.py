@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from .. import models
 from ..config import get_settings
-from . import s3
+from . import s3, story_cover
 
 log = logging.getLogger("avs.render_files")
 
@@ -114,6 +114,13 @@ def finalize(db: Session, render: models.Render, final_path: Path, thumb_path: O
     db.commit()
 
 
+def mirror_cover(thumb: Path) -> None:
+    """Send a cover that changed to S3 again. When that fails the old copy
+    goes too: the new one is then served from this server."""
+    if not s3.mirror_to_s3(thumb, content_type="image/jpeg") and get_settings().s3_bucket:
+        s3.delete_from_s3(thumb)
+
+
 def prune(db: Session, project_id: int) -> int:
     """Keep the newest RENDER_RETENTION_KEEP completed renders per project
     (0 = keep everything). Older ones lose their local files (and S3
@@ -151,6 +158,8 @@ def prune(db: Session, project_id: int) -> int:
                 p.unlink(missing_ok=True)
             except OSError:
                 pass
+        if r.thumbnail_path:
+            story_cover.plain_path(Path(r.thumbnail_path)).unlink(missing_ok=True)  # the cover without words
         if r.final_video_path:
             # Its own copies of the music bed and an uploaded voiceover
             # (pipeline.keep_music, keep_voice).

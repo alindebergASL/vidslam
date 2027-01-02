@@ -5,6 +5,7 @@ import { useParams, useSearchParams } from "next/navigation";
 import { AuthGate } from "@/components/AuthGate";
 import { useToast } from "@/components/Toaster";
 import { PublishPanel } from "@/components/PublishPanel";
+import { StoryCover } from "@/components/StoryCover";
 import { GenerationProgress } from "@/components/GenerationProgress";
 import { PageHeader } from "@/components/PageHeader";
 import { useEvents } from "@/components/NotificationsProvider";
@@ -284,7 +285,7 @@ function Inner() {
               controls
               playsInline
               className="w-full max-h-[80vh] mx-auto"
-              poster={api.renderThumb(render.id)}
+              poster={api.renderThumb(render.id, render.composition_json?.cover?.version)}
             />
           </div>
           {Number(render.composition_json?.voice_cut_seconds) > 0 && (
@@ -365,6 +366,11 @@ function Inner() {
               </>
             )}
           </div>
+          {story && render.status === "completed" && render.thumbnail_path && (
+            <div className="mt-6">
+              <StoryCover key={render.id} render={render} onChanged={(r) => setRender((cur) => (cur?.id === r.id ? { ...cur, ...r } : cur))} />
+            </div>
+          )}
           <div className="mt-6">
             <PublishPanel key={render.id} projectId={projectId} renderId={render.id} />
           </div>
